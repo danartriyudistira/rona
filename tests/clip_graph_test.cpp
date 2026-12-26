@@ -1308,27 +1308,33 @@ TEST_CASE("ClipGraph default graph is source -> transform -> clip_output (v5)") 
     CHECK(hasCable(audio->id, "out", output->id, "audio"));
     CHECK(hasCable(audio->id, "timeline", video->id, "timeline"));
 
-    // The canonical Transform node mirrors the Clip panel transform values.
+    // The canonical Transform node mirrors the Clip panel transform values:
+    // `scale` is the uniform master (100%) and scale_x/scale_y hold the absolute W/H.
     CHECK(xform->params.value("pos_x", 0.0f) == Catch::Approx(12.0f));
     CHECK(xform->params.value("pos_y", 0.0f) == Catch::Approx(-8.0f));
-    CHECK(xform->params.value("scale", 0.0f) == Catch::Approx(140.0f));
+    CHECK(xform->params.value("scale", 0.0f) == Catch::Approx(100.0f));
     CHECK(xform->params.value("scale_x", 0.0f) == Catch::Approx(140.0f));
     CHECK(xform->params.value("scale_y", 0.0f) == Catch::Approx(80.0f));
     CHECK(xform->params.value("rotation", 0.0f) == Catch::Approx(30.0f));
     CHECK(xform->params.value("anchor_x", 0.0f) == Catch::Approx(1.0f));
     CHECK(xform->params.value("anchor_y", 0.0f) == Catch::Approx(-1.0f));
+    CHECK(xform->data.value("clip_transform", false));
+    CHECK(xform->data.value("clip_transform_schema", 0) == 2);
 
-    // A lone canonical Transform does not route a media clip through the node renderer.
+    // A lone canonical Transform does not route a media clip through the node renderer;
+    // native media applies the node params through the scene-item transform.
     CHECK_FALSE(clipGraphUsesNodeVisuals(clip));
     CompiledGraph compiled;
     std::string error;
     REQUIRE(compileNodeGraph(graph, compiled, &error));
-    // The renderer bypasses the canonical node and applies the clip-level transform once.
+    // The canonical node is the single transform module and executes in the graph renderer
+    // (the clip-level transform is not applied on top of it).
     const size_t xformIdx = compiled.index_by_id.at(xform->id);
     const size_t videoIdx = compiled.index_by_id.at(video->id);
     const size_t outputIdx = compiled.index_by_id.at(output->id);
-    CHECK(compiledNodeBypassed(compiled, xformIdx));
-    CHECK(compiled.inputs.at(outputIdx).at("video") == videoIdx);
+    CHECK_FALSE(compiledNodeBypassed(compiled, xformIdx));
+    CHECK(compiled.inputs.at(outputIdx).at("video") == xformIdx);
+    CHECK(compiled.inputs.at(xformIdx).at("in") == videoIdx);
 
     // Adding a real visual effect switches the lane to the node renderer.
     NodeGraphNode colorize;
@@ -1359,7 +1365,7 @@ TEST_CASE("Clip transform mirrors to and from the Node Editor Transform node") {
     REQUIRE(xform != nullptr);
     CHECK(xform->params.value("pos_x", 0.0f) == Catch::Approx(25.0f));
     CHECK(xform->params.value("pos_y", 0.0f) == Catch::Approx(-15.0f));
-    CHECK(xform->params.value("scale", 0.0f) == Catch::Approx(175.0f));
+    CHECK(xform->params.value("scale", 0.0f) == Catch::Approx(100.0f));
     CHECK(xform->params.value("scale_x", 0.0f) == Catch::Approx(175.0f));
     CHECK(xform->params.value("scale_y", 0.0f) == Catch::Approx(60.0f));
     CHECK(xform->params.value("rotation", 0.0f) == Catch::Approx(-45.0f));
@@ -1371,7 +1377,7 @@ TEST_CASE("Clip transform mirrors to and from the Node Editor Transform node") {
     REQUIRE(node != nullptr);
     node->params["pos_x"] = -30.0f;
     node->params["pos_y"] = 22.5f;
-    node->params["scale"] = 90.0f;
+    node->params["scale"] = 100.0f;
     node->params["scale_x"] = 90.0f;
     node->params["scale_y"] = 90.0f;
     node->params["rotation"] = 12.0f;
@@ -1545,6 +1551,78 @@ TEST_CASE("Transform node adoption respects existing in-graph modulation cables"
     CompiledGraph compiled;
     std::string error;
     REQUIRE(compileNodeGraph(modulated, compiled, &error));
-    CHECK(compiledNodeBypassed(compiled, compiled.index_by_id.at(inserted->id)));
+    // Both transforms execute: the modulated effect transform first, then the canonical
+    // clip transform (the single clip transform module).
+    CHECK_FALSE(compiledNodeBypassed(compiled, compiled.index_by_id.at(inserted->id)));
     CHECK_FALSE(compiledNodeBypassed(compiled, compiled.index_by_id.at(existingId)));
+    CHECK(compiled.inputs.at(compiled.index_by_id.at(2)).at("in") ==
+          compiled.index_by_id.at(inserted->id));
+}
+
+TEST_CASE("Transform params normalize legacy schema and migrate transform modulation") {
+    // rona_nodes clip with a pre-schema-2 canonical Transform node (scale was absolute).
+    Clip clip;
+    clip.id = 960;
+    clip.name = "Legacy transform";
+    clip.source = json{{"id", "rona_nodes"},
+                       {"type", "obs"},
+                       {"settings", json{{"width", 1280}, {"height", 720}}}};
+    NodeGraph graph = NodeGraph::createDefault();
+    NodeGraphNode* xform = nullptr;
+    for (NodeGraphNode& n : graph.nodes)
+        if (n.type == "transform") xform = &n;
+    REQUIRE(xform != nullptr);
+    const uint32_t xformId = xform->id;
+    // Simulate the earlier representation: absolute master scale duplicated into scale_x.
+    xform->params["pos_x"] = 15.0f;
+    xform->params["scale"] = 150.0f;
+    xform->params["scale_x"] = 150.0f;
+    xform->params["scale_y"] = 80.0f;
+    if (!xform->data.is_object()) xform->data = json::object();
+    xform->data.erase("clip_transform_schema");
+    // Legacy clip-level Transform modulation from the removed Clip Transform card.
+    ModConfig posMod;
+    posMod.mode = ModMode::Timeline;
+    posMod.base = 15.0f;
+    posMod.min = -200.0f;
+    posMod.max = 200.0f;
+    posMod.modMin = -200.0f;
+    posMod.modMax = 200.0f;
+    clip.modulation["transform/pos_x"] = posMod;
+    ModConfig rotMod;
+    rotMod.mode = ModMode::Timeline;
+    rotMod.base = 0.0f;
+    rotMod.min = -180.0f;
+    rotMod.max = 180.0f;
+    rotMod.modMin = -180.0f;
+    rotMod.modMax = 180.0f;
+    clip.modulation["transform/rotation"] = rotMod;
+    graph.exposed.clear();
+    clip.source["settings"]["graph"] = graph.toJson();
+
+    REQUIRE(ensureClipTransformNode(clip));
+    const NodeGraph migrated = NodeGraph::fromJson(clip.source["settings"]["graph"]);
+    const NodeGraphNode* node = clipGraphClipTransformNode(migrated);
+    REQUIRE(node != nullptr);
+    // Schema 2: master multiplier 100, absolute per-axis W/H preserved.
+    CHECK(node->data.value("clip_transform_schema", 0) == 2);
+    CHECK(node->params.value("scale", 0.0f) == Catch::Approx(100.0f));
+    CHECK(node->params.value("scale_x", 0.0f) == Catch::Approx(150.0f));
+    CHECK(node->params.value("scale_y", 0.0f) == Catch::Approx(80.0f));
+    CHECK(clip.scale_x == Catch::Approx(150.0f));
+    CHECK(clip.scale_y == Catch::Approx(80.0f));
+    CHECK(clip.pos_x == Catch::Approx(15.0f));
+
+    // Legacy transform/* modulation moved to pinned param channels and exposed for the panel.
+    CHECK(clip.modulation.find("transform/pos_x") == clip.modulation.end());
+    CHECK(clip.modulation.find("transform/rotation") == clip.modulation.end());
+    const std::string posKey = "param/" + std::to_string(xformId) + ":pos_x";
+    const std::string rotKey = "param/" + std::to_string(xformId) + ":rotation";
+    REQUIRE(clip.modulation.find(posKey) != clip.modulation.end());
+    REQUIRE(clip.modulation.find(rotKey) != clip.modulation.end());
+    CHECK(clip.modulation[posKey].mode == ModMode::Timeline);
+    CHECK(clip.modulation[rotKey].mode == ModMode::Timeline);
+    CHECK(migrated.isExposed(xformId, "pos_x"));
+    CHECK(migrated.isExposed(xformId, "rotation"));
+    CHECK_FALSE(ensureClipTransformNode(clip)); // idempotent
 }

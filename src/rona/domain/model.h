@@ -303,6 +303,9 @@ bool ensureClipTransformNodeInGraph(NodeGraph& graph, float posX, float posY, fl
 /// Ensures the clip's visual graph (split ClipGraph or rona_nodes source graph) carries
 /// the canonical transform node and mirrors it into the Clip transform fields.
 bool ensureClipTransformNode(Clip& clip);
+/// Reads the canonical Transform node's id and raw params JSON from the clip's visible
+/// graph (split ClipGraph or rona_nodes source graph). Returns false when absent.
+bool clipTransformNodeParams(const Clip& clip, uint32_t& nodeId, json& params);
 /// Copies the canonical Transform node params into the Clip transform mirror (Node Editor
 /// is the source of truth). Returns true when any clip transform field changed.
 bool syncClipTransformFromNode(Clip& clip);

@@ -1206,6 +1206,118 @@ void fitItem(CompositionStub* ctx, obs_sceneitem_t* item) {
 /// Everything is in canvas pixels now: the composition is composed at the project resolution
 /// and only the finished texture is fitted to a monitor, so no geometry here depends on a
 /// window.
+/// Resolved transform for a clip that does NOT render through the node-graph renderer
+/// (native media sources and legacy non-node sources). When the clip carries the canonical
+/// Transform node, its parameters are the single source of truth (the node-level transform
+/// executed by the graph renderer is mirrored here for the native media pipeline).
+struct ClipTransformSolve {
+    float pos_x = 0.0f;
+    float pos_y = 0.0f;
+    float scale_x = 100.0f;
+    float scale_y = 100.0f;
+    float rotation_z = 0.0f;
+    float anchor_x = 0.0f;
+    float anchor_y = 0.0f;
+    bool nodeDriven = false;
+};
+
+ClipTransformSolve solveClipTransform(const core::Clip& clip, const core::ModContext* base) {
+    ClipTransformSolve out;
+    const core::NodeGraphNode* xform = nullptr;
+    if (clip.clip_graph) xform = core::clipGraphClipTransformNode(clip.clip_graph->graph);
+    if (xform) {
+        out.nodeDriven = true;
+        auto nodeNumber = [&](const char* key, float fallback) {
+            if (!xform->params.is_object()) return fallback;
+            const auto it = xform->params.find(key);
+            if (it == xform->params.end() || !it->is_number()) return fallback;
+            return it->get<float>();
+        };
+        const float master = nodeNumber("scale", 100.0f);
+        const float axisX = nodeNumber("scale_x", 100.0f);
+        const float axisY = nodeNumber("scale_y", 100.0f);
+        const bool hasAxis =
+            xform->params.is_object() &&
+            (xform->params.contains("scale_x") || xform->params.contains("scale_y"));
+        const bool schema2 =
+            xform->data.is_object() && xform->data.value("clip_transform_schema", 1) >= 2;
+        if (hasAxis && schema2) {
+            out.scale_x = axisX * master / 100.0f;
+            out.scale_y = axisY * master / 100.0f;
+        } else if (hasAxis) {
+            out.scale_x = axisX;
+            out.scale_y = axisY;
+        } else {
+            out.scale_x = master;
+            out.scale_y = master;
+        }
+        out.pos_x = nodeNumber("pos_x", 0.0f);
+        out.pos_y = nodeNumber("pos_y", 0.0f);
+        out.rotation_z = nodeNumber("rotation", 0.0f);
+        out.anchor_x = std::clamp(nodeNumber("anchor_x", clip.anchor_x), -1.0f, 1.0f);
+        out.anchor_y = std::clamp(nodeNumber("anchor_y", clip.anchor_y), -1.0f, 1.0f);
+        if (base) {
+            // Pinned Node Editor sliders use `param/<nodeId>:<key>` modulation channels.
+            const std::string prefix = "param/" + std::to_string(xform->id) + ":";
+            auto value = [&](const char* key, float minimum, float maximum, float fallback) {
+                const auto it = clip.modulation.find(prefix + key);
+                if (it == clip.modulation.end()) return fallback;
+                return core::evaluateModulationInRange(it->second, minimum, maximum, *base);
+            };
+            out.pos_x = value("pos_x", -200.0f, 200.0f, out.pos_x);
+            out.pos_y = value("pos_y", -200.0f, 200.0f, out.pos_y);
+            const float modMaster = value("scale", 0.0f, 400.0f, master);
+            if (hasAxis && schema2) {
+                out.scale_x = value("scale_x", 0.0f, 400.0f, axisX) * modMaster / 100.0f;
+                out.scale_y = value("scale_y", 0.0f, 400.0f, axisY) * modMaster / 100.0f;
+            } else if (hasAxis) {
+                out.scale_x = value("scale_x", 0.0f, 400.0f, axisX);
+                out.scale_y = value("scale_y", 0.0f, 400.0f, axisY);
+            } else {
+                out.scale_x = modMaster;
+                out.scale_y = modMaster;
+            }
+            out.rotation_z = value("rotation", -180.0f, 180.0f, out.rotation_z);
+            out.anchor_x =
+                std::clamp(value("anchor_x", -1.0f, 1.0f, out.anchor_x), -1.0f, 1.0f);
+            out.anchor_y =
+                std::clamp(value("anchor_y", -1.0f, 1.0f, out.anchor_y), -1.0f, 1.0f);
+        }
+        return out;
+    }
+    // Legacy clip-level transform (clips without a Transform node).
+    out.pos_x = clip.pos_x;
+    out.pos_y = clip.pos_y;
+    out.scale_x = clip.scale_x;
+    out.scale_y = clip.scale_y;
+    out.rotation_z = clip.rotation_z;
+    out.anchor_x = clip.anchor_x;
+    out.anchor_y = clip.anchor_y;
+    if (base) {
+        auto value = [&](const char* key, float minimum, float maximum, float fallback) {
+            const auto it = clip.modulation.find(key);
+            if (it == clip.modulation.end()) return fallback;
+            return core::evaluateModulationInRange(it->second, minimum, maximum, *base);
+        };
+        out.pos_x = value("transform/pos_x", -200.0f, 200.0f, out.pos_x);
+        out.pos_y = value("transform/pos_y", -200.0f, 200.0f, out.pos_y);
+        out.scale_x = value("transform/scale_x", 0.0f, 400.0f, out.scale_x);
+        out.scale_y = value("transform/scale_y", 0.0f, 400.0f, out.scale_y);
+        if (const auto masterScale = clip.modulation.find("transform/scale");
+            masterScale != clip.modulation.end() &&
+            masterScale->second.mode != core::ModMode::Basic) {
+            const float factor =
+                (std::max)(0.0f, core::evaluateModulationInRange(masterScale->second, 0.0f,
+                                                                 400.0f, *base)) /
+                100.0f;
+            out.scale_x *= factor;
+            out.scale_y *= factor;
+        }
+        out.rotation_z = value("transform/rotation", -180.0f, 180.0f, out.rotation_z);
+    }
+    return out;
+}
+
 core::TransformRect clipTransformRect(CompositionStub* ctx, const core::Clip& clip,
                                       obs_source_t* source, const core::ModContext* base) {
     const float compW = ctx && ctx->compW > 0.0f ? ctx->compW : 1280.0f;
@@ -1216,42 +1328,16 @@ core::TransformRect clipTransformRect(CompositionStub* ctx, const core::Clip& cl
         srcW = compW;
         srcH = compH;
     }
-
+    const ClipTransformSolve solve = solveClipTransform(clip, base);
     core::ClipGeometry geometry;
-    geometry.pos_x = clip.pos_x;
-    geometry.pos_y = clip.pos_y;
-    geometry.scale_x = clip.scale_x;
-    geometry.scale_y = clip.scale_y;
-    geometry.rotation_z = clip.rotation_z;
+    geometry.pos_x = solve.pos_x;
+    geometry.pos_y = solve.pos_y;
+    geometry.scale_x = solve.scale_x;
+    geometry.scale_y = solve.scale_y;
+    geometry.rotation_z = solve.rotation_z;
     geometry.width = clip.width;
     geometry.height = clip.height;
     geometry.resize_mode = clip.resize_mode;
-    if (base) {
-        // Transform parameters are modulatable like opacity: evaluate on the render thread
-        // with the current context, then feed the result into the geometry. Use the sliders'
-        // real ranges so old projects whose modulation configs lack explicit bounds are
-        // upgraded from the default 0..1 range on the fly.
-        auto value = [&](const char* key, float minimum, float maximum, float fallback) {
-            const auto it = clip.modulation.find(key);
-            if (it == clip.modulation.end()) return fallback;
-            return core::evaluateModulationInRange(it->second, minimum, maximum, *base);
-        };
-        geometry.pos_x = value("transform/pos_x", -200.0f, 200.0f, clip.pos_x);
-        geometry.pos_y = value("transform/pos_y", -200.0f, 200.0f, clip.pos_y);
-        geometry.scale_x = value("transform/scale_x", 0.0f, 400.0f, clip.scale_x);
-        geometry.scale_y = value("transform/scale_y", 0.0f, 400.0f, clip.scale_y);
-        if (const auto masterScale = clip.modulation.find("transform/scale");
-            masterScale != clip.modulation.end() &&
-            masterScale->second.mode != core::ModMode::Basic) {
-            const float factor =
-                (std::max)(0.0f, core::evaluateModulationInRange(masterScale->second, 0.0f,
-                                                                 400.0f, *base)) /
-                100.0f;
-            geometry.scale_x *= factor;
-            geometry.scale_y *= factor;
-        }
-        geometry.rotation_z = value("transform/rotation", -180.0f, 180.0f, clip.rotation_z);
-    }
     return core::clipItemRect(geometry, compW, compH, srcW, srcH);
 }
 
@@ -1269,11 +1355,6 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
                      CompositionStub::TransformCache* cache = nullptr) {
     if (!item) return;
 
-    const core::TransformRect rect = clipTransformRect(ctx, clip, source, context);
-    if (rect.w <= 0.0f || rect.h <= 0.0f) return;
-
-    const float anchorX = std::clamp(clip.anchor_x, -1.0f, 1.0f);
-    const float anchorY = std::clamp(clip.anchor_y, -1.0f, 1.0f);
     const float compW = ctx && ctx->compW > 0.0f ? ctx->compW : 1280.0f;
     const float compH = ctx && ctx->compH > 0.0f ? ctx->compH : 720.0f;
 
@@ -1283,6 +1364,32 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
         srcW = compW;
         srcH = compH;
     }
+
+    // Node-graph rendered clips execute the Transform node inside the graph. The clip-level
+    // transform is not applied on top: only one transform module (the node) exists.
+    const bool nodeSource =
+        source && std::strcmp(obs_source_get_id(source), "rona_nodes") == 0;
+    core::TransformRect rect;
+    float anchorX = 0.0f;
+    float anchorY = 0.0f;
+    if (nodeSource) {
+        rect = core::TransformRect{compW * 0.5f, compH * 0.5f, compW, compH, 0.0f};
+    } else {
+        const ClipTransformSolve solve = solveClipTransform(clip, context);
+        core::ClipGeometry geometry;
+        geometry.pos_x = solve.pos_x;
+        geometry.pos_y = solve.pos_y;
+        geometry.scale_x = solve.scale_x;
+        geometry.scale_y = solve.scale_y;
+        geometry.rotation_z = solve.rotation_z;
+        geometry.width = clip.width;
+        geometry.height = clip.height;
+        geometry.resize_mode = clip.resize_mode;
+        rect = core::clipItemRect(geometry, compW, compH, srcW, srcH);
+        anchorX = std::clamp(solve.anchor_x, -1.0f, 1.0f);
+        anchorY = std::clamp(solve.anchor_y, -1.0f, 1.0f);
+    }
+    if (rect.w <= 0.0f || rect.h <= 0.0f) return;
 
     if (cache && cache->valid) {
         const core::TransformRect& prev = cache->rect;
@@ -1295,19 +1402,11 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
             return;
     }
 
-    if (source && std::strcmp(obs_source_get_id(source), "rona_nodes") == 0 &&
-        core::clipPreTransformCount(clip) == 0) {
-        // For procedural node-graph sources, apply the clip's transform (including FFT/BPM
-        // modulation) inside the vector generator canvas rather than shrinking/rotating the
-        // OBS scene-item quad into a cropped rectangular box. When pre-transform effects are
-        // active they run as OBS source filters, which OBS applies before the scene-item
-        // transform, so those clips use the ordinary item transform below instead.
-        const float posXNorm = (rect.cx - compW * 0.5f) / (std::max)(1.0f, compW);
-        const float posYNorm = (rect.cy - compH * 0.5f) / (std::max)(1.0f, compH);
-        const float sx = (rect.w / (std::max)(1.0f, compW)) * (clip.flip_h ? -1.0f : 1.0f);
-        const float sy = (rect.h / (std::max)(1.0f, compH)) * (clip.flip_v ? -1.0f : 1.0f);
-        setNodeGraphClipTransform(source, posXNorm, posYNorm, sx, sy, rect.rotation, anchorX,
-                                  anchorY);
+    if (nodeSource) {
+        // The Transform node inside the graph owns position/scale/rotation/anchor. Keep the
+        // OBS item full-canvas and hand the graph renderer an identity clip transform so the
+        // node is applied exactly once. Flip H/V mirrors the finished result on the item.
+        setNodeGraphClipTransform(source, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f);
         setNodeGraphClipMidi(source, clip.midi_clip);
 
         vec2 centerPos;
@@ -1315,7 +1414,8 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
         obs_sceneitem_set_alignment(item, OBS_ALIGN_CENTER);
         obs_sceneitem_set_pos(item, &centerPos);
         vec2 fullScale;
-        vec2_set(&fullScale, compW / srcW, compH / srcH);
+        vec2_set(&fullScale, compW / srcW * (clip.flip_h ? -1.0f : 1.0f),
+                 compH / srcH * (clip.flip_v ? -1.0f : 1.0f));
         obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_NONE);
         obs_sceneitem_set_scale(item, &fullScale);
         obs_sceneitem_set_rot(item, 0.0f);
@@ -1332,13 +1432,6 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
             cache->srcH = srcH;
         }
         return;
-    }
-    if (source && std::strcmp(obs_source_get_id(source), "rona_nodes") == 0) {
-        // Pre-transform effects path for node-graph clips: render the graph untransformed
-        // inside its canvas; the normal OBS scene-item transform below places and rotates
-        // the filtered result, so filters see the raw (untransformed) image.
-        setNodeGraphClipTransform(source, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f);
-        setNodeGraphClipMidi(source, clip.midi_clip);
     }
 
     // The anchor is the item's pivot: it sits at the rect's matching corner or edge, which
@@ -1779,8 +1872,15 @@ void reorderLayers(CompositionStub* ctx) {
 std::string effectiveSourceKey(const core::Clip& clip) {
     if (clipHasSplitMediaGraph(clip) && clipGraphUsesNodeVisuals(clip)) {
         // The node-graph video source identity includes the derived visual graph, so any
-        // node/effect edit recreates the source with the new chain.
-        const std::string graph = clipGraphNodeVisualJson(clip).dump();
+        // node/effect edit recreates the source with the new chain. Canonical Transform
+        // params and the pinned-parameter list are excluded: those are pushed as lightweight
+        // param patches, so dragging a transform slider never recreates the source/decoder.
+        core::NodeGraph g = clip.clip_graph->graph;
+        g.exposed.clear();
+        for (core::NodeGraphNode& node : g.nodes) {
+            if (core::clipGraphNodeIsClipTransform(node)) node.params = core::json::object();
+        }
+        const std::string graph = g.toJson().dump();
         uint64_t hash = 1469598103934665603ull;
         for (unsigned char c : graph) {
             hash ^= c;

@@ -1075,11 +1075,8 @@ bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* e
     out.bypassed.assign(nodeCount, 0);
     for (size_t i = 0; i < nodeCount; ++i) {
         const NodeGraphNode& node = graphRef.nodes[i];
-        const bool clipTransform =
-            node.type == "transform" && node.data.is_object() &&
-            node.data.value("clip_transform", false);
         if (node.type != "frame" && node.data.is_object() &&
-            (node.data.value("bypass", false) || clipTransform))
+            node.data.value("bypass", false))
             out.bypassed[i] = 1;
     }
     auto portKey = [](uint32_t nodeId, const std::string& port) {

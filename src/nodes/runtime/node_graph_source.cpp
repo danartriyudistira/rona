@@ -2526,17 +2526,17 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 const bool hasAxisScale =
                     node.params.is_object() &&
                     (node.params.contains("scale_x") || node.params.contains("scale_y"));
+                // `scale` is a uniform master multiplier; `scale_x`/`scale_y` are absolute
+                // per-axis scales. Nodes without axis params use `scale` as absolute.
                 const double scaleX =
                     hasAxisScale
-                        ? clamp(evalParam("scale_x", static_cast<float>(masterScale * 100.0)),
-                                0.0f, 400.0f) /
-                              100.0
+                        ? clamp(evalParam("scale_x", 100.0f), 0.0f, 400.0f) / 100.0 *
+                              masterScale
                         : masterScale;
                 const double scaleY =
                     hasAxisScale
-                        ? clamp(evalParam("scale_y", static_cast<float>(masterScale * 100.0)),
-                                0.0f, 400.0f) /
-                              100.0
+                        ? clamp(evalParam("scale_y", 100.0f), 0.0f, 400.0f) / 100.0 *
+                              masterScale
                         : masterScale;
                 const double posX = evalParam("pos_x", 0.0f) * width / 100.0;
                 const double posY = evalParam("pos_y", 0.0f) * height / 100.0;
@@ -5301,41 +5301,14 @@ bool renderNodeGraphPreview(const core::CompiledGraph& compiled, uint64_t graphV
         mix(cable.from);
         mix(cable.to);
     }
-    // The canonical clip Transform node is bypassed in the live clip renderer (the clip-level
-    // transform applies instead), but editor previews have no clip transform context: run a
-    // preview-only compiled graph with that node active so the Output card shows the same
-    // transformed picture as the Clip panel / program.
-    bool hasClipTransform = false;
-    for (const core::NodeGraphNode& node : compiled.graph.nodes) {
-        if (node.type == "transform" && node.data.is_object() &&
-            node.data.value("clip_transform", false)) {
-            hasClipTransform = true;
-            break;
-        }
-    }
-    core::CompiledGraph previewCompiled;
-    const core::CompiledGraph* renderCompiled = &compiled;
-    if (hasClipTransform) {
-        core::NodeGraph previewGraph = compiled.graph;
-        for (core::NodeGraphNode& node : previewGraph.nodes) {
-            if (node.type == "transform" && node.data.is_object() &&
-                node.data.value("clip_transform", false))
-                node.data.erase("clip_transform");
-        }
-        if (core::compileNodeGraph(previewGraph, previewCompiled))
-            renderCompiled = &previewCompiled;
-    }
-    uint64_t planVersion =
-        graphVersion ^ topology ^
-        (renderCompiled == &compiled
-             ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&compiled))
-             : 0x5C11F7A9E3B24D61ull);
+    uint64_t planVersion = graphVersion ^ topology ^
+                           static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&compiled));
 
     std::lock_guard<std::mutex> lock(sharedPreviewGraphicsPoolMutex());
     PreviewGraphicsPool& preview = sharedPreviewGraphicsPool();
 
     const ClipVectorTransform identity;
-    const QImage& finalRef = renderVisual(*renderCompiled, planVersion, time, beat, width, height,
+    const QImage& finalRef = renderVisual(compiled, planVersion, time, beat, width, height,
                                           preview.noiseTile, preview.pool, identity, nullptr,
                                           false, true);
 

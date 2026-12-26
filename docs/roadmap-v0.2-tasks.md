@@ -316,8 +316,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   G2.3-G2.4 integrasi scheduler ke audio callback sample-accurate, G3.3-G3.4 `InstanceKey`
   + delete guard, G5.3/G5.4 harness formal, G6, G7 smoke playback CI, lalu M1 v0.3.
 
-- **Penyesuaian pra-rilis (Transform node, 26 Des):** default graph visual clip menjadi
-  `source -> transform -> output` (ClipGraph v5 + graph `rona_nodes`); semua slider Transform
-  Clip panel kini bersumber dari node `transform` di Node Editor (dua arah, termasuk
-  W/H, anchor, rotasi, modulasi); node kanonik di-bypass di renderer agar transform hanya
-  diterapkan sekali. Detail kontrak di `docs/arrangement-mode.md` §8.
+- **Penyesuaian pra-rilis (Transform node, 26 Des):** hanya ada satu modul transform, yaitu
+  node `transform` di Node Editor (default graph `source -> transform -> output`, ClipGraph
+  v5 + `rona_nodes`). Kartu Transform clip-level dihapus untuk clip ber-node; parameter
+  transform muncul di Clip > Parameters setelah dicentang (pin) pada slider node. Node
+  transform dieksekusi graph renderer (atau dibaca `solveClipTransform` untuk media native)
+  sehingga transform diterapkan sekali. Detail kontrak di `docs/arrangement-mode.md` §8.

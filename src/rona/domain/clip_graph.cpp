@@ -975,6 +975,32 @@ bool hasNumberParam(const NodeGraphNode& node, const char* key) {
 
 bool nearFloat(float a, float b) { return std::fabs(a - b) < 1e-4f; }
 
+/// Schema 2 transform params: `scale` is a uniform master multiplier (%) and `scale_x`/
+/// `scale_y` are the per-axis absolute scales (%). Effective scale = scale_x * scale / 100.
+/// Older nodes (no schema) stored `scale` as the absolute scale; normalised once on load.
+bool normalizeClipTransformNodeSchema(NodeGraphNode& node) {
+    if (node.type != "transform") return false;
+    if (!node.params.is_object()) node.params = json::object();
+    if (!node.data.is_object()) node.data = json::object();
+    if (node.data.value("clip_transform_schema", 1) >= 2) return false;
+    const bool hasX = hasNumberParam(node, "scale_x");
+    const bool hasY = hasNumberParam(node, "scale_y");
+    const float scale = nodeFloat(node, "scale", 100.0f);
+    if (!hasX && !hasY) {
+        // Legacy transform node: `scale` stays the master multiplier (old absolute value),
+        // per-axis sliders default to 100% so the effective scale is unchanged.
+        node.params["scale"] = scale;
+        node.params["scale_x"] = 100.0f;
+        node.params["scale_y"] = 100.0f;
+    } else {
+        node.params["scale"] = 100.0f;
+        node.params["scale_x"] = hasX ? nodeFloat(node, "scale_x", scale) : scale;
+        node.params["scale_y"] = hasY ? nodeFloat(node, "scale_y", scale) : scale;
+    }
+    node.data["clip_transform_schema"] = 2;
+    return true;
+}
+
 NodeGraphNode makeClipTransformNode(uint32_t id, float x, float y, float posX, float posY,
                                     float scaleX, float scaleY, float rotation,
                                     float anchorX, float anchorY) {
@@ -982,7 +1008,7 @@ NodeGraphNode makeClipTransformNode(uint32_t id, float x, float y, float posX, f
     if (!node.params.is_object()) node.params = json::object();
     node.params["pos_x"] = posX;
     node.params["pos_y"] = posY;
-    node.params["scale"] = scaleX;
+    node.params["scale"] = 100.0f; // uniform master multiplier
     node.params["scale_x"] = scaleX;
     node.params["scale_y"] = scaleY;
     node.params["rotation"] = rotation;
@@ -990,6 +1016,7 @@ NodeGraphNode makeClipTransformNode(uint32_t id, float x, float y, float posX, f
     node.params["anchor_y"] = anchorY;
     if (!node.data.is_object()) node.data = json::object();
     node.data["clip_transform"] = true;
+    node.data["clip_transform_schema"] = 2;
     return node;
 }
 
@@ -997,16 +1024,25 @@ NodeGraphNode makeClipTransformNode(uint32_t id, float x, float y, float posX, f
 /// without scale_x/scale_y/anchor_* fall back to uniform `scale` and the clip values.
 bool applyClipTransformNodeToClip(const NodeGraphNode& node, Clip& clip, bool& changed) {
     if (node.type != "transform") return false;
-    const float fallbackScale = nodeFloat(node, "scale", clip.scale_x);
+    const float scaleParam = nodeFloat(node, "scale", 100.0f);
     const float posX = nodeFloat(node, "pos_x", clip.pos_x);
     const float posY = nodeFloat(node, "pos_y", clip.pos_y);
     const float rotation = nodeFloat(node, "rotation", clip.rotation_z);
-    const float scaleX =
-        hasNumberParam(node, "scale_x") ? nodeFloat(node, "scale_x", fallbackScale)
-                                        : fallbackScale;
-    const float scaleY =
-        hasNumberParam(node, "scale_y") ? nodeFloat(node, "scale_y", fallbackScale)
-                                        : fallbackScale;
+    const bool schema2 = node.data.is_object() &&
+                         node.data.value("clip_transform_schema", 1) >= 2;
+    float scaleX = 100.0f;
+    float scaleY = 100.0f;
+    if (schema2) {
+        const float master = scaleParam / 100.0f;
+        scaleX = nodeFloat(node, "scale_x", 100.0f) * master;
+        scaleY = nodeFloat(node, "scale_y", 100.0f) * master;
+    } else {
+        const float fallback = nodeFloat(node, "scale", clip.scale_x);
+        scaleX = hasNumberParam(node, "scale_x") ? nodeFloat(node, "scale_x", fallback)
+                                                 : fallback;
+        scaleY = hasNumberParam(node, "scale_y") ? nodeFloat(node, "scale_y", fallback)
+                                                 : fallback;
+    }
     const float anchorX =
         hasNumberParam(node, "anchor_x") ? nodeFloat(node, "anchor_x", clip.anchor_x)
                                          : clip.anchor_x;
@@ -1043,6 +1079,25 @@ bool applyClipTransformNodeToClip(const NodeGraphNode& node, Clip& clip, bool& c
     syncModBase("transform/scale_x", clip.scale_x);
     syncModBase("transform/scale_y", clip.scale_y);
     syncModBase("transform/rotation", clip.rotation_z);
+    // Pinned Node Editor parameter sliders use param/<nodeId>:<key> channels. Keep their
+    // base equal to the node params so a Node Editor edit / gizmo drag is what they evaluate.
+    const std::string prefix = "param/" + std::to_string(node.id) + ":";
+    auto syncParamBase = [&](const char* key, float value) {
+        const auto it = clip.modulation.find(prefix + key);
+        if (it == clip.modulation.end()) return;
+        if (!nearFloat(it->second.base, value)) {
+            it->second.base = value;
+            changed = true;
+        }
+    };
+    syncParamBase("pos_x", nodeFloat(node, "pos_x", 0.0f));
+    syncParamBase("pos_y", nodeFloat(node, "pos_y", 0.0f));
+    syncParamBase("scale", nodeFloat(node, "scale", 100.0f));
+    syncParamBase("scale_x", nodeFloat(node, "scale_x", 100.0f));
+    syncParamBase("scale_y", nodeFloat(node, "scale_y", 100.0f));
+    syncParamBase("rotation", nodeFloat(node, "rotation", 0.0f));
+    syncParamBase("anchor_x", nodeFloat(node, "anchor_x", 0.0f));
+    syncParamBase("anchor_y", nodeFloat(node, "anchor_y", 0.0f));
     return true;
 }
 
@@ -1052,7 +1107,7 @@ bool writeClipTransformToNode(NodeGraphNode& node, const Clip& clip) {
     if (node.type != "transform") return false;
     if (!node.params.is_object()) node.params = json::object();
     if (!node.data.is_object()) node.data = json::object();
-    bool changed = false;
+    bool changed = normalizeClipTransformNodeSchema(node);
     auto setP = [&](const char* key, float value) {
         const auto it = node.params.find(key);
         if (it == node.params.end() || !it->is_number() || !nearFloat(it->get<float>(), value)) {
@@ -1062,15 +1117,26 @@ bool writeClipTransformToNode(NodeGraphNode& node, const Clip& clip) {
     };
     setP("pos_x", clip.pos_x);
     setP("pos_y", clip.pos_y);
-    setP("scale", clip.scale_x);
-    setP("scale_x", clip.scale_x);
-    setP("scale_y", clip.scale_y);
+    // Keep the node's master multiplier (and per-axis split) when its effective scale
+    // already matches the clip mirror; otherwise flatten to absolute W/H with master 100.
+    const float master = nodeFloat(node, "scale", 100.0f) / 100.0f;
+    const float effX = nodeFloat(node, "scale_x", 100.0f) * master;
+    const float effY = nodeFloat(node, "scale_y", 100.0f) * master;
+    if (!nearFloat(effX, clip.scale_x) || !nearFloat(effY, clip.scale_y)) {
+        setP("scale", 100.0f);
+        setP("scale_x", clip.scale_x);
+        setP("scale_y", clip.scale_y);
+    }
     setP("rotation", clip.rotation_z);
     setP("anchor_x", clip.anchor_x);
     setP("anchor_y", clip.anchor_y);
     if (!node.data.contains("clip_transform") ||
         !node.data["clip_transform"].is_boolean() || !node.data["clip_transform"].get<bool>()) {
         node.data["clip_transform"] = true;
+        changed = true;
+    }
+    if (node.data.value("clip_transform_schema", 1) < 2) {
+        node.data["clip_transform_schema"] = 2;
         changed = true;
     }
     return changed;
@@ -1164,6 +1230,7 @@ bool ensureClipTransformNodeInGraph(NodeGraph& graph, float posX, float posY, fl
         if (!bypassed && !hasFloatInput) {
             if (!upstream->data.is_object()) upstream->data = json::object();
             upstream->data["clip_transform"] = true;
+            normalizeClipTransformNodeSchema(*upstream);
             return true;
         }
     }
@@ -1181,6 +1248,54 @@ bool ensureClipTransformNodeInGraph(NodeGraph& graph, float posX, float posY, fl
     return true;
 }
 
+namespace {
+bool normalizeCanonicalClipTransform(NodeGraph& graph) {
+    bool changed = false;
+    for (NodeGraphNode& node : graph.nodes) {
+        if (!clipGraphNodeIsClipTransform(node)) continue;
+        if (normalizeClipTransformNodeSchema(node)) changed = true;
+        break;
+    }
+    return changed;
+}
+
+/// Moves legacy clip-panel Transform modulation (`transform/*`) onto the canonical Transform
+/// node's pinned parameter channels (`param/<nodeId>:<key>`) and exposes those parameters so
+/// the Clip > Parameters panel keeps showing them after the Transform card is removed.
+bool migrateLegacyTransformModulation(Clip& clip, NodeGraph& graph, uint32_t xformId) {
+    bool changed = false;
+    auto moveKey = [&](const char* oldKey, const char* newKey) {
+        const auto it = clip.modulation.find(oldKey);
+        if (it == clip.modulation.end()) return;
+        const std::string modKey =
+            "param/" + std::to_string(xformId) + ":" + newKey;
+        if (clip.modulation.find(modKey) == clip.modulation.end())
+            clip.modulation[modKey] = it->second;
+        clip.modulation.erase(it);
+        if (!graph.isExposed(xformId, newKey)) graph.setExposed(xformId, newKey, true);
+        changed = true;
+    };
+    moveKey("transform/pos_x", "pos_x");
+    moveKey("transform/pos_y", "pos_y");
+    moveKey("transform/scale_x", "scale_x");
+    moveKey("transform/scale_y", "scale_y");
+    moveKey("transform/rotation", "rotation");
+    if (const auto master = clip.modulation.find("transform/scale");
+        master != clip.modulation.end()) {
+        const std::string modKey = "param/" + std::to_string(xformId) + ":scale";
+        if (clip.modulation.find(modKey) == clip.modulation.end()) {
+            core::ModConfig config = master->second;
+            config.base = 100.0f; // master multiplier percent
+            clip.modulation[modKey] = config;
+        }
+        clip.modulation.erase(master);
+        if (!graph.isExposed(xformId, "scale")) graph.setExposed(xformId, "scale", true);
+        changed = true;
+    }
+    return changed;
+}
+} // namespace
+
 bool ensureClipTransformNode(Clip& clip) {
     if (clip.clip_graph) {
         if (!clipHasSplitMediaGraph(clip) || clip.clip_graph->kind != kClipGraphKind)
@@ -1189,7 +1304,9 @@ bool ensureClipTransformNode(Clip& clip) {
         bool changed = ensureClipTransformNodeInGraph(
             graph, clip.pos_x, clip.pos_y, clip.scale_x, clip.scale_y, clip.rotation_z,
             clip.anchor_x, clip.anchor_y);
+        if (normalizeCanonicalClipTransform(graph)) changed = true;
         if (const NodeGraphNode* node = clipGraphClipTransformNode(graph)) {
+            if (migrateLegacyTransformModulation(clip, graph, node->id)) changed = true;
             bool synced = false;
             applyClipTransformNodeToClip(*node, clip, synced);
             changed = changed || synced;
@@ -1202,13 +1319,34 @@ bool ensureClipTransformNode(Clip& clip) {
     bool changed = ensureClipTransformNodeInGraph(graph, clip.pos_x, clip.pos_y, clip.scale_x,
                                                   clip.scale_y, clip.rotation_z, clip.anchor_x,
                                                   clip.anchor_y);
+    if (normalizeCanonicalClipTransform(graph)) changed = true;
     if (const NodeGraphNode* node = clipGraphClipTransformNode(graph)) {
+        if (migrateLegacyTransformModulation(clip, graph, node->id)) changed = true;
         bool synced = false;
         applyClipTransformNodeToClip(*node, clip, synced);
         changed = changed || synced;
     }
     if (changed) writeSourceGraph(clip, graph, asString);
     return changed;
+}
+
+bool clipTransformNodeParams(const Clip& clip, uint32_t& nodeId, json& params) {
+    if (clip.clip_graph) {
+        if (!clipHasSplitMediaGraph(clip) || clip.clip_graph->kind != kClipGraphKind)
+            return false;
+        const NodeGraphNode* node = clipGraphClipTransformNode(clip.clip_graph->graph);
+        if (!node) return false;
+        nodeId = node->id;
+        params = node->params.is_object() ? node->params : json::object();
+        return true;
+    }
+    NodeGraph graph;
+    if (!readSourceGraph(clip, graph)) return false;
+    const NodeGraphNode* node = clipGraphClipTransformNode(graph);
+    if (!node) return false;
+    nodeId = node->id;
+    params = node->params.is_object() ? node->params : json::object();
+    return true;
 }
 
 bool syncClipTransformFromNode(Clip& clip) {
@@ -1764,6 +1902,7 @@ bool ensureClipGraph(Clip& clip) {
                                            clip.scale_y, clip.rotation_z, clip.anchor_x,
                                            clip.anchor_y))
             changed = true;
+        if (normalizeCanonicalClipTransform(cg.graph)) changed = true;
         if (const NodeGraphNode* xform = clipGraphClipTransformNode(cg.graph)) {
             bool synced = false;
             applyClipTransformNodeToClip(*xform, clip, synced);
