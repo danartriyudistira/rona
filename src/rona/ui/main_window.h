@@ -23,6 +23,7 @@
 #include "rona/domain/tempo.h"
 #include "rona/domain/transform.h"
 #include "rona/engine/mix_state.h"
+#include "rona/domain/instance_key.h"
 #include "rona/domain/session_controller.h"
 
 class QCloseEvent;

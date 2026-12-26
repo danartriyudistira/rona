@@ -308,6 +308,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
 - **G4.3 (sebagian, 26 Des):** `launchColumn`, `trigger`, dan eksekusi boundary antrean
   di `tick()` sudah memakai `SessionController` via bridge `LayerRuntime` mirror; autopilot
   walk + `handleEndedLocked` masih di host.
+- **G3.3/G3.4 (fondasi):** `instance_key.h` + `LayerRuntime.instance_key` + `ClipIndex::canDeleteReference`/`referenceCountAfterRemoving`; test InstanceKey & delete guard. Migrasi penuh cache/voice ke `placementId` + guard UI menyusul M1.
 - **G5.3 (temuan & fix):** fast-path audio idle kini tetap memajukan `transportBeat_`
   (kecuali pause) sehingga launch ber-quantise dari idle mengenai boundary; diverifikasi
   runtime (`launch_quantise=beat` dari idle → clip aktif).

@@ -146,6 +146,7 @@ di-refresh (fallback audio native tidak trip). Unit test regresi ada di
 |---|---|
 | G3.1 dokumen, G2.1 dokumen, G4.1 peta | ✅ dokumen ini |
 | G3.2 `ClipIndex` + `ensureLayerIds` + test | ✅ |
+| G3.3/G3.4 fondasi `InstanceKey` + `LayerRuntime.instance_key` + delete-guard API/test | ✅ sebagian (migrasi penuh cache/UI menunggu Timeline) |
 | G2.2 `TransportScheduler` murni + test | ✅ |
 | G4.2/G4.4 kerangka `SessionController` + test | ✅ (belum di-wire ke `tick()`; itu G4.3 sprint 2) |
 | G5.1/G5.2 `shouldSkipAudioBlock` + test regresi | ✅ |
@@ -168,6 +169,12 @@ di-refresh (fallback audio native tidak trip). Unit test regresi ada di
   - **Belum pindah:** walk autopilot dan `handleEndedLocked` masih di host (state
     disinkronkan balik ke controller tiap tick); wiring penuh + pengurangan `main_window.cpp`
     adalah sisa G4.3/G4.5.
+- **G3.3/G3.4 (fondasi):** `src/rona/domain/instance_key.h` mendefinisikan `InstanceKey`
+  (`sessionInstanceKey(clipId, lane/node)` = layout voiceId ClipGraph yang sudah ada;
+  `placementInstanceKey(placementId)` memakai bit tinggi); `LayerRuntime.instance_key` diisi
+  pada jalur aktif utama (controller bridge, trigger, column, autopilot). `ClipIndex`
+  menambah `referenceCountAfterRemoving` / `canDeleteReference` untuk delete guard Timeline.
+  Migrasi penuh cache renderer/voice ke `placementId` dan guard hapus di UI menunggu M1/v0.3.
 - **G5.3/G5.4 temuan runtime:** saat transport idle, fast-path `AudioEngine` melewati
   update `transportBeat_`, sehingga launch/trigger ber-quantise dari kondisi idle tidak
   pernah mencapai boundary. Diperbaiki: fast-path idle tetap memajukan `transportBeat_`

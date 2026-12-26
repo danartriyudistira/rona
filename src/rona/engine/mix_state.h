@@ -21,6 +21,8 @@ inline constexpr size_t kNoActiveDeck = static_cast<size_t>(-1);
 struct LayerRuntime {
     std::optional<size_t> active; ///< active column, nullopt when the layer is empty
     uint64_t clip_id = 0;         ///< id of the active clip (0 = none)
+    /// Instance playback key (G3.3): clip-derived for Session, placementId-based for Timeline.
+    uint64_t instance_key = 0;
     uint64_t generation = 0;      ///< bumped on every trigger, so a retrigger restarts
     /// Deck that owns `active`. Switching the visible deck does not stop playback: a layer
     /// keeps playing its active clip from this deck until a clip is triggered in the selected

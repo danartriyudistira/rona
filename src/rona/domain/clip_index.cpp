@@ -89,6 +89,20 @@ int ClipIndex::referenceCount(uint64_t clipId) const {
     return count;
 }
 
+int ClipIndex::referenceCountAfterRemoving(const ClipRef& leaving) const {
+    int count = 0;
+    for (const ClipRef& ref : collectClipRefs()) {
+        if (ref.clipId != leaving.clipId) continue;
+        if (ref == leaving) continue;
+        ++count;
+    }
+    return count;
+}
+
+bool ClipIndex::canDeleteReference(const ClipRef& leaving) const {
+    return referenceCountAfterRemoving(leaving) == 0;
+}
+
 uint64_t ClipIndex::uniqueClipId(uint64_t preferred) const {
     if (preferred != 0 && clips_.find(preferred) == clips_.end()) return preferred;
     uint64_t candidate = 1;

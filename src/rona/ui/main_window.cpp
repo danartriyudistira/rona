@@ -5708,6 +5708,7 @@ void MainWindow::clearAllLayers() {
     for (auto& rt : mix_.layers) {
         rt.active.reset();
         rt.clip_id = 0;
+        rt.instance_key = 0;
         rt.generation++;
         rt.active_deck = render::kNoActiveDeck;
         rt.queued.reset();
@@ -7034,6 +7035,7 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
                                   : std::nullopt;
             rt.active_deck = nowActive ? comp_.current_deck : render::kNoActiveDeck;
             rt.clip_id = st.activeClipId;
+            rt.instance_key = core::sessionClipInstanceKey(st.activeClipId);
             rt.generation = st.generation;
             rt.active_since = time_;
             changed = true;
@@ -7105,6 +7107,7 @@ void MainWindow::applyColumnLocked(int column) {
             rt.active = static_cast<size_t>(column);
             rt.active_deck = comp_.current_deck;
             rt.clip_id = clips[column]->id;
+            rt.instance_key = core::sessionClipInstanceKey(rt.clip_id);
             rt.generation++;
             rt.active_since = time_;
         } else {
@@ -19406,6 +19409,7 @@ void MainWindow::advanceAutopilotLocked(size_t layer, const core::Clip& clip) {
     rt.active = *target;
     rt.active_deck = comp_.current_deck;
     rt.clip_id = clips[*target] ? clips[*target]->id : 0;
+    rt.instance_key = core::sessionClipInstanceKey(rt.clip_id);
     rt.generation++;
     rt.active_since = time_;
     rt.queued.reset();
@@ -19426,6 +19430,7 @@ void MainWindow::handleEndedLocked(size_t layer, uint64_t clipId) {
         rt.active.reset();
         rt.active_deck = render::kNoActiveDeck;
         rt.clip_id = 0;
+        rt.instance_key = 0;
         rt.generation++;
         return;
     }
@@ -20518,6 +20523,7 @@ void MainWindow::applyTriggerLocked(int layer, int column) {
         rt.active.reset();
         rt.active_deck = render::kNoActiveDeck;
         rt.clip_id = 0;
+        rt.instance_key = 0;
         rt.generation++;
         rt.queued.reset();
         errorColumn_[layer].reset();
@@ -20527,6 +20533,7 @@ void MainWindow::applyTriggerLocked(int layer, int column) {
     rt.active = static_cast<size_t>(column);
     rt.active_deck = comp_.current_deck;
     rt.clip_id = clip.id;
+    rt.instance_key = core::sessionClipInstanceKey(clip.id);
     rt.generation++;
     rt.queued.reset();
     rt.queuedClear = false;
@@ -20564,6 +20571,7 @@ void MainWindow::clearLayer(int layer) {
             rt.active.reset();
             rt.active_deck = render::kNoActiveDeck;
             rt.clip_id = 0;
+            rt.instance_key = 0;
             rt.generation++;
             rt.queued.reset();
             rt.queuedClear = false;
@@ -20617,6 +20625,7 @@ void MainWindow::ejectLayer(int layer) {
         rt.active.reset();
         rt.active_deck = render::kNoActiveDeck;
         rt.clip_id = 0;
+        rt.instance_key = 0;
         rt.generation++;
         rt.queued.reset();
         rt.queuedClear = false;
@@ -20738,6 +20747,7 @@ void MainWindow::globalTransportStop() {
             rt.active.reset();
             rt.active_deck = render::kNoActiveDeck;
             rt.clip_id = 0;
+            rt.instance_key = 0;
             rt.generation++;
             rt.queued.reset();
             rt.queuedClear = false;
@@ -22277,6 +22287,7 @@ void MainWindow::triggerCells(const std::vector<core::DashboardMatrixTarget>& ta
             rt.active.reset();
             rt.active_deck = render::kNoActiveDeck;
             rt.clip_id = 0;
+            rt.instance_key = 0;
             rt.generation++;
             rt.queued.reset();
             rt.queuedClear = false;

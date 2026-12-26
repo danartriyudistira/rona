@@ -35,6 +35,10 @@ public:
     std::vector<ClipRef> referencesTo(uint64_t clipId) const;
     bool isReferenced(uint64_t clipId) const;
     int referenceCount(uint64_t clipId) const;
+    /// Remaining references to the clip after removing one reference (e.g. a grid cell or
+    /// deck slot). Timeline delete guard (G3.4): removal is allowed only when this is 0.
+    int referenceCountAfterRemoving(const ClipRef& leaving) const;
+    bool canDeleteReference(const ClipRef& leaving) const;
 
     /// Returns `preferred` when it is non-zero and unused; otherwise the first free id at
     /// or above Composition::next_id (never colliding with grid/deck clips).

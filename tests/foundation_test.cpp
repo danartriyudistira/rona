@@ -5,7 +5,9 @@
 
 #include "rona/domain/audio_idle.h"
 #include "rona/domain/clip_index.h"
+#include "rona/domain/instance_key.h"
 #include "rona/domain/session_controller.h"
+#include "rona/engine/mix_state.h"
 #include "syntetika/core/transport_scheduler.h"
 
 using namespace rona::core;
@@ -104,6 +106,41 @@ TEST_CASE("ClipIndex finds clips and layers across grid and decks") {
     CHECK(index.uniqueClipId(21) == 21);
     CHECK(index.uniqueClipId(10) == 21); // preferred collides -> next free
     CHECK(index.uniqueClipId(20) == 21);
+
+    // G3.4 delete guard: clip 10 is also in the deck, clip 20 only in the grid.
+    ClipRef gridA;
+    gridA.clipId = 10;
+    gridA.layerId = comp.layers[0].id;
+    gridA.layerIndex = 0;
+    gridA.slot = 0;
+    CHECK(index.referenceCountAfterRemoving(gridA) == 1);
+    CHECK_FALSE(index.canDeleteReference(gridA));
+    ClipRef gridB;
+    gridB.clipId = 20;
+    gridB.layerId = comp.layers[1].id;
+    gridB.layerIndex = 1;
+    gridB.slot = 1;
+    CHECK(index.referenceCountAfterRemoving(gridB) == 0);
+    CHECK(index.canDeleteReference(gridB));
+}
+
+TEST_CASE("InstanceKey separates Session clips from Timeline placements") {
+    const InstanceKey session = sessionClipInstanceKey(77);
+    CHECK(session == sessionInstanceKey(77));
+    CHECK(session == (uint64_t{77} << 32));
+    CHECK_FALSE(isPlacementInstanceKey(session));
+    // ClipGraph voiceId layout matches the Session instance key lane suffix.
+    CHECK(sessionInstanceKey(77, 9) == ((uint64_t{77} << 32) | 9));
+    const InstanceKey placementA = placementInstanceKey(1);
+    const InstanceKey placementB = placementInstanceKey(2);
+    CHECK(placementA != placementB);
+    CHECK(placementA != session);
+    CHECK(isPlacementInstanceKey(placementA));
+    CHECK(sessionClipInstanceKey(0) == 0);
+    rona::render::LayerRuntime runtime;
+    runtime.clip_id = 77;
+    runtime.instance_key = sessionClipInstanceKey(runtime.clip_id);
+    CHECK(runtime.instance_key == session);
 }
 
 TEST_CASE("TransportScheduler fires boundaries with sample offsets and dedupes") {
