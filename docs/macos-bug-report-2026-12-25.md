@@ -53,6 +53,7 @@ macOS 27.2.1 (26B131), Metal 4, sisa disk ~12 GB.
 | BUG-25 | Glitch/kedip satu frame saat monitor di-resize/di-dock: draw callback mencampur ukuran widget terbaru dengan ukuran swap chain lama; `restartDisplay()` selalu menghancurkan & membuat ulang display | Sedang (flicker/glitch monitor) | **Diperbaiki** |
 | BUG-26 | Composition Monitor berkedip gelap sesekali (dan Syphon client menerima frame hitam acak): publikasi Syphon memanggil `gs_flush()` di tengah draw callback monitor (`renderCanvas`), memecah command buffer display sebelum sprite monitor digambar; copy Syphon di queue terpisah juga tidak menunggu render OBS selesai | Tinggi (flicker Composition Monitor + Syphon) | **Diperbaiki** |
 | BUG-27 | Drag video ke cell yang sudah berisi video tidak mereplace audio+video sekaligus; lane video berganti tetapi audio lama tetap, dan penggantian clip utuh membuang effect/transform | Sedang (drag-drop cell) | **Diperbaiki** |
+| BUG-28 | Panel/dock punya batasan resize: monitor dikunci rasio tinggi, Layer Control auto-snap tinggi & grid tak bisa melebar, MIDI/Audio Clip punya minimum width ~638 px (lock lebar window), Dashboard min 475×235, tab dock min-width 96 px memaksa lebar grup, status hint ~900 px | Sedang (layout freedom) | **Diperbaiki** |
 | RISK-01 | Jalur VST2 macOS sudah diuji dengan test synth VST2 2.4 buatan sendiri (load, audio, parameter, state); plugin VST2 pihak ketiga nyata, plugin x86_64/Rosetta, dan crash isolation plugin belum | Rendah | Sebagian teruji |
 | RISK-02 | Cakupan unit test Metal 3D belum mencakup skinning, morph target, dan PBR map selain base color | Rendah | Catatan uji |
 
@@ -617,3 +618,24 @@ audio+video tanpa mengubah effect.
   - Test baru `ClipGraph replace media asset swaps audio+video and keeps effects` →
     **7659 assertions / 157 test cases**; `ctest` 2/2; build Debug/Release/`Debug --no-obs`;
     smoke native lulus.
+
+
+## Pass 14 — Audit layout: semua panel bebas di-resize (26 Des 2026, `4154927`)
+
+Audit `minimumSizeHint` semua `QDockWidget` dan content-nya menemukan batasan berikut:
+
+| Panel | Minimum sebelum | Minimum sesudah | Perubahan |
+|---|---:|---:|---|
+| Preview Monitor | 276×169 | 189×94 | max-height rasio dihapus, footer ElidedLabel, tombol footer tidak fixed width, min display 80×45 |
+| Composition Monitor | 244×169 | 80×94 | max-height rasio dihapus, `outputRes_`/`monitorFps_` ElidedLabel |
+| Layer Control | 265×165 (tapi auto-snap) | 265×165 | snap-back tinggi dihapus; grid body melebar/mengecil mengikuti dock |
+| MIDI Clip | 638×264 | ~54–80×184–210 | toolbar jadi strip scroll horizontal; tools rail + macro strip di-scroll/di-splitter; canvas min 80 |
+| Audio Clip | 636×253 | 126×132 | header jadi strip scroll horizontal; rail + canvas pakai QSplitter; rail di-scroll; canvas min 80 |
+| Dashboard | 475×235 | 120×141 | toolbar scroll horizontal; canvas min 120×68 |
+| Layer / Composition | 80×59 / 171×173 | 42×59 | dibungkus QScrollArea (`widgetResizable`) |
+| Window minimum | 989×761 (936×613 fresh) | 550×587 | min-width tab dock 96 px dihapus (elide), status hint jadi ElidedLabel |
+| Clip / Sources / Effects / Files | 108×129 / 264×129 / 285×138 / 153×125 | tetap | sudah scroll/tree-based dan bebas resize |
+| Group | 113×65 (placeholder) | tetap | tersembunyi |
+
+- Semua dock memakai `Movable | Floatable | Closable` dan `Qt::AllDockWidgetAreas`; nesting/tab/float didukung. Dashboard kini ikut di `refreshDockHeaders`, restyle tema, dan hook `RONA_DOCK_FLOAT` (`dashboard`, juga `midi`, `audio`).
+- Verifikasi runtime: fresh layout minimum window **550×587**; resize ke 760×600 berhasil, semua dock ditampilkan bergantian (Audio/MIDI/Clip/Dashboard), monitor tetap fit (`rona-fit view=378x50 canvas=640x360`), Syphon kontinu 0 frame hitam, tanpa crash. Test 7659 assertions / 157 test cases; `ctest` 2/2; build Debug/Release/`Debug --no-obs`; smoke native lulus.

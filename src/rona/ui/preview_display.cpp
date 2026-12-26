@@ -44,7 +44,7 @@ PreviewDisplay::PreviewDisplay(QWidget* parent) : QWidget(parent) {
     setAttribute(Qt::WA_PaintOnScreen);
     setAttribute(Qt::WA_OpaquePaintEvent);
     setAttribute(Qt::WA_NoSystemBackground);
-    setMinimumSize(160, 90);
+    setMinimumSize(80, 45);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 

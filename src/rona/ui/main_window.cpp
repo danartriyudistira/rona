@@ -2645,12 +2645,8 @@ void MainWindow::buildUi() {
     deckBar->addWidget(addColumnBottomBtn);
 
     gridHost_ = new QWidget(central);
-    centralLayout->addWidget(gridHost_, 0);
+    centralLayout->addWidget(gridHost_, 1);
     centralLayout->addLayout(deckBar);
-    // Bottom stretch: when the Layer Control dock is resized taller than its content, the
-    // extra space lands below the deck bar instead of forcing a hard cap that fights the
-    // user's resize. The deck bar keeps hugging the last row of clips.
-    centralLayout->addStretch(1);
 
     // The mixer itself (deck bar, layer strips, cells, column headers) is a dock too, so
     // the whole layer-control surface can be moved, floated or tabbed with the monitors.
@@ -2675,8 +2671,7 @@ void MainWindow::buildUi() {
     ui::applyStoredStyle(this, QStringLiteral(
         "QTabBar{background:%1;}"
         "QTabBar::tab{background:%1;color:#A8A8A8;padding:5px 10px;border:none;"
-        "border-right:1px solid %2;font-size:%3px;font-weight:600;min-height:16px;"
-        "min-width:96px;}"
+        "border-right:1px solid %2;font-size:%3px;font-weight:600;min-height:16px;}"
         "QTabBar::tab:selected{background:%4;color:#E8E8E8;}"
         "QTabBar::tab:hover{background:#202020;color:#D8D8D8;}")
                       .arg(QLatin1String(resolume::kPanelHeader))
@@ -2722,8 +2717,10 @@ void MainWindow::buildUi() {
 
     // Preview monitor: the dock title is the panel header, so the body starts with the
     // image. Apply Transform lives in the footer next to Live/Studio.
-    applyTransformButton_ = new QPushButton(QStringLiteral("Apply Transform"), previewPage);
-    applyTransformButton_->setFixedSize(112, 18);
+    applyTransformButton_ = new QPushButton(QStringLiteral("Apply"), previewPage);
+    applyTransformButton_->setFixedHeight(18);
+    applyTransformButton_->setMinimumWidth(0);
+    applyTransformButton_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     applyTransformButton_->setToolTip(
         QStringLiteral("Take the current transform into the program (Studio)"));
     ui::applyStoredStyle(applyTransformButton_, QStringLiteral(
@@ -2744,7 +2741,6 @@ void MainWindow::buildUi() {
     previewFrameLayout->setContentsMargins(0, 0, 0, 0);
     previewFrameLayout->setSpacing(0);
     clipPreview_ = new PreviewDisplay(previewFrame_);
-    clipPreview_->setMinimumHeight(120);
     clipPreview_->setBackgroundColor(0xFF151514u);
     previewFrameLayout->addWidget(clipPreview_);
     previewLayout->addWidget(previewFrame_, 1);
@@ -2769,15 +2765,19 @@ void MainWindow::buildUi() {
             "color:#C8C8C8;font-size:10px;padding:0 6px;}"
             "QPushButton:checked{border-color:#80FFD2;color:#80FFD2;}"));
     }
-    studioButton_->setFixedWidth(48);
-    liveButton_->setFixedWidth(38);
+    studioButton_->setMinimumWidth(0);
+    studioButton_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    liveButton_->setMinimumWidth(0);
+    liveButton_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     previewFooterLayout->addWidget(applyTransformButton_);
     previewFooterLayout->addWidget(liveButton_);
     previewFooterLayout->addWidget(studioButton_);
     // Fit / Fill / 1:1 / Stretch belongs to the previewed clip's resize mode, not to how the
     // monitor presents its canvas.
     previewFitButton_ = new QPushButton(QStringLiteral("Fit"), previewFooter);
-    previewFitButton_->setFixedSize(48, 18);
+    previewFitButton_->setFixedHeight(18);
+    previewFitButton_->setMinimumWidth(0);
+    previewFitButton_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     previewFitButton_->setToolTip(QStringLiteral("Resize mode of the previewed clip"));
     ui::applyStoredStyle(previewFitButton_, QStringLiteral(
         "QPushButton{background:transparent;border:1px solid #3A3B3F;border-radius:2px;"
@@ -2803,7 +2803,6 @@ void MainWindow::buildUi() {
     programFrameLayout->setContentsMargins(0, 0, 0, 0);
     programFrameLayout->setSpacing(0);
     preview_ = new PreviewDisplay(programFrame_);
-    preview_->setMinimumHeight(120);
     preview_->setBackgroundColor(0xFF151514u);
     programFrameLayout->addWidget(preview_);
     programLayout->addWidget(programFrame_, 1);
@@ -2814,11 +2813,15 @@ void MainWindow::buildUi() {
     auto* outputFooterLayout = new QHBoxLayout(outputFooter);
     outputFooterLayout->setContentsMargins(8, 0, 6, 0);
     outputFooterLayout->setSpacing(4);
-    outputRes_ = new QLabel(QStringLiteral("COMPOSITION 1920x1080"), outputFooter);
+    // Elided labels: footer text must never force a minimum dock width (long labels used
+    // to stop Composition Monitor from shrinking below ~244 px).
+    outputRes_ = new ElidedLabel(outputFooter);
+    outputRes_->setFullText(QStringLiteral("COMPOSITION 1920x1080"));
     ui::applyStoredStyle(outputRes_, 
         QStringLiteral("color:#C8C8C8;font-size:12px;background:transparent;"));
     outputFooterLayout->addWidget(outputRes_, 1);
-    monitorFps_ = new QLabel(QStringLiteral("- fps"), outputFooter);
+    monitorFps_ = new ElidedLabel(outputFooter);
+    monitorFps_->setFullText(QStringLiteral("- fps"));
     ui::applyStoredStyle(monitorFps_, 
         QStringLiteral("color:#C8C8C8;font-size:11px;background:transparent;"));
     outputFooterLayout->addWidget(monitorFps_);
@@ -4181,10 +4184,21 @@ void MainWindow::buildUi() {
     for (QWidget* widget : layerPanel_->findChildren<QWidget*>())
         widget->installEventFilter(this);
 
+    // Scrollable inspector pages: the dock can be resized smaller than the controls'
+    // minimum width/height and the page scrolls instead of locking the dock/window size.
+    auto wrapPanelScroll = [this](QWidget* page) {
+        auto* scroll = new QScrollArea(this);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        scroll->setWidget(page);
+        return scroll;
+    };
     compositionDock_ = makePanelDock(QStringLiteral("Composition"),
-                                     QStringLiteral("compositionDock"), compPage);
+                                     QStringLiteral("compositionDock"), wrapPanelScroll(compPage));
     layerDock_ =
-        makePanelDock(QStringLiteral("Layer"), QStringLiteral("layerDock"), layerPanel_);
+        makePanelDock(QStringLiteral("Layer"), QStringLiteral("layerDock"), wrapPanelScroll(layerPanel_));
     clipDock_ = makePanelDock(QStringLiteral("Clip"), QStringLiteral("clipDock"), clipPage);
 
     midiClipPanel_ = new MidiClipPanel(this);
@@ -4548,11 +4562,13 @@ void MainWindow::buildUi() {
     status_ = new QLabel(QStringLiteral("Ready"), this);
     status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     statusBar()->addWidget(status_, 1);
-    auto* hints = new QLabel(
+    // Elided hint text: a full-length QLabel here forced a ~900 px minimum window width.
+    auto* hints = new ElidedLabel(this);
+    hints->setFullText(
         QStringLiteral("1-9 columns  Â·  click triggers  Â·  double-click clip to edit  Â·  "
                        "Live: edits go to output  Â·  Studio: Take (Ctrl+Enter) sends preview to "
-                       "program  Â·  right-click empty cell to add a source"),
-        this);
+                       "program  Â·  right-click empty cell to add a source"));
+    hints->setMinimumWidth(120);
     ui::applyStoredStyle(hints, QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(hints);
     fpsLabel_ = new QLabel(QStringLiteral("- fps"), this);
@@ -5086,7 +5102,7 @@ void MainWindow::refreshDockHeaders() {
     const QList<QDockWidget*> docks = {previewDock_,     programDock_,    compositionDock_,
                                        layerDock_,       clipDock_,       midiClipDock_,
                                        audioClipDock_,   sourcesDock_,    filesDock_,
-                                       groupDock_,       effectsDock_};
+                                       groupDock_,       effectsDock_,    dashboardDock_};
     uint64_t topologyHash = 1469598103934665603ull;
     for (QDockWidget* dock : docks) {
         uint64_t state = 0;
@@ -5128,7 +5144,10 @@ void MainWindow::refreshDockHeaders() {
                 // Resolume panel headers share the width evenly; Qt docks default to
                 // content-width tabs, which leaves a long empty strip.
                 bar->setExpanding(true);
-                bar->setElideMode(Qt::ElideNone);
+                // Let tabs compress/elide: fixed 96 px tabs made a 5-tab group force the
+                // whole left dock area (and window) to ~580 px minimum width.
+                bar->setElideMode(Qt::ElideRight);
+                bar->setUsesScrollButtons(false);
                 break;
             }
         }
@@ -5232,33 +5251,11 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 
 void MainWindow::resizeEvent(QResizeEvent* event) {
     QMainWindow::resizeEvent(event);
-    // The monitors keep their 16:9 aspect and the edge indicators track the scroll viewport;
-    // both used to wait for the 30 Hz UI tick, which made resize feel laggy and left the
-    // Layer Control with a gap below the deck bar. Refresh them on the resize event itself.
-    updateMonitorAspect();
+    // Edge indicators track the scroll viewport; refresh on the resize event itself.
+    // Monitor panels are plain resizable docks now: libobs fits the canvas inside whatever
+    // size the user gives the swap chain, so no per-tick max-height relayout is needed.
     updateEdgeIndicators();
     if (dockHeaderTimer_) dockHeaderTimer_->start();
-
-    // When the window grows, the vertical split hands the Layer Control extra height. Snap
-    // it back to its content height (only when it is clearly too tall) so the deck bar keeps
-    // hugging the last clip row and the inspector keeps the freed space.
-    if (mixerContentHeight_ > 0 && mixerDock_ && !mixerDock_->isFloating() &&
-        mixerDock_->height() > mixerContentHeight_ + 30) {
-        if (!mixerSnapTimer_) {
-            mixerSnapTimer_ = new QTimer(this);
-            mixerSnapTimer_->setSingleShot(true);
-            mixerSnapTimer_->setInterval(80);
-            connect(mixerSnapTimer_, &QTimer::timeout, this, [this] {
-                if (!mixerDock_ || mixerDock_->isFloating() || mixerContentHeight_ <= 0) return;
-                if (mixerDock_->height() <= mixerContentHeight_ + 30) return;
-                int chrome = mixerDock_->height();
-                if (mixerDock_->widget()) chrome -= mixerDock_->widget()->height();
-                if (chrome <= 0 || chrome > 60) chrome = 26;
-                resizeDocks({mixerDock_}, {mixerContentHeight_ + chrome}, Qt::Vertical);
-            });
-        }
-        mixerSnapTimer_->start();
-    }
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
@@ -6567,14 +6564,9 @@ void MainWindow::rebuildGrid() {
     bodyScroll_->setWidget(rowContent_);
     outer->addWidget(bodyScroll_, 1);
 
-    // Layer Control follows its content height: the deck bar sits directly under the last
-    // row, and adding/removing layers grows or shrinks the panel instead of leaving a gap.
-    const int gridContentHeight = metrics::kHeaderHeight + metrics::kGapY + layers *
-                                  metrics::kCellHeight + std::max(0, layers - 1) *
-                                  metrics::kGapY;
-    gridHost_->setMaximumHeight(gridContentHeight);
-    gridHost_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
-    int contentTotal = 0;
+    // Layer Control is freely resizable: gridHost_ fills the dock and bodyScroll_ expands
+    // (or scrolls) to show as many rows as the user gives it height for. No hard maximum.
+    gridHost_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     // Indicators for active layers scrolled out of view.
     topIndicator_ = new QLabel(bodyScroll_->viewport());
@@ -6595,39 +6587,8 @@ void MainWindow::rebuildGrid() {
             bodyScroll_->horizontalScrollBar(), &QScrollBar::setValue);
 
     if (centralLayout_) {
-        centralLayout_->insertWidget(0, gridHost_, 0);
+        centralLayout_->insertWidget(0, gridHost_, 1);
         centralLayout_->activate();
-        if (QWidget* content = centralLayout_->parentWidget()) {
-            int deckHeight = 0;
-            for (int i = 1; i < centralLayout_->count(); ++i) {
-                if (QLayoutItem* item = centralLayout_->itemAt(i)) {
-                    if (item->layout()) deckHeight = item->sizeHint().height();
-                }
-            }
-            const QMargins margins = centralLayout_->contentsMargins();
-            const int spacing = centralLayout_->spacing();
-            const int gaps = std::max(0, centralLayout_->count() - 1);
-            contentTotal = margins.top() + margins.bottom() + gridContentHeight + deckHeight +
-                           spacing * gaps;
-            mixerContentHeight_ = contentTotal;
-            // No hard maximum: the dock stays resizable and the bottom stretch absorbs any
-            // extra height. The grid itself still hugs its rows via `gridHost_` above.
-        }
-    }
-    // QMainWindow keeps the splitter allocation after a rebuild, which would leave the
-    // stretch below the deck visible. Force the dock back to exactly the content height.
-    if (contentTotal > 0 && mixerDock_) {
-        QTimer::singleShot(0, this, [this, contentTotal] {
-            if (!mixerDock_) return;
-            if (mixerDock_->isFloating()) {
-                mixerDock_->resize(mixerDock_->width(), contentTotal + 26);
-                return;
-            }
-            int chrome = mixerDock_->height();
-            if (mixerDock_->widget()) chrome -= mixerDock_->widget()->height();
-            if (chrome <= 0 || chrome > 60) chrome = 26;
-            resizeDocks({mixerDock_}, {contentTotal + chrome}, Qt::Vertical);
-        });
     }
     QTimer::singleShot(0, this, &MainWindow::updateEdgeIndicators);
 }
@@ -6896,7 +6857,6 @@ void MainWindow::tick() {
         }
     }
     flushPendingNodeMidiGraphUpdate();
-    updateMonitorAspect();
 
     bool changed = false;
     bool gotThumbs = false;
@@ -7068,7 +7028,7 @@ void MainWindow::tick() {
             fpsLabel_->setText(
                 QStringLiteral("%1 fps").arg(obs_get_active_fps(), 0, 'f', 0));
         if (monitorFps_)
-            monitorFps_->setText(
+            monitorFps_->setFullText(
                 QStringLiteral("%1 fps").arg(obs_get_active_fps(), 0, 'f', 1));
 #endif
         if (perfLabel_)
@@ -8627,10 +8587,7 @@ void MainWindow::syncCanvasSize() {
         const QSignalBlocker block(canvasPreset_);
         canvasPreset_->setCurrentIndex(match);
     }
-    // The aspect changed: let the monitors recompute their height from the new ratio.
-    if (clipPreview_) clipPreview_->setProperty("aspectWidth", 0);
-    if (preview_) preview_->setProperty("aspectWidth", 0);
-    updateMonitorAspect();
+    // The canvas aspect changed: monitors fit the new composition size every frame.
     updateProgramLabel();
 #if defined(RONA_HAVE_OBS)
     if (previewSource_) {
@@ -8649,30 +8606,8 @@ void MainWindow::updateProgramLabel() {
         core::fitModeName(preview_ ? preview_->fitMode() : core::FitMode::Fit));
     const QString label =
         liveMode_ ? QStringLiteral("COMPOSITION") : QStringLiteral("PROGRAM");
-    outputRes_->setText(
+    outputRes_->setFullText(
         QStringLiteral("%1  %2x%3 - %4").arg(label).arg(comp_.width).arg(comp_.height).arg(fit));
-}
-
-void MainWindow::updateMonitorAspect() {
-    const double aspect = comp_.height > 0
-                              ? static_cast<double>(comp_.width) /
-                                    static_cast<double>(comp_.height)
-                              : 16.0 / 9.0;
-    auto fit = [aspect](PreviewDisplay* display, QFrame* frame) {
-        if (!display || !frame) return;
-        const int width = display->width();
-        if (width <= 0) return;
-        if (display->property("aspectWidth").toInt() == width) return;
-        display->setProperty("aspectWidth", width);
-        const int height =
-            std::clamp(static_cast<int>(std::lround(width / aspect)), 120, 1600);
-        display->setMaximumHeight(height);
-        // The border lives on the frame: cap it too, so it hugs the image instead of
-        // floating around a shorter widget.
-        frame->setMaximumHeight(height + 4);
-    };
-    fit(clipPreview_, previewFrame_);
-    fit(preview_, programFrame_);
 }
 
 OutputWindow* MainWindow::outputForScreen(QScreen* screen) const {
@@ -12267,6 +12202,9 @@ void MainWindow::openProjectPath(const QString& path) {
             else if (name == "composition") dock = compositionDock_;
             else if (name == "layer") dock = layerDock_;
             else if (name == "clip") dock = clipDock_;
+            else if (name == "midi") dock = midiClipDock_;
+            else if (name == "audio") dock = audioClipDock_;
+            else if (name == "dashboard") dock = dashboardDock_;
             else if (name == "group") dock = groupDock_;
             else if (name == "sources") dock = sourcesDock_;
             else if (name == "effects") dock = effectsDock_;
@@ -12552,8 +12490,7 @@ void MainWindow::applyAppTheme(const QString& themeId) {
     ui::applyStoredStyle(this, QStringLiteral(
         "QTabBar{background:%1;}"
         "QTabBar::tab{background:%1;color:#A8A8A8;padding:5px 10px;border:none;"
-        "border-right:1px solid %2;font-size:%3px;font-weight:600;min-height:16px;"
-        "min-width:96px;}"
+        "border-right:1px solid %2;font-size:%3px;font-weight:600;min-height:16px;}"
         "QTabBar::tab:selected{background:%4;color:#E8E8E8;}"
         "QTabBar::tab:hover{background:#202020;color:#D8D8D8;}")
                       .arg(QLatin1String(resolume::kPanelHeader))
@@ -12572,7 +12509,8 @@ void MainWindow::applyAppTheme(const QString& themeId) {
     }
     for (QDockWidget* dock :
          {mixerDock_, previewDock_, programDock_, compositionDock_, layerDock_, clipDock_,
-          sourcesDock_, effectsDock_, filesDock_, groupDock_}) {
+          midiClipDock_, audioClipDock_, sourcesDock_, effectsDock_, filesDock_, groupDock_,
+          dashboardDock_}) {
         if (dock) {
             styleDockTitle(dock);
             dock->setProperty("ronaTitleStyled", true);

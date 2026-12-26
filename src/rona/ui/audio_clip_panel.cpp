@@ -19,8 +19,10 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
+#include <QSplitter>
 #include <QSlider>
 #include <QStackedWidget>
 #include <QVBoxLayout>
@@ -59,6 +61,24 @@ QString spinStyle() {
         "QDoubleSpinBox:disabled{color:#4A515B;border-color:#23272D;}");
 }
 
+/// Wraps a single-row toolbar in a horizontal scroll area: when the dock gets narrow the
+/// row scrolls instead of forcing its full minimum width onto the panel (and main window).
+QScrollArea* wrapHorizontalToolRow(QWidget* parent, QHBoxLayout* row) {
+    row->setContentsMargins(0, 0, 0, 0);
+    auto* host = new QWidget(parent);
+    host->setLayout(row);
+    auto* scroll = new QScrollArea(parent);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidget(host);
+    scroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    const int barH = scroll->horizontalScrollBar()->sizeHint().height();
+    scroll->setFixedHeight(host->sizeHint().height() + barH + 2);
+    return scroll;
+}
+
 } // namespace
 
 // ============================================================================
@@ -72,7 +92,7 @@ public:
         setAccessibleName(QStringLiteral("Audio waveform and warp markers"));
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
-        setMinimumHeight(190);
+        setMinimumHeight(80);
     }
 
     void setPeaks(std::shared_ptr<const media::PcmClip> pcm, const media::AudioPeaks& peaks) {
@@ -1315,7 +1335,6 @@ private:
 
 AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     ui::applyStoredStyle(this, QStringLiteral("AudioClipPanel{background:#0C0E11;}"));
-    setMinimumHeight(230);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(6, 5, 6, 6);
@@ -1418,14 +1437,17 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     header->addWidget(zoomLabel_);
     header->addWidget(zoomInBtn_);
     header->addWidget(zoomFitBtn_);
-    root->addLayout(header);
+    root->addWidget(wrapHorizontalToolRow(this, header));
 
-    auto* body = new QHBoxLayout();
-    body->setSpacing(6);
+    // Left controls rail + right waveform canvas live in a QSplitter so the rail/canvas
+    // proportion is user-resizable; the dock panel itself can shrink freely.
+    auto* bodySplitter = new QSplitter(Qt::Horizontal, this);
+    bodySplitter->setChildrenCollapsible(false);
+    bodySplitter->setHandleWidth(4);
 
     // Left controls rail: one page per editor mode.
-    auto* rail = new QWidget(this);
-    rail->setFixedWidth(158);
+    auto* rail = new QWidget(bodySplitter);
+    rail->setMinimumWidth(110);
     auto* railLayout = new QVBoxLayout(rail);
     railLayout->setContentsMargins(0, 0, 0, 0);
     railLayout->setSpacing(4);
@@ -1462,7 +1484,13 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
 
     sidebarStack_ = new QStackedWidget(rail);
     sidebarStack_->setObjectName(QStringLiteral("audioClipSidebarStack"));
-    railLayout->addWidget(sidebarStack_, 1);
+    auto* railScroll = new QScrollArea(rail);
+    railScroll->setFrameShape(QFrame::NoFrame);
+    railScroll->setWidgetResizable(true);
+    railScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    railScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    railScroll->setWidget(sidebarStack_);
+    railLayout->addWidget(railScroll, 1);
 
     // Page 0: Sample (trim + playback).
     auto* samplePage = new QWidget(sidebarStack_);
@@ -1676,22 +1704,27 @@ AudioClipPanel::AudioClipPanel(QWidget* parent) : QWidget(parent) {
     statusLabel_->setWordWrap(true);
     ui::applyStoredStyle(statusLabel_, QStringLiteral("color:#7D8896;font-size:9px;"));
     railLayout->addWidget(statusLabel_);
-    body->addWidget(rail);
+    bodySplitter->addWidget(rail);
 
     // Canvas + horizontal scrollbar.
-    auto* canvasCol = new QVBoxLayout();
+    auto* canvasHost = new QWidget(bodySplitter);
+    auto* canvasCol = new QVBoxLayout(canvasHost);
+    canvasCol->setContentsMargins(0, 0, 0, 0);
     canvasCol->setSpacing(2);
-    canvas_ = new AudioWaveformCanvas(this);
+    canvas_ = new AudioWaveformCanvas(canvasHost);
     canvas_->setSnapGrid(snapBeats_, snapEnabled_);
     canvasCol->addWidget(canvas_, 1);
-    hScroll_ = new QScrollBar(Qt::Horizontal, this);
+    hScroll_ = new QScrollBar(Qt::Horizontal, canvasHost);
     hScroll_->setRange(0, 1000);
     hScroll_->setPageStep(250);
     hScroll_->setFixedHeight(11);
     hScroll_->setVisible(false);
     canvasCol->addWidget(hScroll_);
-    body->addLayout(canvasCol, 1);
-    root->addLayout(body, 1);
+    bodySplitter->addWidget(canvasHost);
+    bodySplitter->setStretchFactor(0, 0);
+    bodySplitter->setStretchFactor(1, 1);
+    bodySplitter->setSizes({158, 800});
+    root->addWidget(bodySplitter, 1);
 
     canvas_->onRegionPreview = [this](double startFrame, double endFrame) {
         regionStartFrame_ = startFrame;

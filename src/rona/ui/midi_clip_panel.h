@@ -18,6 +18,7 @@ class QComboBox;
 class QEvent;
 class QLabel;
 class QPushButton;
+class QScrollArea;
 class QSlider;
 class QSpinBox;
 
@@ -186,6 +187,7 @@ private:
 
     // Built-in Synth / Drum Quick Macro Strip (DAW Track Sound Controls without Node Editor)
     QWidget* macroBar_ = nullptr;
+    QScrollArea* macroScroll_ = nullptr;
     struct MacroSlotUi {
         QWidget* wrap = nullptr;
         QLabel* nameLbl = nullptr;
@@ -200,6 +202,7 @@ private:
 
     // Right Tools Rail widgets
     QWidget* toolsRail_ = nullptr;
+    QScrollArea* toolsScroll_ = nullptr;
     QPushButton* genTabBtn_ = nullptr;
     QPushButton* txTabBtn_ = nullptr;
     QComboBox* toolPickerCombo_ = nullptr;

@@ -9,6 +9,8 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -140,7 +142,7 @@ void paintFaderCell(QPainter& painter, const QRectF& cell, float value, const QC
 } // namespace
 
 DashboardCanvasWidget::DashboardCanvasWidget(QWidget* parent) : QWidget(parent) {
-    setMinimumSize(360, 180);
+    setMinimumSize(120, 68);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
@@ -605,7 +607,18 @@ DashboardPanel::DashboardPanel(QWidget* parent) : QWidget(parent) {
     performanceButton_->setObjectName(QStringLiteral("dashboardPerformanceButton"));
     performanceButton_->setCheckable(true);
     barLayout->addWidget(performanceButton_);
-    root->addWidget(bar);
+    // The dashboard toolbar scrolls horizontally when the dock is narrowed instead of
+    // forcing a ~475 px minimum width onto the panel.
+    auto* barScroll = new QScrollArea(this);
+    barScroll->setFrameShape(QFrame::NoFrame);
+    barScroll->setWidgetResizable(true);
+    barScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    barScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    barScroll->setWidget(bar);
+    barScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    barScroll->setFixedHeight(bar->sizeHint().height() +
+                             barScroll->horizontalScrollBar()->sizeHint().height() + 2);
+    root->addWidget(barScroll);
 
     canvas_ = new DashboardCanvasWidget(this);
     canvas_->setObjectName(QStringLiteral("dashboardCanvas"));

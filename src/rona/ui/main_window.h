@@ -231,8 +231,6 @@ private:
     rona::core::FitMode previewClipFit();
     void setPreviewClipFit(rona::core::FitMode mode);
     void updatePreviewFitButton();
-    /// Keeps each monitor at the canvas aspect (height derived from the dock width).
-    void updateMonitorAspect();
     /// Changes the project canvas, scaling pixel-based clip sizes (Resize W/H).
     void setCanvasSize(int width, int height);
     /// Output windows: fullscreen program on any screen, independent of the canvas size.
@@ -476,8 +474,6 @@ private:
     QDockWidget* previewDock_ = nullptr;
     QDockWidget* programDock_ = nullptr;
     QDockWidget* mixerDock_ = nullptr;
-    int mixerContentHeight_ = 0;
-    QTimer* mixerSnapTimer_ = nullptr;
     QDockWidget* compositionDock_ = nullptr;    QDockWidget* layerDock_ = nullptr;
     QDockWidget* clipDock_ = nullptr;
     QDockWidget* midiClipDock_ = nullptr;
@@ -653,7 +649,7 @@ private:
     QLabel* perfLabel_ = nullptr;
     QLabel* masterPct_ = nullptr;
     QSlider* crossfader_ = nullptr;
-    QLabel* outputRes_ = nullptr;
+    ElidedLabel* outputRes_ = nullptr;
     /// Cached widget state, so the 30 Hz tick only touches widgets that actually changed.
     int lastBeatDot_ = -1;
     int lastMasterPct_ = -1;
@@ -675,7 +671,7 @@ private:
     QPushButton* applyTransformButton_ = nullptr;
     QPushButton* previewFitButton_ = nullptr;
     ElidedLabel* previewInfo_ = nullptr;
-    QLabel* monitorFps_ = nullptr;
+    ElidedLabel* monitorFps_ = nullptr;
     std::unordered_map<std::string, bool> inspectorSectionOpen_;
     struct TransportRuntime {
         double manualTime = -1.0;

@@ -22,8 +22,10 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSplitter>
 #include <QSpinBox>
 #include <QTextEdit>
 #include <QTimer>
@@ -35,6 +37,27 @@
 #include "rona/ui/theme.h"
 
 namespace rona::ui {
+namespace {
+
+/// Single-row toolbar in a horizontal scroll area: narrow docks scroll the row instead of
+/// locking the MIDI Clip panel to the row's full minimum width.
+QScrollArea* wrapHorizontalToolRow(QWidget* parent, QHBoxLayout* row) {
+    row->setContentsMargins(0, 0, 0, 0);
+    auto* host = new QWidget(parent);
+    host->setLayout(row);
+    auto* scroll = new QScrollArea(parent);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidget(host);
+    scroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    const int barH = scroll->horizontalScrollBar()->sizeHint().height();
+    scroll->setFixedHeight(host->sizeHint().height() + barH + 2);
+    return scroll;
+}
+
+} // namespace
 
 // ============================================================================
 // MidiRollCanvas: DAW Piano Roll + Drum Step Grid + Velocity/Probability Lane
@@ -45,7 +68,7 @@ public:
     explicit MidiRollCanvas(QWidget* parent = nullptr) : QWidget(parent) {
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
-        setMinimumHeight(196);
+        setMinimumHeight(80);
         rebuildPitchRows();
     }
 
@@ -1789,8 +1812,8 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     toolsToggleBtn_->setChecked(false);
     topBar->addWidget(toolsToggleBtn_);
 
-    root->addLayout(topBar);
-    root->addLayout(editBar);
+    root->addWidget(wrapHorizontalToolRow(this, topBar));
+    root->addWidget(wrapHorizontalToolRow(this, editBar));
 
     // --- 1B. Built-in Synth / Drum Quick Macro Strip (DAW Track Sound Controls) ---
     macroBar_ = new QFrame(this);
@@ -1847,21 +1870,30 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
             onLayerInstrumentChanged(ctx_.layerIndex, ctx_.columnIndex, ctx_.layerInstrument);
         });
     }
-    macroBar_->setVisible(false);
-    root->addWidget(macroBar_);
+    macroBar_->setVisible(true);
+    macroScroll_ = new QScrollArea(this);
+    macroScroll_->setFrameShape(QFrame::NoFrame);
+    macroScroll_->setWidgetResizable(true);
+    macroScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    macroScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    macroScroll_->setWidget(macroBar_);
+    macroScroll_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    macroScroll_->setFixedHeight(macroBar_->sizeHint().height() +
+                                 macroScroll_->horizontalScrollBar()->sizeHint().height() + 2);
+    macroScroll_->setVisible(false);
+    root->addWidget(macroScroll_);
 
     // --- 2. Split Body: Piano/Drum Roll Canvas (Left) + Nota Tools Rail (Right) ---
-    auto* body = new QHBoxLayout();
-    body->setSpacing(6);
+    auto* bodySplitter = new QSplitter(Qt::Horizontal, this);
+    bodySplitter->setChildrenCollapsible(false);
+    bodySplitter->setHandleWidth(4);
 
-    canvas_ = new MidiRollCanvas(this);
-    body->addWidget(canvas_, 1);
+    canvas_ = new MidiRollCanvas(bodySplitter);
 
-    toolsRail_ = new QFrame(this);
-    toolsRail_->setFixedWidth(266);
+    toolsRail_ = new QFrame(bodySplitter);
+    toolsRail_->setMinimumWidth(160);
     ui::applyStoredStyle(toolsRail_, 
         QStringLiteral("QFrame{background:#14171C;border:1px solid #262B33;border-radius:4px;}"));
-    toolsRail_->setVisible(false);
     auto* railLay = new QVBoxLayout(toolsRail_);
     railLay->setContentsMargins(8, 7, 8, 7);
     railLay->setSpacing(5);
@@ -2009,8 +2041,20 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     commitRow->addWidget(applyBtn_, 2);
     railLay->addLayout(commitRow);
 
-    body->addWidget(toolsRail_);
-    root->addLayout(body, 1);
+    toolsScroll_ = new QScrollArea(this);
+    toolsScroll_->setFrameShape(QFrame::NoFrame);
+    toolsScroll_->setWidgetResizable(true);
+    toolsScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    toolsScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    toolsScroll_->setWidget(toolsRail_);
+    toolsScroll_->setMinimumWidth(140);
+    toolsScroll_->setVisible(false);
+    bodySplitter->addWidget(canvas_);
+    bodySplitter->addWidget(toolsScroll_);
+    bodySplitter->setStretchFactor(0, 1);
+    bodySplitter->setStretchFactor(1, 0);
+    bodySplitter->setSizes({800, 266});
+    root->addWidget(bodySplitter, 1);
 
     if (qApp) qApp->installEventFilter(this);
 
@@ -2026,7 +2070,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
     }
 
     // --- Signal Connections ---
-    connect(toolsToggleBtn_, &QPushButton::toggled, toolsRail_, &QWidget::setVisible);
+    connect(toolsToggleBtn_, &QPushButton::toggled, toolsScroll_, &QWidget::setVisible);
 
     connect(playStopBtn_, &QPushButton::clicked, this, [this] {
         if (ctx_.layerIndex < 0 || ctx_.columnIndex < 0) return;
@@ -2690,7 +2734,7 @@ void MidiClipPanel::syncMacroStrip() {
         show = false;
     }
 
-    macroBar_->setVisible(show);
+    if (macroScroll_) macroScroll_->setVisible(show);
     if (!show) return;
 
     syncingUi_ = true;

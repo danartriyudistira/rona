@@ -555,3 +555,11 @@ Verifikasi di macOS:
 - Verifikasi runtime: effect `bloom` + transform + node `colorize` utuh setelah replace;
   kedua lane menunjuk file baru; audio/Syphon berjalan tanpa frame hitam. Test: 7659
   assertions / 157 test cases; `ctest` 2/2; `Debug --no-obs`; smoke native lulus.
+
+### Audit layout: semua panel bebas di-resize (26 Des 2026)
+
+- Monitor tidak lagi dikunci rasio tinggi; Preview/Composition Monitor fill dock dan kanvas di-fit libobs. Footer memakai `ElidedLabel`; Preview Monitor minimum turun 276×169 → 189×94, Composition Monitor 244×169 → 80×94.
+- Layer Control: auto-snap tinggi dihapus dan grid body kini Expanding (bukan max-height); dock bisa ditarik tinggi dan viewport grid ikut membesar.
+- MIDI Clip & Audio Clip: toolbar ber-scroll horizontal saat sempit, rail/tools memakai QScrollArea + QSplitter, canvas min 80; min-width turun dari ~638 px menjadi <130 px (Audio) / <100 px (MIDI).
+- Dashboard: toolbar scroll horizontal, canvas min 120×68; minimum 475×235 → 120×141. Composition/Layer dibungkus QScrollArea. Tab dock tidak lagi dipaksa min-width 96 px (elide); status hint ElidedLabel → minimum window fresh 550×587.
+- Semua panel tetap dock movable/floatable/closable di semua area; Dashboard masuk daftar header/tema/hook float.
