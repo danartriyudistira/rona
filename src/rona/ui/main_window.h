@@ -81,6 +81,8 @@ class MidiClipPanel;
 class AudioClipPanel;
 class DashboardPanel;
 class ElidedLabel;
+class DockDropPreview;
+class DockDragGhost;
 
 /// The first usable Rona window: clip grid, layer strips, transport and a live preview.
 class MainWindow : public QMainWindow {
@@ -154,11 +156,34 @@ private:
     void showPanelDock(QDockWidget* dock);
     /// Rebuilds the Sources list from the built-in catalogue.
     void refreshSourceList();
-    /// Dock a dragged panel tab: tabify with the dock under the cursor, dock to the nearest
-    /// edge of the window, or float it when dropped outside.
-    void finishDockTabDrag(QDockWidget* dock, const QPoint& globalPos);
-    /// Rubber band showing where a dragged panel tab will land.
-    void updateDockDropBand(QDockWidget* dock, const QPoint& globalPos);
+    /// Where a dragged panel dock/tab will land: tab with a target panel, split one side of
+    /// it (exact preview rectangle), dock to a window edge, or float outside the window.
+    struct DockDropTarget {
+        enum class Mode {
+            None,
+            Float,
+            Tab,
+            SplitLeft,
+            SplitRight,
+            SplitTop,
+            SplitBottom,
+            DockLeft,
+            DockRight,
+            DockTop,
+            DockBottom
+        };
+        Mode mode = Mode::None;
+        QDockWidget* target = nullptr;
+        QRect previewRect; ///< local MainWindow coordinates
+        QString action;    ///< short guide label shown in the preview/ghost pill
+    };
+    DockDropTarget computeDockDropTarget(QDockWidget* dock, const QPoint& globalPos) const;
+    QRect dockAreaLocalRect() const;
+    void beginDockDrag(QDockWidget* dock, const QPoint& globalPos, QTabBar* tabBar);
+    void updateDockDragGuide(QDockWidget* dock, const QPoint& globalPos);
+    void applyDockDrop(QDockWidget* dock, const QPoint& globalPos,
+                       const DockDropTarget& target);
+    void cleanupDockDrag();
     /// A tabbed panel shows the tab bar as its only header; a lone dock needs its own
     /// title bar back so it can still be moved.
     void refreshDockHeaders();
@@ -509,7 +534,9 @@ private:
     QDockWidget* dragTabDock_ = nullptr;
     QPoint dragTabPress_;
     bool dragTabActive_ = false;
-    QRubberBand* dockDropBand_ = nullptr;
+    bool dragFromTitleBar_ = false;
+    DockDropPreview* dockDropPreview_ = nullptr;
+    DockDragGhost* dockDragGhost_ = nullptr;
     QTimer* dockHeaderTimer_ = nullptr;
     /// Composition tab: the project canvas (its size is the output frame).
     QSpinBox* canvasWidth_ = nullptr;

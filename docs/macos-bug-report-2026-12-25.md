@@ -639,3 +639,34 @@ Audit `minimumSizeHint` semua `QDockWidget` dan content-nya menemukan batasan be
 
 - Semua dock memakai `Movable | Floatable | Closable` dan `Qt::AllDockWidgetAreas`; nesting/tab/float didukung. Dashboard kini ikut di `refreshDockHeaders`, restyle tema, dan hook `RONA_DOCK_FLOAT` (`dashboard`, juga `midi`, `audio`).
 - Verifikasi runtime: fresh layout minimum window **550×587**; resize ke 760×600 berhasil, semua dock ditampilkan bergantian (Audio/MIDI/Clip/Dashboard), monitor tetap fit (`rona-fit view=378x50 canvas=640x360`), Syphon kontinu 0 frame hitam, tanpa crash. Test 7659 assertions / 157 test cases; `ctest` 2/2; build Debug/Release/`Debug --no-obs`; smoke native lulus.
+
+
+## Pass 15 — Dock drag preview & guide (26 Des 2026, `ad58336`)
+
+Permintaan pengguna: saat click-drag panel untuk memindahkannya, tidak ada preview/guide
+sehingga tidak terlihat apakah panel berhasil dipilih/dipindah.
+
+- **Drag ghost**: begitu drag melewati ambang (tab panel atau title bar dock tunggal),
+  muncul pill mengambang yang mengikuti kursor berisi judul panel + panah + aksi yang akan
+  terjadi (mis. `Clip → Tab with Preview Monitor`, `Clip → Split left of Preview Monitor`,
+  `Dashboard → Float panel`, `Composition Monitor → Release to keep in place`).
+- **Drop-zone preview**: window overlay transparan di atas MainWindow (top-level agar berada
+  di atas view Metal libobs yang berupa NSView native) menggambar kotak preview accent +
+  border + label aksi sesuai zona:
+  - tengah panel target (area 28%..72%) → **Tab with <panel>**, preview = rect panel target;
+  - tepi kiri/kanan/atas/bawah panel target (28%) → **Split left/right/above/below <panel>**,
+    preview = setengah rect target di sisi tersebut;
+  - area kosong/window edge → **Dock left/right/top/bottom**, preview = setengah area dock;
+  - di luar window → **Float panel** (preview disembunyikan, ghost tetap mengikuti kursor);
+  - di atas panel sendiri/tab sendiri → **Release to keep in place** (tidak ada perubahan).
+- **Drop semantics**: Tab → `addDockWidget` + `tabifyDockWidget`; Split → `splitDockWidget`
+  relatif ke panel target (urutan diverifikasi: kiri/kanan/atas/bawah mendarat di sisi yang
+  benar); Edge → `addDockWidget` area; Float → `setFloating(true)` + posisi cursor.
+  Setelah drop: `setStatusNotice("Panel ...")`, overlay/ghost disembunyikan, cursor override
+  dipulihkan, header dock di-refresh. Escape membatalkan drag.
+- **Verifikasi**: simulasi event drag pada tab bar & title bar (fresh layout): tab drop Clip
+  ke Preview Monitor → `Tab with Preview Monitor`, `clipTabbedWithPreview=1`, preview overlay
+  676×258, ghost tampil; split-left Layer ke Preview Monitor → `layerLeftOfPreview=1`;
+  split-right Audio Clip ke Preview Monitor → `audioRightOfPreview=1`; title-bar drag
+  Composition Monitor ke luar window → floating & overlay tersembunyi. Test 7659 assertions
+  / 157 test cases; `ctest` 2/2; build Debug/Release/`Debug --no-obs`; smoke native lulus.

@@ -563,3 +563,12 @@ Verifikasi di macOS:
 - MIDI Clip & Audio Clip: toolbar ber-scroll horizontal saat sempit, rail/tools memakai QScrollArea + QSplitter, canvas min 80; min-width turun dari ~638 px menjadi <130 px (Audio) / <100 px (MIDI).
 - Dashboard: toolbar scroll horizontal, canvas min 120×68; minimum 475×235 → 120×141. Composition/Layer dibungkus QScrollArea. Tab dock tidak lagi dipaksa min-width 96 px (elide); status hint ElidedLabel → minimum window fresh 550×587.
 - Semua panel tetap dock movable/floatable/closable di semua area; Dashboard masuk daftar header/tema/hook float.
+
+### Dock drag preview & guide (26 Des 2026)
+
+- Panel dock (lewat tab atau title bar dock tunggal) kini menampilkan **ghost pill** yang
+  mengikuti kursor (`<Panel> → <aksi>`) dan **preview drop-zone** top-level transparan di atas
+  monitor Metal: Tab with target, Split left/right/above/below target (setengah rect target),
+  Dock left/right/top/bottom (setengah area dock), Float panel di luar window, atau release
+  to keep in place di panel sendiri. Drop memakai `tabifyDockWidget` / `splitDockWidget` /
+  `addDockWidget` sesuai preview; status notice mengonfirmasi hasil; Escape membatalkan.
