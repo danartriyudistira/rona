@@ -324,3 +324,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   pin tetap bisa dilepas manual. Node
   transform dieksekusi graph renderer (atau dibaca `solveClipTransform` untuk media native)
   sehingga transform diterapkan sekali. Detail kontrak di `docs/arrangement-mode.md` §8.
+
+- **Audit pasca Transform node (26 Des):** perbaikan bug: (1) `updateNodeParamStream` untuk
+  ClipGraph visual kini memakai ukuran komposisi & speed clip (bukan fallback 1280×720/100%)
+  saat mengirim `param_patch` modulasi; (2) Undo/Redo edit Transform kanonik pada ClipGraph
+  visual mengirim `param_patch`; (3) target dashboard clip transform mengirim `param_patch`
+  untuk clip yang dirender node; (4) clip ber-node kembali menampilkan Opacity, Flip H/V,
+  dan Blend di section Source setelah kartu Transform dihapus; section Transport non-media
+  dihapus. Test tetap 7969 assertions / 173 test cases.

@@ -8583,9 +8583,19 @@ void MainWindow::updateNodeParamStream() {
         target.id = clip.id;
         target.graph = &cache.graph;
         target.activeSince = candidate.activeSince;
-        target.width = settings.value("width", 1280);
-        target.height = settings.value("height", 720);
-        target.speedPercent = settings.value("speed_percent", 100);
+        // ClipGraph visual sources are created at the composition size and clip speed (the
+        // clip source settings are the media source settings, which usually have no
+        // width/height/speed_percent). Use the same values the live NodeGraphSource was
+        // created with so a param patch never resizes or re-times the renderer.
+        if (clipGraphSource) {
+            target.width = static_cast<int>(comp_.width);
+            target.height = static_cast<int>(comp_.height);
+            target.speedPercent = core::clipSpeedPercent(clip, comp_.bpm);
+        } else {
+            target.width = settings.value("width", static_cast<int>(comp_.width));
+            target.height = settings.value("height", static_cast<int>(comp_.height));
+            target.speedPercent = settings.value("speed_percent", 100);
+        }
         for (const core::NodeGraphExposed& entry : target.graph->exposed) {
             const std::string key = "param/" + std::to_string(entry.node) + ":" + entry.key;
             const auto it = clip.modulation.find(key);
@@ -14484,17 +14494,49 @@ void MainWindow::restoreUndoState(const UndoState& state) {
         for (const core::Layer& layer : comp_.layers) {
             for (const auto& slot : layer.clips) {
                 if (!slot) continue;
-                if (slot->source.value("id", std::string()) != "rona_nodes") continue;
-                render::SourceUpdate update;
-                update.clip_id = slot->id;
-                update.id = "rona_nodes";
-                update.settings = slot->source.contains("settings") &&
-                                          slot->source["settings"].is_object()
-                                      ? slot->source["settings"]
-                                      : core::json::object();
-                update.settings["bpm"] = comp_.bpm;
-                update.settings["speed_percent"] = core::clipSpeedPercent(*slot, comp_.bpm);
-                nodeUpdates.push_back(std::move(update));
+                if (slot->source.value("id", std::string()) == "rona_nodes") {
+                    render::SourceUpdate update;
+                    update.clip_id = slot->id;
+                    update.id = "rona_nodes";
+                    update.settings = slot->source.contains("settings") &&
+                                              slot->source["settings"].is_object()
+                                          ? slot->source["settings"]
+                                          : core::json::object();
+                    update.settings["bpm"] = comp_.bpm;
+                    update.settings["speed_percent"] = core::clipSpeedPercent(*slot, comp_.bpm);
+                    nodeUpdates.push_back(std::move(update));
+                } else if (slot->clip_graph && core::clipHasSplitMediaGraph(*slot) &&
+                           core::clipGraphUsesNodeVisuals(*slot)) {
+                    // ClipGraph visual clips render through rona_nodes; canonical Transform
+                    // params are excluded from the source identity hash, so push them as a
+                    // param patch or Undo/Redo of a transform edit would stay stale on screen.
+                    uint32_t xformId = 0;
+                    core::json xformParams = core::json::object();
+                    if (!core::clipTransformNodeParams(*slot, xformId, xformParams)) continue;
+                    core::json patch = core::json::object();
+                    patch[std::to_string(xformId)] = xformParams;
+                    core::json settings = core::json::object();
+                    settings["param_patch"] = patch.dump();
+                    settings["width"] =
+                        slot->source.contains("settings") &&
+                                slot->source["settings"].is_object()
+                            ? slot->source["settings"].value("width",
+                                                             static_cast<int>(comp_.width))
+                            : static_cast<int>(comp_.width);
+                    settings["height"] =
+                        slot->source.contains("settings") &&
+                                slot->source["settings"].is_object()
+                            ? slot->source["settings"].value("height",
+                                                             static_cast<int>(comp_.height))
+                            : static_cast<int>(comp_.height);
+                    settings["speed_percent"] = core::clipSpeedPercent(*slot, comp_.bpm);
+                    settings["bpm"] = comp_.bpm;
+                    render::SourceUpdate update;
+                    update.clip_id = slot->id;
+                    update.id = "rona_nodes";
+                    update.settings = std::move(settings);
+                    nodeUpdates.push_back(std::move(update));
+                }
             }
         }
         selectedLayer_ = state.selectedLayer;
@@ -18679,6 +18721,13 @@ void MainWindow::rebuildInspector() {
     // Non-media sources (node generators, Test Card, MIDI, text, browser, solid, ...) have
     // no media transport values, so no Transport section is created here. Media clips render
     // their full Transport panel through buildMediaClipPanel instead.
+    // Node-owned transform clips have no clip-level Transform card; keep the remaining
+    // non-transform video controls reachable from the Source section.
+    if (nodeOwnedTransform && !audioOnly && src) {
+        if (clipOpacitySlider_) src->addWidget(clipOpacitySlider_);
+        addFlipRow(src);
+        addBlendRow(src);
+    }
 
     clipForm_->addStretch();
     // Wheel must scroll the inspector, never change controls (combo boxes, spin boxes,
@@ -21641,9 +21690,49 @@ bool MainWindow::applyDashboardTargetLocked(const std::string& target, float val
         std::optional<core::Clip>& slot = clips[static_cast<size_t>(columnIndex)];
         if (!slot) return false;
         core::Clip& clip = *slot;
-        auto commitClipProperty = [&clip]() {
-            if (clip.clip_graph) core::syncClipGraphFromClip(clip);
-            else core::syncClipTransformNodeFromClip(clip);
+        auto commitClipProperty = [this, &clip]() {
+            if (clip.clip_graph) {
+                core::syncClipGraphFromClip(clip);
+                core::syncClipFromClipGraph(clip);
+            } else {
+                core::syncClipTransformNodeFromClip(clip);
+                core::syncClipTransformFromNode(clip);
+            }
+            const bool renderedByNodes =
+                clip.source.value("id", std::string()) == "rona_nodes" ||
+                (clip.clip_graph && core::clipHasSplitMediaGraph(clip) &&
+                 core::clipGraphUsesNodeVisuals(clip));
+            if (renderedByNodes) {
+                uint32_t xformId = 0;
+                core::json xformParams = core::json::object();
+                if (core::clipTransformNodeParams(clip, xformId, xformParams)) {
+                    core::json patch = core::json::object();
+                    patch[std::to_string(xformId)] = xformParams;
+                    core::json settings = core::json::object();
+                    settings["param_patch"] = patch.dump();
+                    settings["width"] =
+                        clip.source.contains("settings") &&
+                                clip.source["settings"].is_object()
+                            ? clip.source["settings"].value("width",
+                                                             static_cast<int>(comp_.width))
+                            : static_cast<int>(comp_.width);
+                    settings["height"] =
+                        clip.source.contains("settings") &&
+                                clip.source["settings"].is_object()
+                            ? clip.source["settings"].value("height",
+                                                             static_cast<int>(comp_.height))
+                            : static_cast<int>(comp_.height);
+                    settings["speed_percent"] = core::clipSpeedPercent(clip, comp_.bpm);
+                    settings["bpm"] = comp_.bpm;
+                    render::SourceUpdate update;
+                    update.clip_id = clip.id;
+                    update.id = "rona_nodes";
+                    update.settings = std::move(settings);
+                    render::sendSourceUpdate(mix_, std::move(update));
+                }
+            }
+            if (mix_.preview.clip && mix_.preview.clip->id == clip.id)
+                mix_.preview.clip = clip;
             return true;
         };
         if (parts[3] == "opacity") {
