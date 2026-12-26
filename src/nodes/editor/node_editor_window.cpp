@@ -3910,10 +3910,23 @@ private:
                 const double posY = evalThumbParam("pos_y", 0.0f) * kThumbH / 100.0;
                 const double sc =
                     std::clamp(evalThumbParam("scale", 100.0f), 0.0f, 400.0f) / 100.0;
+                const bool axisScale =
+                    params.is_object() &&
+                    (params.contains("scale_x") || params.contains("scale_y"));
+                const double sx = axisScale
+                                      ? std::clamp(evalThumbParam("scale_x", 100.0f), 0.0f,
+                                                   400.0f) /
+                                            100.0
+                                      : sc;
+                const double sy = axisScale
+                                      ? std::clamp(evalThumbParam("scale_y", 100.0f), 0.0f,
+                                                   400.0f) /
+                                            100.0
+                                      : sc;
                 const double rot = evalThumbParam("rotation", 0.0f);
                 p.translate(kThumbW * 0.5 + posX, kThumbH * 0.5 + posY);
                 p.rotate(rot);
-                p.scale(sc, sc);
+                p.scale(sx, sy);
                 p.drawImage(-kThumbW * 0.5, -kThumbH * 0.5, in);
                 p.resetTransform();
             } else if (node.type == "blend") {
@@ -9809,8 +9822,20 @@ void NodeEditorWindow::refreshNodePanel() {
                 this, param.minimum, param.maximum,
                 params.value(param.key, param.default_value), param.default_value,
                 [this, id = node->id, key = param.key](double value) {
-                    if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id))
+                    if (core::NodeGraphNode* target = canvas_->activeGraph().findNode(id)) {
                         target->params[key] = value;
+                        // Transform node Scale is a uniform master for Scale W/H so the
+                        // Clip panel sliders always read the same values as the Node Editor.
+                        if (target->type == "transform") {
+                            const std::string keyStr(key);
+                            if (keyStr == "scale") {
+                                target->params["scale_x"] = value;
+                                target->params["scale_y"] = value;
+                            } else if (keyStr == "scale_x") {
+                                target->params["scale"] = value;
+                            }
+                        }
+                    }
                     canvas_->notify();
                 });
             slider->setObjectName(

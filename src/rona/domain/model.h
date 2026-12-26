@@ -286,11 +286,35 @@ void syncClipGraphFromClip(Clip& clip);
 /// Returns true when at least one field changed.
 bool syncClipFromClipGraph(Clip& clip);
 
+// --- Clip Transform node (source -> transform -> output) -----------------------
+/// True for the visual `transform` node that stores the Clip panel transform in a clip
+/// graph. Marked with node.data["clip_transform"]=true so the graph renderer bypasses the
+/// node itself: the renderer keeps applying the clip-level transform (including
+/// modulation/scale W/H/anchor), and the node is the editable source of truth in the
+/// Node Editor. Default clip graphs are `source -> transform -> output`.
+bool clipGraphNodeIsClipTransform(const NodeGraphNode& node);
+/// Finds the canonical clip-transform node inside `graph` (nullptr when absent).
+const NodeGraphNode* clipGraphClipTransformNode(const NodeGraph& graph);
+/// Ensures `graph` has one canonical clip-transform node feeding the visual output.
+/// Inserts one (seeded from the given transform values) when missing, or adopts an
+/// existing plain transform node that directly feeds output. Returns true when changed.
+bool ensureClipTransformNodeInGraph(NodeGraph& graph, float posX, float posY, float scaleX,
+                                    float scaleY, float rotation, float anchorX, float anchorY);
+/// Ensures the clip's visual graph (split ClipGraph or rona_nodes source graph) carries
+/// the canonical transform node and mirrors it into the Clip transform fields.
+bool ensureClipTransformNode(Clip& clip);
+/// Copies the canonical Transform node params into the Clip transform mirror (Node Editor
+/// is the source of truth). Returns true when any clip transform field changed.
+bool syncClipTransformFromNode(Clip& clip);
+/// Writes the Clip transform mirror into the canonical Transform node params. Returns true
+/// when the node/graph changed.
+bool syncClipTransformNodeFromClip(Clip& clip);
+
 // --- Clip Graph v3 (canonical media + MIDI clip graph) -------------------------
 /// True when this clip kind is auto-represented by a ClipGraph: media video/audio clips
 /// and MIDI clips (pure or hybrid). Other source kinds keep the legacy pipeline for now.
 bool clipSupportsNodeGraph(const Clip& clip);
-/// Synthesizes/upgrades the canonical ClipGraph (`kind == "clip_graph"`, version 4)
+/// Synthesizes/upgrades the canonical ClipGraph (`kind == "clip_graph"`, version 5)
 /// from the legacy Clip fields when the clip supports it. Returns true when a graph was
 /// created or upgraded.
 bool ensureClipGraph(Clip& clip);

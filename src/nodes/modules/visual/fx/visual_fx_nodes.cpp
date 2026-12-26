@@ -6,10 +6,14 @@ void registerVisualFxNodeSpecs(std::vector<NodeTypeSpec>& out) {
     out.push_back(visualNode(
         "transform", "Transform", {{"in", NodePortType::Texture}},
         {{"out", NodePortType::Texture}},
-        {floatParam("pos_x", "Position X", -100.0f, 100.0f, 0.0f),
-         floatParam("pos_y", "Position Y", -100.0f, 100.0f, 0.0f),
+        {floatParam("pos_x", "Position X", -200.0f, 200.0f, 0.0f),
+         floatParam("pos_y", "Position Y", -200.0f, 200.0f, 0.0f),
          floatParam("scale", "Scale", 0.0f, 400.0f, 100.0f),
-         floatParam("rotation", "Rotation", -180.0f, 180.0f, 0.0f)}));
+         floatParam("rotation", "Rotation", -180.0f, 180.0f, 0.0f),
+         floatParam("scale_x", "Scale W", 0.0f, 400.0f, 100.0f),
+         floatParam("scale_y", "Scale H", 0.0f, 400.0f, 100.0f),
+         floatParam("anchor_x", "Anchor X", -1.0f, 1.0f, 0.0f),
+         floatParam("anchor_y", "Anchor Y", -1.0f, 1.0f, 0.0f)}));
 
     out.push_back(visualNode(
         "animation_transform", "Animation Transform", {{"in", NodePortType::Texture}},

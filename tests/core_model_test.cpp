@@ -3383,9 +3383,11 @@ TEST_CASE("node graph source settings survive project save/load") {
     const json& settings = source["settings"];
     REQUIRE(settings["graph"].is_object());
     const NodeGraph graph = NodeGraph::fromJson(settings["graph"]);
-    REQUIRE(graph.nodes.size() == 2);
-    REQUIRE(graph.cables.size() == 1);
+    // Default pipeline: source -> transform -> output.
+    REQUIRE(graph.nodes.size() == 3);
+    REQUIRE(graph.cables.size() == 2);
     REQUIRE(graph.findNode(1)->type == "color_field");
+    REQUIRE(graph.findNode(3)->type == "transform");
     REQUIRE(settings.value("width", 0) == 640);
 }
 
@@ -3410,11 +3412,13 @@ TEST_CASE("in-graph Float parameter ports compile LFO/Envelope cables and mark g
 
     const NodeTypeSpec* transformSpec = findNodeType("transform");
     REQUIRE(transformSpec != nullptr);
-    REQUIRE(transformSpec->inputs.size() == 5);
+    REQUIRE(transformSpec->inputs.size() == 9);
     REQUIRE(transformSpec->inputs[0].name == "in");
     REQUIRE(transformSpec->inputs[0].type == NodePortType::Texture);
     REQUIRE(transformSpec->inputs[4].name == "rotation");
     REQUIRE(transformSpec->inputs[4].type == NodePortType::Float);
+    REQUIRE(transformSpec->inputs[5].name == "scale_x");
+    REQUIRE(transformSpec->inputs[7].name == "anchor_x");
 
     NodeGraph graph;
     NodeGraphNode lfo;

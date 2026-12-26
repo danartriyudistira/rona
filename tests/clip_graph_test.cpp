@@ -633,11 +633,13 @@ TEST_CASE("Auto ClipGraph is synthesized for media video, audio and MIDI clips")
     REQUIRE(ensureClipGraph(video));
     REQUIRE(video.clip_graph.has_value());
     REQUIRE(video.clip_graph->kind == "clip_graph");
-    REQUIRE(video.clip_graph->version == 4);
+    REQUIRE(video.clip_graph->version == 5);
     REQUIRE(clipHasSplitMediaGraph(video));
     REQUIRE(clipGraphVideoNode(*video.clip_graph) != nullptr);
     REQUIRE(clipGraphAudioNode(*video.clip_graph) != nullptr);
     REQUIRE(clipGraphMidiNode(*video.clip_graph) == nullptr);
+    // Default visual pipeline: media.video -> transform -> clip_output.
+    REQUIRE(clipGraphClipTransformNode(video.clip_graph->graph) != nullptr);
     REQUIRE_FALSE(ensureClipGraph(video));
     CompiledGraph compiled;
     std::string error;
@@ -650,7 +652,7 @@ TEST_CASE("Auto ClipGraph is synthesized for media video, audio and MIDI clips")
                         {"settings", json{{"local_file", "C:/media/Beat 001.wav"}}}};
     REQUIRE(ensureClipGraph(audio));
     REQUIRE(audio.clip_graph->kind == "clip_graph");
-    REQUIRE(audio.clip_graph->version == 4);
+    REQUIRE(audio.clip_graph->version == 5);
     REQUIRE(clipGraphVideoNode(*audio.clip_graph) == nullptr);
     REQUIRE(clipGraphAudioNode(*audio.clip_graph) != nullptr);
     REQUIRE(audio.clip_graph->graph.nodes.size() == 2);
@@ -667,7 +669,7 @@ TEST_CASE("Auto ClipGraph is synthesized for media video, audio and MIDI clips")
     REQUIRE(clipSupportsNodeGraph(midi));
     REQUIRE(ensureClipGraph(midi));
     REQUIRE(midi.clip_graph->kind == "clip_graph");
-    REQUIRE(midi.clip_graph->version == 4);
+    REQUIRE(midi.clip_graph->version == 5);
     const NodeGraphNode* midiNode = clipGraphMidiNode(*midi.clip_graph);
     REQUIRE(midiNode != nullptr);
     REQUIRE(midiNode->data.contains("midi_clip"));
@@ -690,8 +692,9 @@ TEST_CASE("Auto ClipGraph is synthesized for media video, audio and MIDI clips")
     REQUIRE(clipGraphVideoNode(*hybrid.clip_graph) != nullptr);
     REQUIRE(clipGraphAudioNode(*hybrid.clip_graph) != nullptr);
     REQUIRE(clipGraphMidiNode(*hybrid.clip_graph) != nullptr);
-    REQUIRE(hybrid.clip_graph->graph.nodes.size() == 4);
-    REQUIRE(hybrid.clip_graph->graph.cables.size() == 4); // video, audio, timeline, midi
+    REQUIRE(clipGraphClipTransformNode(hybrid.clip_graph->graph) != nullptr);
+    REQUIRE(hybrid.clip_graph->graph.nodes.size() == 5); // video, audio, transform, midi, output
+    REQUIRE(hybrid.clip_graph->graph.cables.size() == 5); // video->transform, transform->output, audio, timeline, midi
     REQUIRE(compileNodeGraph(hybrid.clip_graph->graph, compiled, &error));
 
     // Non-media, non-MIDI clips stay legacy for now.
@@ -884,7 +887,7 @@ TEST_CASE("ClipGraph v3 round-trips through project save/load and legacy clips u
     const Clip& loadedMidi = *loaded.layers[0].clips[0];
     REQUIRE(loadedMidi.clip_graph.has_value());
     REQUIRE(loadedMidi.clip_graph->kind == "clip_graph");
-    REQUIRE(loadedMidi.clip_graph->version == 4);
+    REQUIRE(loadedMidi.clip_graph->version == 5);
     REQUIRE(clipGraphMidiNode(*loadedMidi.clip_graph) != nullptr);
     REQUIRE(clipGraphHasClipInstrument(loadedMidi));
     REQUIRE(loadedMidi.midi_clip == midi.midi_clip);
@@ -1014,7 +1017,7 @@ TEST_CASE("ClipGraph timeline cable links media.audio to media.video and migrate
     Clip clip = makeMediaClip();
     clip.id = 501;
     REQUIRE(ensureClipGraph(clip));
-    REQUIRE(clip.clip_graph->version == 4);
+    REQUIRE(clip.clip_graph->version == 5);
     const auto* video = clipGraphVideoNode(*clip.clip_graph);
     const auto* audio = clipGraphAudioNode(*clip.clip_graph);
     REQUIRE(video != nullptr);
@@ -1054,7 +1057,7 @@ TEST_CASE("ClipGraph timeline cable links media.audio to media.video and migrate
         v3.clip_graph->graph.cables.end());
     CHECK(clipGraphTimelineLinks(v3).empty());
     CHECK(ensureClipGraph(v3));
-    CHECK(v3.clip_graph->version == 4);
+    CHECK(v3.clip_graph->version == 5);
     CHECK(clipGraphTimelineLinks(v3).size() == 1);
     CHECK_FALSE(ensureClipGraph(v3)); // idempotent
     CHECK(clipGraphTimelineLinks(v3).size() == 1);
@@ -1117,7 +1120,8 @@ TEST_CASE("ClipGraph AV mirror takes audio params from media.audio and targets o
 
     // A second media.audio lane can be edited independently by node id; lane 1 keeps its
     // own params and audio_edit.
-    NodeGraphNode second = *clip.clip_graph->graph.findNode(audioNode->id);
+    const uint32_t firstAudioId = audioNode->id;
+    NodeGraphNode second = *clip.clip_graph->graph.findNode(firstAudioId);
     second.id = 9;
     second.params["in_point"] = -1.0f;
     second.params["out_point"] = -1.0f;
@@ -1129,9 +1133,9 @@ TEST_CASE("ClipGraph AV mirror takes audio params from media.audio and targets o
     edit.warp_markers = {{0.0, 0.0}, {48000.0, 2.0}};
     edit.warp_beats = 2.0;
     ClipAudioEdit editFirstBefore;
-    REQUIRE(clipGraphAudioEditForNode(clip, audioNode->id, editFirstBefore));
+    REQUIRE(clipGraphAudioEditForNode(clip, firstAudioId, editFirstBefore));
     REQUIRE(clipGraphSetAudioLaneState(clip, edit, 2.0f, 4.0f, -1.0f, {}, -3.0f, 1.0f, 1, 9));
-    const NodeGraphNode* firstAfter = clip.clip_graph->graph.findNode(audioNode->id);
+    const NodeGraphNode* firstAfter = clip.clip_graph->graph.findNode(firstAudioId);
     const NodeGraphNode* secondAfter = clip.clip_graph->graph.findNode(9);
     REQUIRE(firstAfter != nullptr);
     REQUIRE(secondAfter != nullptr);
@@ -1141,7 +1145,7 @@ TEST_CASE("ClipGraph AV mirror takes audio params from media.audio and targets o
     CHECK(secondAfter->params.value("sample_gain_db", 0.0f) == Catch::Approx(-3.0f));
     ClipAudioEdit editFirst;
     ClipAudioEdit editSecond;
-    REQUIRE(clipGraphAudioEditForNode(clip, audioNode->id, editFirst));
+    REQUIRE(clipGraphAudioEditForNode(clip, firstAudioId, editFirst));
     REQUIRE(clipGraphAudioEditForNode(clip, 9, editSecond));
     CHECK(editFirst == editFirstBefore); // lane 1 audio_edit untouched by lane 2 edit
     CHECK(editSecond.warp_enabled);
@@ -1163,6 +1167,7 @@ TEST_CASE("ClipGraph replace media asset swaps audio+video and keeps effects") {
     clip.pos_x = 12.5f;
     clip.scale_x = 140.0f;
     clip.opacity = 0.65f;
+    syncClipGraphFromClip(clip); // write the transform mirror into the canonical Transform node
     for (NodeGraphNode& n : clip.clip_graph->graph.nodes)
         if (n.type == "media.video") n.params["opacity"] = 0.65f;
     clip.blend = BlendMode::Add;
@@ -1171,17 +1176,20 @@ TEST_CASE("ClipGraph replace media asset swaps audio+video and keeps effects") {
     const Effect savedTransform = clip.transform;
     const auto savedModulation = clip.modulation;
 
-    // Graph-level visual effect: media.video -> colorize -> clip_output.
+    // Graph-level visual effect: media.video -> colorize -> transform -> clip_output.
     NodeGraph& g = clip.clip_graph->graph;
     const NodeGraphNode* videoNode = clipGraphVideoNode(*clip.clip_graph);
     const NodeGraphNode* audioNode = clipGraphAudioNode(*clip.clip_graph);
     const NodeGraphNode* outputNode = clipGraphOutputNode(*clip.clip_graph);
+    const NodeGraphNode* xformNode = clipGraphClipTransformNode(g);
     REQUIRE(videoNode != nullptr);
     REQUIRE(audioNode != nullptr);
     REQUIRE(outputNode != nullptr);
+    REQUIRE(xformNode != nullptr);
     const uint32_t videoId = videoNode->id;
     const uint32_t audioId = audioNode->id;
     const uint32_t outputId = outputNode->id;
+    const uint32_t xformId = xformNode->id;
     NodeGraphNode color;
     color.id = 9;
     color.type = "colorize";
@@ -1189,12 +1197,12 @@ TEST_CASE("ClipGraph replace media asset swaps audio+video and keeps effects") {
     g.nodes.push_back(color);
     g.cables.erase(std::remove_if(g.cables.begin(), g.cables.end(),
                                   [&](const NodeGraphCable& c) {
-                                      return c.from == videoId && c.to == outputId &&
-                                             c.to_port == "video";
+                                      return c.from == videoId && c.to == xformId &&
+                                             c.to_port == "in";
                                   }),
                    g.cables.end());
     g.cables.push_back(NodeGraphCable{videoId, "out", 9, "in"});
-    g.cables.push_back(NodeGraphCable{9, "out", outputId, "video"});
+    g.cables.push_back(NodeGraphCable{9, "out", xformId, "in"});
 
     // AV replacement: both lanes move to the new file, metadata is refreshed.
     REQUIRE(clipGraphReplaceMediaAsset(clip, "D:/media/New Clip.mp4", true, 4.25));
@@ -1231,7 +1239,8 @@ TEST_CASE("ClipGraph replace media asset swaps audio+video and keeps effects") {
         return false;
     };
     CHECK(hasCable(videoId, "out", 9, "in"));
-    CHECK(hasCable(9, "out", outputId, "video"));
+    CHECK(hasCable(9, "out", xformId, "in"));
+    CHECK(hasCable(xformId, "out", outputId, "video"));
     CHECK(hasCable(audioId, "out", outputId, "audio"));
     CHECK(hasCable(audioId, "timeline", videoId, "timeline"));
 
@@ -1243,7 +1252,7 @@ TEST_CASE("ClipGraph replace media asset swaps audio+video and keeps effects") {
     CHECK(clipGraphTimelineLinks(clip).empty());
     CHECK(clip.clip_graph->graph.findNode(9) != nullptr);
     CHECK(hasCable(videoId, "out", 9, "in"));
-    CHECK(hasCable(9, "out", outputId, "video"));
+    CHECK(hasCable(9, "out", xformId, "in"));
     CHECK(clip.effects == savedEffects);
     CHECK(clip.media_secs.has_value());
     CHECK(*clip.media_secs == Catch::Approx(2.0));
@@ -1259,4 +1268,283 @@ TEST_CASE("ClipGraph replace media asset swaps audio+video and keeps effects") {
     CHECK(clip.clip_graph->graph.findNode(9) != nullptr);
     CHECK(clip.effects == savedEffects);
     CHECK(clip.pos_x == Catch::Approx(12.5f));
+}
+
+TEST_CASE("ClipGraph default graph is source -> transform -> clip_output (v5)") {
+    Clip clip = makeMediaClip();
+    clip.pos_x = 12.0f;
+    clip.pos_y = -8.0f;
+    clip.scale_x = 140.0f;
+    clip.scale_y = 80.0f;
+    clip.rotation_z = 30.0f;
+    clip.anchor_x = 1.0f;
+    clip.anchor_y = -1.0f;
+
+    REQUIRE(ensureClipGraph(clip));
+    REQUIRE(clip.clip_graph->version == 5);
+    REQUIRE(clip.clip_graph->kind == "clip_graph");
+    const NodeGraph& graph = clip.clip_graph->graph;
+    const NodeGraphNode* video = clipGraphVideoNode(*clip.clip_graph);
+    const NodeGraphNode* audio = clipGraphAudioNode(*clip.clip_graph);
+    const NodeGraphNode* output = clipGraphOutputNode(*clip.clip_graph);
+    const NodeGraphNode* xform = clipGraphClipTransformNode(graph);
+    REQUIRE(video != nullptr);
+    REQUIRE(audio != nullptr);
+    REQUIRE(output != nullptr);
+    REQUIRE(xform != nullptr);
+    REQUIRE(xform->type == "transform");
+
+    // media.video -> transform -> clip_output.video (audio + timeline untouched).
+    auto hasCable = [&](uint32_t from, const char* fromPort, uint32_t to, const char* toPort) {
+        for (const NodeGraphCable& c : graph.cables)
+            if (c.from == from && c.from_port == fromPort && c.to == to &&
+                c.to_port == toPort)
+                return true;
+        return false;
+    };
+    CHECK(hasCable(video->id, "out", xform->id, "in"));
+    CHECK(hasCable(xform->id, "out", output->id, "video"));
+    CHECK_FALSE(hasCable(video->id, "out", output->id, "video"));
+    CHECK(hasCable(audio->id, "out", output->id, "audio"));
+    CHECK(hasCable(audio->id, "timeline", video->id, "timeline"));
+
+    // The canonical Transform node mirrors the Clip panel transform values.
+    CHECK(xform->params.value("pos_x", 0.0f) == Catch::Approx(12.0f));
+    CHECK(xform->params.value("pos_y", 0.0f) == Catch::Approx(-8.0f));
+    CHECK(xform->params.value("scale", 0.0f) == Catch::Approx(140.0f));
+    CHECK(xform->params.value("scale_x", 0.0f) == Catch::Approx(140.0f));
+    CHECK(xform->params.value("scale_y", 0.0f) == Catch::Approx(80.0f));
+    CHECK(xform->params.value("rotation", 0.0f) == Catch::Approx(30.0f));
+    CHECK(xform->params.value("anchor_x", 0.0f) == Catch::Approx(1.0f));
+    CHECK(xform->params.value("anchor_y", 0.0f) == Catch::Approx(-1.0f));
+
+    // A lone canonical Transform does not route a media clip through the node renderer.
+    CHECK_FALSE(clipGraphUsesNodeVisuals(clip));
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(graph, compiled, &error));
+    // The renderer bypasses the canonical node and applies the clip-level transform once.
+    const size_t xformIdx = compiled.index_by_id.at(xform->id);
+    const size_t videoIdx = compiled.index_by_id.at(video->id);
+    const size_t outputIdx = compiled.index_by_id.at(output->id);
+    CHECK(compiledNodeBypassed(compiled, xformIdx));
+    CHECK(compiled.inputs.at(outputIdx).at("video") == videoIdx);
+
+    // Adding a real visual effect switches the lane to the node renderer.
+    NodeGraphNode colorize;
+    colorize.id = graph.nextNodeId();
+    colorize.type = "colorize";
+    colorize.params = json{{"color", "#FF0000"}, {"amount", 0.5f}};
+    clip.clip_graph->graph.nodes.push_back(colorize);
+    REQUIRE(clipGraphUsesNodeVisuals(clip));
+}
+
+TEST_CASE("Clip transform mirrors to and from the Node Editor Transform node") {
+    Clip clip = makeMediaClip();
+    REQUIRE(ensureClipGraph(clip));
+    const NodeGraphNode* xform = clipGraphClipTransformNode(clip.clip_graph->graph);
+    REQUIRE(xform != nullptr);
+    const uint32_t xformId = xform->id;
+
+    // Clip panel slider edits -> canonical node params.
+    clip.pos_x = 25.0f;
+    clip.pos_y = -15.0f;
+    clip.scale_x = 175.0f;
+    clip.scale_y = 60.0f;
+    clip.rotation_z = -45.0f;
+    clip.anchor_x = -1.0f;
+    clip.anchor_y = 1.0f;
+    syncClipGraphFromClip(clip);
+    xform = clipGraphClipTransformNode(clip.clip_graph->graph);
+    REQUIRE(xform != nullptr);
+    CHECK(xform->params.value("pos_x", 0.0f) == Catch::Approx(25.0f));
+    CHECK(xform->params.value("pos_y", 0.0f) == Catch::Approx(-15.0f));
+    CHECK(xform->params.value("scale", 0.0f) == Catch::Approx(175.0f));
+    CHECK(xform->params.value("scale_x", 0.0f) == Catch::Approx(175.0f));
+    CHECK(xform->params.value("scale_y", 0.0f) == Catch::Approx(60.0f));
+    CHECK(xform->params.value("rotation", 0.0f) == Catch::Approx(-45.0f));
+    CHECK(xform->params.value("anchor_x", 0.0f) == Catch::Approx(-1.0f));
+    CHECK(xform->params.value("anchor_y", 0.0f) == Catch::Approx(1.0f));
+
+    // Node Editor edits -> Clip panel mirror (node is the source of truth).
+    NodeGraphNode* node = clip.clip_graph->graph.findNode(xformId);
+    REQUIRE(node != nullptr);
+    node->params["pos_x"] = -30.0f;
+    node->params["pos_y"] = 22.5f;
+    node->params["scale"] = 90.0f;
+    node->params["scale_x"] = 90.0f;
+    node->params["scale_y"] = 90.0f;
+    node->params["rotation"] = 12.0f;
+    node->params["anchor_x"] = 0.0f;
+    node->params["anchor_y"] = 0.0f;
+    REQUIRE(syncClipFromClipGraph(clip));
+    CHECK(clip.pos_x == Catch::Approx(-30.0f));
+    CHECK(clip.pos_y == Catch::Approx(22.5f));
+    CHECK(clip.scale_x == Catch::Approx(90.0f));
+    CHECK(clip.scale_y == Catch::Approx(90.0f));
+    CHECK(clip.rotation_z == Catch::Approx(12.0f));
+    CHECK(clip.anchor_x == Catch::Approx(0.0f));
+    CHECK(clip.anchor_y == Catch::Approx(0.0f));
+    CHECK_FALSE(syncClipFromClipGraph(clip)); // idempotent
+}
+
+TEST_CASE("ClipGraph v4 migrates to v5 with a seeded Transform node") {
+    Clip clip = makeMediaClip();
+    REQUIRE(ensureClipGraph(clip));
+    // Simulate a saved v4 graph: remove the canonical transform and restore direct edge.
+    NodeGraph& g = clip.clip_graph->graph;
+    const uint32_t xformId = clipGraphClipTransformNode(g)->id;
+    g.nodes.erase(std::remove_if(g.nodes.begin(), g.nodes.end(),
+                                 [&](const NodeGraphNode& n) { return n.id == xformId; }),
+                  g.nodes.end());
+    const uint32_t videoId = clipGraphVideoNode(*clip.clip_graph)->id;
+    const uint32_t outputId = clipGraphOutputNode(*clip.clip_graph)->id;
+    g.cables.erase(std::remove_if(g.cables.begin(), g.cables.end(),
+                                  [&](const NodeGraphCable& c) {
+                                      return c.from == xformId || c.to == xformId;
+                                  }),
+                   g.cables.end());
+    g.cables.push_back(NodeGraphCable{videoId, "out", outputId, "video"});
+    clip.clip_graph->version = 4;
+    clip.pos_x = 18.0f;
+    clip.scale_x = 133.0f;
+    clip.scale_y = 77.0f;
+    clip.rotation_z = 21.0f;
+
+    REQUIRE(ensureClipGraph(clip));
+    CHECK(clip.clip_graph->version == 5);
+    const NodeGraphNode* xform = clipGraphClipTransformNode(clip.clip_graph->graph);
+    REQUIRE(xform != nullptr);
+    CHECK(xform->params.value("pos_x", 0.0f) == Catch::Approx(18.0f));
+    CHECK(xform->params.value("scale_x", 0.0f) == Catch::Approx(133.0f));
+    CHECK(xform->params.value("scale_y", 0.0f) == Catch::Approx(77.0f));
+    CHECK(xform->params.value("rotation", 0.0f) == Catch::Approx(21.0f));
+    CHECK(clip.pos_x == Catch::Approx(18.0f));
+    CHECK_FALSE(ensureClipGraph(clip)); // idempotent
+}
+
+TEST_CASE("rona_nodes source graph gets the default source -> transform -> output chain") {
+    Clip clip;
+    clip.id = 950;
+    clip.name = "Pattern";
+    clip.pos_x = 14.0f;
+    clip.pos_y = -6.0f;
+    clip.scale_x = 125.0f;
+    clip.scale_y = 125.0f;
+    clip.rotation_z = 9.0f;
+    NodeGraph graph = NodeGraph::createDefault();
+    clip.source = json{{"id", "rona_nodes"},
+                       {"type", "obs"},
+                       {"label", "Nodes"},
+                       {"settings", json{{"graph", graph.toJson()},
+                                         {"width", 1280},
+                                         {"height", 720}}}};
+    // createDefault already ships source -> transform -> output.
+    REQUIRE(clipGraphClipTransformNode(graph) != nullptr);
+    REQUIRE(graph.nodes.size() == 3);
+
+    // Legacy source graph without a transform node is migrated on demand.
+    NodeGraph legacy = graph;
+    const uint32_t xformId = clipGraphClipTransformNode(legacy)->id;
+    legacy.nodes.erase(std::remove_if(legacy.nodes.begin(), legacy.nodes.end(),
+                                      [&](const NodeGraphNode& n) { return n.id == xformId; }),
+                       legacy.nodes.end());
+    legacy.cables.clear();
+    legacy.cables.push_back(NodeGraphCable{1, "out", 2, "in"});
+    clip.source["settings"]["graph"] = legacy.toJson();
+    REQUIRE(ensureClipTransformNode(clip));
+    const NodeGraph migrated = NodeGraph::fromJson(clip.source["settings"]["graph"]);
+    const NodeGraphNode* xform = clipGraphClipTransformNode(migrated);
+    REQUIRE(xform != nullptr);
+    CHECK(xform->params.value("pos_x", 0.0f) == Catch::Approx(14.0f));
+    CHECK(xform->params.value("pos_y", 0.0f) == Catch::Approx(-6.0f));
+    CHECK(xform->params.value("scale_x", 0.0f) == Catch::Approx(125.0f));
+    CHECK(xform->params.value("rotation", 0.0f) == Catch::Approx(9.0f));
+    auto hasCable = [&](uint32_t from, uint32_t to) {
+        for (const NodeGraphCable& c : migrated.cables)
+            if (c.from == from && c.to == to) return true;
+        return false;
+    };
+    CHECK(hasCable(1, xform->id));
+    CHECK(hasCable(xform->id, 2));
+    CHECK_FALSE(ensureClipTransformNode(clip)); // idempotent
+
+    // Clip panel edits rewrite the source graph's Transform node params.
+    clip.pos_x = -20.0f;
+    clip.scale_y = 50.0f;
+    clip.rotation_z = -33.0f;
+    REQUIRE(syncClipTransformNodeFromClip(clip));
+    const NodeGraph afterWrite = NodeGraph::fromJson(clip.source["settings"]["graph"]);
+    const NodeGraphNode* written = clipGraphClipTransformNode(afterWrite);
+    REQUIRE(written != nullptr);
+    CHECK(written->params.value("pos_x", 0.0f) == Catch::Approx(-20.0f));
+    CHECK(written->params.value("scale_x", 0.0f) == Catch::Approx(125.0f));
+    CHECK(written->params.value("scale_y", 0.0f) == Catch::Approx(50.0f));
+    CHECK(written->params.value("rotation", 0.0f) == Catch::Approx(-33.0f));
+
+    // Node Editor edits flow back into the Clip mirror.
+    NodeGraph edited = afterWrite;
+    NodeGraphNode* node = nullptr;
+    for (NodeGraphNode& n : edited.nodes)
+        if (clipGraphNodeIsClipTransform(n)) node = &n;
+    REQUIRE(node != nullptr);
+    node->params["pos_y"] = 11.0f;
+    node->params["scale_x"] = 200.0f;
+    node->params["scale_y"] = 200.0f;
+    node->params["rotation"] = 45.0f;
+    clip.source["settings"]["graph"] = edited.toJson();
+    REQUIRE(syncClipTransformFromNode(clip));
+    CHECK(clip.pos_x == Catch::Approx(-20.0f));
+    CHECK(clip.pos_y == Catch::Approx(11.0f));
+    CHECK(clip.scale_x == Catch::Approx(200.0f));
+    CHECK(clip.scale_y == Catch::Approx(200.0f));
+    CHECK(clip.rotation_z == Catch::Approx(45.0f));
+    CHECK_FALSE(syncClipTransformFromNode(clip));
+}
+
+TEST_CASE("Transform node adoption respects existing in-graph modulation cables") {
+    // A plain source -> transform -> output chain is adopted as the canonical transform.
+    NodeGraph plain = NodeGraph::createDefault();
+    float posX = 0.0f, posY = 0.0f, scaleX = 100.0f, scaleY = 100.0f, rot = 0.0f, ax = 0.0f,
+          ay = 0.0f;
+    REQUIRE_FALSE(ensureClipTransformNodeInGraph(plain, posX, posY, scaleX, scaleY, rot, ax, ay));
+    const NodeGraphNode* canonical = clipGraphClipTransformNode(plain);
+    REQUIRE(canonical != nullptr);
+    CHECK(canonical->id == 3);
+
+    // A transform modulated by an LFO cable stays an effect; a new canonical transform is
+    // inserted after it, right before output.
+    NodeGraph modulated = NodeGraph::createDefault();
+    NodeGraphNode* existing = nullptr;
+    for (NodeGraphNode& n : modulated.nodes)
+        if (n.type == "transform") existing = &n;
+    REQUIRE(existing != nullptr);
+    if (!existing->data.is_object()) existing->data = json::object();
+    existing->data.erase("clip_transform");
+    const uint32_t existingId = existing->id;
+    NodeGraphNode lfo;
+    lfo.id = 10;
+    lfo.type = "lfo";
+    if (const NodeTypeSpec* spec = findNodeType("lfo")) lfo.params = defaultParams(*spec);
+    modulated.nodes.push_back(lfo);
+    modulated.cables.push_back(NodeGraphCable{10, "out", existingId, "rotation"});
+    REQUIRE(ensureClipTransformNodeInGraph(modulated, 5.0f, 6.0f, 110.0f, 120.0f, 30.0f, 0.0f,
+                                           0.0f));
+    const NodeGraphNode* inserted = clipGraphClipTransformNode(modulated);
+    REQUIRE(inserted != nullptr);
+    CHECK(inserted->id != existingId);
+    CHECK(inserted->params.value("pos_x", 0.0f) == Catch::Approx(5.0f));
+    // existing modulated transform -> inserted canonical transform -> output (id 2).
+    auto hasCable = [&](uint32_t from, uint32_t to, const char* toPort) {
+        for (const NodeGraphCable& c : modulated.cables)
+            if (c.from == from && c.to == to && c.to_port == toPort) return true;
+        return false;
+    };
+    CHECK(hasCable(existingId, inserted->id, "in"));
+    CHECK(hasCable(inserted->id, 2, "in"));
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(modulated, compiled, &error));
+    CHECK(compiledNodeBypassed(compiled, compiled.index_by_id.at(inserted->id)));
+    CHECK_FALSE(compiledNodeBypassed(compiled, compiled.index_by_id.at(existingId)));
 }

@@ -17,7 +17,7 @@ constexpr const char* kClipOutputType = "clip_output";
 constexpr const char* kLegacyOutputType = "output";
 constexpr const char* kMidiNodeType = "midi_clip";
 constexpr const char* kClipGraphKind = "clip_graph";
-constexpr int kClipGraphVersion = 4;
+constexpr int kClipGraphVersion = 5;
 
 float nodeFloat(const NodeGraphNode& node, const char* key, float fallback) {
     if (!node.params.is_object()) return fallback;
@@ -916,7 +916,8 @@ bool clipGraphUsesNodeVisuals(const Clip& clip) {
     for (const NodeGraphNode& node : clip.clip_graph->graph.nodes) {
         if (node.type == kVideoNodeType || node.type == kLegacyMediaNodeType ||
             node.type == kAudioNodeType || node.type == kClipOutputType ||
-            node.type == kLegacyOutputType || node.type == "frame")
+            node.type == kLegacyOutputType || node.type == "frame" ||
+            clipGraphNodeIsClipTransform(node))
             continue;
         const NodeTypeSpec* spec = findNodeType(node.type);
         if (spec && spec->domain == NodeDomain::Visual) return true;
@@ -965,7 +966,314 @@ bool clipNeedsEngineAudio(const Clip& clip) {
 
 namespace {
 bool ensureClipGraphTimelineCable(NodeGraph& graph);
+
+bool hasNumberParam(const NodeGraphNode& node, const char* key) {
+    if (!node.params.is_object()) return false;
+    const auto it = node.params.find(key);
+    return it != node.params.end() && it->is_number();
+}
+
+bool nearFloat(float a, float b) { return std::fabs(a - b) < 1e-4f; }
+
+NodeGraphNode makeClipTransformNode(uint32_t id, float x, float y, float posX, float posY,
+                                    float scaleX, float scaleY, float rotation,
+                                    float anchorX, float anchorY) {
+    NodeGraphNode node = makeNode(id, "transform", x, y);
+    if (!node.params.is_object()) node.params = json::object();
+    node.params["pos_x"] = posX;
+    node.params["pos_y"] = posY;
+    node.params["scale"] = scaleX;
+    node.params["scale_x"] = scaleX;
+    node.params["scale_y"] = scaleY;
+    node.params["rotation"] = rotation;
+    node.params["anchor_x"] = anchorX;
+    node.params["anchor_y"] = anchorY;
+    if (!node.data.is_object()) node.data = json::object();
+    node.data["clip_transform"] = true;
+    return node;
+}
+
+/// Reads a transform node's params into the Clip transform mirror. Legacy transform nodes
+/// without scale_x/scale_y/anchor_* fall back to uniform `scale` and the clip values.
+bool applyClipTransformNodeToClip(const NodeGraphNode& node, Clip& clip, bool& changed) {
+    if (node.type != "transform") return false;
+    const float fallbackScale = nodeFloat(node, "scale", clip.scale_x);
+    const float posX = nodeFloat(node, "pos_x", clip.pos_x);
+    const float posY = nodeFloat(node, "pos_y", clip.pos_y);
+    const float rotation = nodeFloat(node, "rotation", clip.rotation_z);
+    const float scaleX =
+        hasNumberParam(node, "scale_x") ? nodeFloat(node, "scale_x", fallbackScale)
+                                        : fallbackScale;
+    const float scaleY =
+        hasNumberParam(node, "scale_y") ? nodeFloat(node, "scale_y", fallbackScale)
+                                        : fallbackScale;
+    const float anchorX =
+        hasNumberParam(node, "anchor_x") ? nodeFloat(node, "anchor_x", clip.anchor_x)
+                                         : clip.anchor_x;
+    const float anchorY =
+        hasNumberParam(node, "anchor_y") ? nodeFloat(node, "anchor_y", clip.anchor_y)
+                                         : clip.anchor_y;
+    auto setF = [&](float& dst, float value) {
+        if (!nearFloat(dst, value)) {
+            dst = value;
+            changed = true;
+        }
+    };
+    setF(clip.pos_x, posX);
+    setF(clip.pos_y, posY);
+    setF(clip.scale_x, scaleX);
+    setF(clip.scale_y, scaleY);
+    setF(clip.rotation_z, rotation);
+    setF(clip.anchor_x, std::clamp(anchorX, -1.0f, 1.0f));
+    setF(clip.anchor_y, std::clamp(anchorY, -1.0f, 1.0f));
+    // Modulated transform sliders read their base from clip.modulation; keep those bases
+    // in step with the canonical node so an edit in the Node Editor takes effect even when
+    // a modulation mode is attached to the slider.
+    auto syncModBase = [&](const char* key, float value) {
+        const auto it = clip.modulation.find(key);
+        if (it == clip.modulation.end()) return;
+        if (!nearFloat(it->second.base, value)) {
+            it->second.base = value;
+            changed = true;
+        }
+    };
+    syncModBase("transform/pos_x", clip.pos_x);
+    syncModBase("transform/pos_y", clip.pos_y);
+    syncModBase("transform/scale", clip.scale_x);
+    syncModBase("transform/scale_x", clip.scale_x);
+    syncModBase("transform/scale_y", clip.scale_y);
+    syncModBase("transform/rotation", clip.rotation_z);
+    return true;
+}
+
+/// Writes the Clip transform mirror into a transform node's params (uniform Scale mirrors
+/// scale_x so the Node Editor's Scale slider reads as the same percentage).
+bool writeClipTransformToNode(NodeGraphNode& node, const Clip& clip) {
+    if (node.type != "transform") return false;
+    if (!node.params.is_object()) node.params = json::object();
+    if (!node.data.is_object()) node.data = json::object();
+    bool changed = false;
+    auto setP = [&](const char* key, float value) {
+        const auto it = node.params.find(key);
+        if (it == node.params.end() || !it->is_number() || !nearFloat(it->get<float>(), value)) {
+            node.params[key] = value;
+            changed = true;
+        }
+    };
+    setP("pos_x", clip.pos_x);
+    setP("pos_y", clip.pos_y);
+    setP("scale", clip.scale_x);
+    setP("scale_x", clip.scale_x);
+    setP("scale_y", clip.scale_y);
+    setP("rotation", clip.rotation_z);
+    setP("anchor_x", clip.anchor_x);
+    setP("anchor_y", clip.anchor_y);
+    if (!node.data.contains("clip_transform") ||
+        !node.data["clip_transform"].is_boolean() || !node.data["clip_transform"].get<bool>()) {
+        node.data["clip_transform"] = true;
+        changed = true;
+    }
+    return changed;
+}
+
+bool readSourceGraph(const Clip& clip, NodeGraph& out, bool* wasString = nullptr) {
+    if (wasString) *wasString = false;
+    if (!clip.source.is_object()) return false;
+    if (clip.source.value("id", std::string()) != "rona_nodes") return false;
+    const auto settingsIt = clip.source.find("settings");
+    if (settingsIt == clip.source.end() || !settingsIt->is_object()) return false;
+    const auto graphIt = settingsIt->find("graph");
+    if (graphIt == settingsIt->end()) return false;
+    if (graphIt->is_object()) {
+        out = NodeGraph::fromJson(*graphIt);
+        return !out.nodes.empty();
+    }
+    if (graphIt->is_string()) {
+        if (wasString) *wasString = true;
+        const json parsed = json::parse(graphIt->get<std::string>(), nullptr, false);
+        if (parsed.is_discarded() || !parsed.is_object()) return false;
+        out = NodeGraph::fromJson(parsed);
+        return !out.nodes.empty();
+    }
+    return false;
+}
+
+void writeSourceGraph(Clip& clip, const NodeGraph& graph, bool asString) {
+    if (!clip.source.is_object()) clip.source = json::object();
+    if (!clip.source.contains("settings") || !clip.source["settings"].is_object())
+        clip.source["settings"] = json::object();
+    clip.source["settings"]["graph"] = asString ? json(graph.toJson().dump()) : graph.toJson();
+}
 } // namespace
+
+bool clipGraphNodeIsClipTransform(const NodeGraphNode& node) {
+    return node.type == "transform" && node.data.is_object() &&
+           node.data.value("clip_transform", false);
+}
+
+const NodeGraphNode* clipGraphClipTransformNode(const NodeGraph& graph) {
+    for (const NodeGraphNode& node : graph.nodes)
+        if (clipGraphNodeIsClipTransform(node)) return &node;
+    return nullptr;
+}
+
+bool ensureClipTransformNodeInGraph(NodeGraph& graph, float posX, float posY, float scaleX,
+                                    float scaleY, float rotation, float anchorX, float anchorY) {
+    if (clipGraphClipTransformNode(graph)) return false;
+    NodeGraphNode* output = nullptr;
+    for (NodeGraphNode& node : graph.nodes) {
+        if (node.type == kClipOutputType || node.type == kLegacyOutputType) {
+            output = &node;
+            break;
+        }
+    }
+    if (!output) return false;
+    const bool clipSink = output->type == kClipOutputType;
+    size_t cableIndex = graph.cables.size();
+    for (size_t i = 0; i < graph.cables.size(); ++i) {
+        const NodeGraphCable& cable = graph.cables[i];
+        if (cable.to != output->id) continue;
+        if (cable.to_port == (clipSink ? "video" : "in") ||
+            (clipSink && cable.to_port == "in")) {
+            cableIndex = i;
+            break;
+        }
+    }
+    if (cableIndex == graph.cables.size()) return false; // no visual source wired
+    const NodeGraphCable outCable = graph.cables[cableIndex];
+    NodeGraphNode* upstream = nullptr;
+    for (NodeGraphNode& node : graph.nodes)
+        if (node.id == outCable.from) {
+            upstream = &node;
+            break;
+        }
+    if (!upstream || upstream->id == output->id) return false;
+    // Adopt an existing plain Transform directly feeding output: it becomes the clip
+    // transform node, and the clip mirror takes its values so the Node Editor and Clip panel
+    // agree. A transform carrying float modulation cables stays an ordinary effect node.
+    if (upstream->type == "transform") {
+        const bool bypassed =
+            upstream->data.is_object() && upstream->data.value("bypass", false);
+        bool hasFloatInput = false;
+        for (const NodeGraphCable& cable : graph.cables) {
+            if (cable.to == upstream->id && cable.to_port != "in") {
+                hasFloatInput = true;
+                break;
+            }
+        }
+        if (!bypassed && !hasFloatInput) {
+            if (!upstream->data.is_object()) upstream->data = json::object();
+            upstream->data["clip_transform"] = true;
+            return true;
+        }
+    }
+    const float x = (upstream->x + output->x) * 0.5f;
+    const float y = (upstream->y + output->y) * 0.5f;
+    const uint32_t outputId = output->id;
+    const std::string visualPort = outCable.to_port;
+    NodeGraphNode xform = makeClipTransformNode(graph.nextNodeId(), x, y, posX, posY, scaleX,
+                                                scaleY, rotation, anchorX, anchorY);
+    const uint32_t xformId = xform.id;
+    graph.cables.erase(graph.cables.begin() + static_cast<long>(cableIndex));
+    graph.nodes.push_back(std::move(xform));
+    graph.cables.push_back(NodeGraphCable{outCable.from, outCable.from_port, xformId, "in"});
+    graph.cables.push_back(NodeGraphCable{xformId, "out", outputId, visualPort});
+    return true;
+}
+
+bool ensureClipTransformNode(Clip& clip) {
+    if (clip.clip_graph) {
+        if (!clipHasSplitMediaGraph(clip) || clip.clip_graph->kind != kClipGraphKind)
+            return false;
+        NodeGraph& graph = clip.clip_graph->graph;
+        bool changed = ensureClipTransformNodeInGraph(
+            graph, clip.pos_x, clip.pos_y, clip.scale_x, clip.scale_y, clip.rotation_z,
+            clip.anchor_x, clip.anchor_y);
+        if (const NodeGraphNode* node = clipGraphClipTransformNode(graph)) {
+            bool synced = false;
+            applyClipTransformNodeToClip(*node, clip, synced);
+            changed = changed || synced;
+        }
+        return changed;
+    }
+    NodeGraph graph;
+    bool asString = false;
+    if (!readSourceGraph(clip, graph, &asString)) return false;
+    bool changed = ensureClipTransformNodeInGraph(graph, clip.pos_x, clip.pos_y, clip.scale_x,
+                                                  clip.scale_y, clip.rotation_z, clip.anchor_x,
+                                                  clip.anchor_y);
+    if (const NodeGraphNode* node = clipGraphClipTransformNode(graph)) {
+        bool synced = false;
+        applyClipTransformNodeToClip(*node, clip, synced);
+        changed = changed || synced;
+    }
+    if (changed) writeSourceGraph(clip, graph, asString);
+    return changed;
+}
+
+bool syncClipTransformFromNode(Clip& clip) {
+    if (clip.clip_graph) {
+        if (!clipHasSplitMediaGraph(clip) || clip.clip_graph->kind != kClipGraphKind)
+            return false;
+        const NodeGraphNode* node = clipGraphClipTransformNode(clip.clip_graph->graph);
+        if (!node) return false;
+        bool changed = false;
+        applyClipTransformNodeToClip(*node, clip, changed);
+        return changed;
+    }
+    NodeGraph graph;
+    if (!readSourceGraph(clip, graph)) return false;
+    const NodeGraphNode* node = clipGraphClipTransformNode(graph);
+    if (!node) return false;
+    bool changed = false;
+    applyClipTransformNodeToClip(*node, clip, changed);
+    return changed;
+}
+
+bool syncClipTransformNodeFromClip(Clip& clip) {
+    if (clip.clip_graph) {
+        if (!clipHasSplitMediaGraph(clip) || clip.clip_graph->kind != kClipGraphKind)
+            return false;
+        NodeGraph& graph = clip.clip_graph->graph;
+        NodeGraphNode* node = nullptr;
+        for (NodeGraphNode& candidate : graph.nodes)
+            if (clipGraphNodeIsClipTransform(candidate)) {
+                node = &candidate;
+                break;
+            }
+        if (!node) {
+            if (!ensureClipTransformNodeInGraph(graph, clip.pos_x, clip.pos_y, clip.scale_x,
+                                                clip.scale_y, clip.rotation_z, clip.anchor_x,
+                                                clip.anchor_y))
+                return false;
+            for (NodeGraphNode& candidate : graph.nodes)
+                if (clipGraphNodeIsClipTransform(candidate)) {
+                    node = &candidate;
+                    break;
+                }
+        }
+        return node && writeClipTransformToNode(*node, clip);
+    }
+    NodeGraph graph;
+    bool asString = false;
+    if (!readSourceGraph(clip, graph, &asString)) return false;
+    NodeGraphNode* node = nullptr;
+    for (NodeGraphNode& candidate : graph.nodes)
+        if (clipGraphNodeIsClipTransform(candidate)) {
+            node = &candidate;
+            break;
+        }
+    bool changed = false;
+    if (!node) {
+        changed = ensureClipTransformNodeInGraph(graph, clip.pos_x, clip.pos_y, clip.scale_x,
+                                                 clip.scale_y, clip.rotation_z, clip.anchor_x,
+                                                 clip.anchor_y);
+    } else {
+        changed = writeClipTransformToNode(*node, clip);
+    }
+    if (changed) writeSourceGraph(clip, graph, asString);
+    return changed;
+}
 
 bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath) {
     if (assetPath.empty()) return false;
@@ -1027,8 +1335,26 @@ bool clipGraphSetMediaAsset(Clip& clip, bool audio, const std::string& assetPath
         if (!cableExists) {
             if (audio) {
                 connectAudioToOutput(graph, id, "out", outputId);
+            } else if (const NodeGraphNode* canonical = clipGraphClipTransformNode(graph)) {
+                // A canonical transform node already sits before Clip Output: feed it.
+                const uint32_t transformId = canonical->id;
+                graph.cables.erase(
+                    std::remove_if(graph.cables.begin(), graph.cables.end(),
+                                   [&](const NodeGraphCable& cable) {
+                                       return (cable.to == transformId &&
+                                               cable.to_port == "in") ||
+                                              (cable.to == outputId &&
+                                               cable.to_port == portName);
+                                   }),
+                    graph.cables.end());
+                graph.cables.push_back(NodeGraphCable{id, "out", transformId, "in"});
+                graph.cables.push_back(
+                    NodeGraphCable{transformId, "out", outputId, portName});
             } else {
                 graph.cables.push_back(NodeGraphCable{id, "out", outputId, portName});
+                ensureClipTransformNodeInGraph(graph, clip.pos_x, clip.pos_y, clip.scale_x,
+                                               clip.scale_y, clip.rotation_z, clip.anchor_x,
+                                               clip.anchor_y);
             }
         }
     } else {
@@ -1197,14 +1523,24 @@ bool clipGraphRemoveMediaLane(Clip& clip, bool audio) {
         else if (node.type == otherType && !nodeText(node, "asset", {}).empty()) hasOther = true;
     }
     if (removeId == 0 || !hasOther) return false; // never remove the last remaining media lane
+    uint32_t transformRemoveId = 0;
+    if (!audio) {
+        if (const NodeGraphNode* xform = clipGraphClipTransformNode(graph))
+            transformRemoveId = xform->id;
+    }
     graph.nodes.erase(std::remove_if(graph.nodes.begin(), graph.nodes.end(),
-                                     [removeId](const NodeGraphNode& node) {
-                                         return node.id == removeId;
+                                     [removeId, transformRemoveId](const NodeGraphNode& node) {
+                                         return node.id == removeId ||
+                                                (transformRemoveId != 0 &&
+                                                 node.id == transformRemoveId);
                                      }),
                       graph.nodes.end());
     graph.cables.erase(std::remove_if(graph.cables.begin(), graph.cables.end(),
-                                      [removeId](const NodeGraphCable& cable) {
-                                          return cable.from == removeId || cable.to == removeId;
+                                      [removeId, transformRemoveId](const NodeGraphCable& cable) {
+                                          return cable.from == removeId || cable.to == removeId ||
+                                                 (transformRemoveId != 0 &&
+                                                  (cable.from == transformRemoveId ||
+                                                   cable.to == transformRemoveId));
                                       }),
                        graph.cables.end());
     syncClipFromClipGraph(clip);
@@ -1362,7 +1698,16 @@ ClipGraph makeClipGraphFromClip(const Clip& clip) {
         fillNodeData(video, clip, clip.source);
         videoLaneId = video.id;
         out.graph.nodes.push_back(std::move(video));
-        out.graph.cables.push_back(NodeGraphCable{videoLaneId, "out", outputId, "video"});
+        // Default visual pipeline: source (media.video) -> transform -> clip_output.
+        // The transform node mirrors the Clip panel transform (Node Editor is the source of
+        // truth); the graph renderer bypasses this node and the clip-level transform applies.
+        NodeGraphNode xform = makeClipTransformNode(
+            allocId(), 230.0f, 0.0f, clip.pos_x, clip.pos_y, clip.scale_x, clip.scale_y,
+            clip.rotation_z, clip.anchor_x, clip.anchor_y);
+        const uint32_t xformId = xform.id;
+        out.graph.nodes.push_back(std::move(xform));
+        out.graph.cables.push_back(NodeGraphCable{videoLaneId, "out", xformId, "in"});
+        out.graph.cables.push_back(NodeGraphCable{xformId, "out", outputId, "video"});
     }
     if (hasMedia) {
         NodeGraphNode audio = makeNode(allocId(), kAudioNodeType, 20.0f,
@@ -1402,7 +1747,7 @@ bool ensureClipGraph(Clip& clip) {
         }
         const bool upgradingToV4 =
             (cg.kind == "media_graph") ||
-            (cg.kind == kClipGraphKind && cg.version < kClipGraphVersion);
+            (cg.kind == kClipGraphKind && cg.version < 4);
         if (cg.kind == "media_graph") {
             cg.kind = kClipGraphKind;
             cg.version = kClipGraphVersion;
@@ -1413,6 +1758,17 @@ bool ensureClipGraph(Clip& clip) {
         }
         if (cg.kind != kClipGraphKind) return changed;
         if (upgradingToV4 && ensureClipGraphTimelineCable(cg.graph)) changed = true;
+        // v5: every visual clip graph carries the canonical Transform node between its
+        // source chain and clip_output (source -> transform -> output).
+        if (ensureClipTransformNodeInGraph(cg.graph, clip.pos_x, clip.pos_y, clip.scale_x,
+                                           clip.scale_y, clip.rotation_z, clip.anchor_x,
+                                           clip.anchor_y))
+            changed = true;
+        if (const NodeGraphNode* xform = clipGraphClipTransformNode(cg.graph)) {
+            bool synced = false;
+            applyClipTransformNodeToClip(*xform, clip, synced);
+            changed = changed || synced;
+        }
         if (wantsMidi && !clipGraphMidiNode(cg)) {
             ensureMidiNodeInGraph(cg.graph, &clip.midi_clip);
             changed = true;
@@ -1644,6 +2000,14 @@ void syncClipGraphFromClip(Clip& clip) {
                 }
             }
         }
+        if (cg.kind == kClipGraphKind) {
+            for (NodeGraphNode& node : cg.graph.nodes) {
+                if (clipGraphNodeIsClipTransform(node)) {
+                    writeClipTransformToNode(node, clip);
+                    break;
+                }
+            }
+        }
         return;
     }
 
@@ -1699,6 +2063,11 @@ bool syncClipFromClipGraph(Clip& clip) {
         if (!foundMidiNode && (!clip.midi_clip.notes.empty() || clip.midi_clip != MidiClipData{})) {
             clip.midi_clip = MidiClipData{};
             changed = true;
+        }
+        if (const NodeGraphNode* xform = clipGraphClipTransformNode(cg.graph)) {
+            bool xformChanged = false;
+            applyClipTransformNodeToClip(*xform, clip, xformChanged);
+            changed = changed || xformChanged;
         }
         return changed;
     }

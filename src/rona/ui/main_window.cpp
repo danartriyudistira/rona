@@ -8179,6 +8179,8 @@ void MainWindow::setPreviewClipFit(core::FitMode mode) {
                     ? 100.0f
                     : 0.0f;
         }
+        if (clip.clip_graph) core::syncClipGraphFromClip(clip);
+        else core::syncClipTransformNodeFromClip(clip);
         // The monitor renders the preview copy, not the grid cell: refresh it by id so the
         // resize is visible even when the cell bookkeeping is stale.
         if (!mix_.preview.clip || mix_.preview.clip->id == clip.id)
@@ -8945,6 +8947,10 @@ void MainWindow::writeTransform(uint64_t clipId, const core::TransformRect& rect
                 setBase("transform/scale", slot->scale_x);
                 setBase("transform/scale_x", slot->scale_x);
                 setBase("transform/scale_y", slot->scale_y);
+                // Keep the Node Editor's Transform node (source of truth) in step with the
+                // gizmo drag.
+                if (slot->clip_graph) core::syncClipGraphFromClip(*slot);
+                else core::syncClipTransformNodeFromClip(*slot);
                 // The preview monitor renders its own copy of the clip, so refresh it here
                 // as well: otherwise the gizmo moves but the preview picture stays stale.
                 if (mix_.preview.clip && mix_.preview.clip->id == clipId)
@@ -12151,6 +12157,7 @@ void MainWindow::openProjectPath(const QString& path) {
                                           static_cast<int>(comp_.height));
                     core::applyWarpTransportRule(*slot);
                     core::ensureClipGraph(*slot);
+                    core::ensureClipTransformNode(*slot);
                 }
         for (auto& deck : comp_.decks)
             for (auto& column : deck.clips)
@@ -12158,6 +12165,7 @@ void MainWindow::openProjectPath(const QString& path) {
                     if (slot) {
                         core::applyWarpTransportRule(*slot);
                         core::ensureClipGraph(*slot);
+                        core::ensureClipTransformNode(*slot);
                     }
         clipAudioPlanCache_.clear();
         clipInstrumentPlanCache_.clear();
@@ -12356,6 +12364,8 @@ void MainWindow::openProjectPath(const QString& path) {
             clip.scale_x = 50.0f;
             clip.scale_y = 50.0f;
             clip.rotation_z = 25.0f;
+            if (clip.clip_graph) core::syncClipGraphFromClip(clip);
+            else core::syncClipTransformNodeFromClip(clip);
             if (mix_.preview.clip) mix_.preview.clip = clip;
         });
     }
@@ -12873,11 +12883,17 @@ void MainWindow::saveProject(bool saveAs) {
         };
         for (core::Layer& lay : comp_.layers)
             for (auto& slot : lay.clips)
-                if (slot) syncClipGraphSvg(*slot);
+                if (slot) {
+                    syncClipGraphSvg(*slot);
+                    core::ensureClipTransformNode(*slot);
+                }
         for (core::Deck& deck : comp_.decks)
             for (auto& column : deck.clips)
                 for (auto& slot : column)
-                    if (slot) syncClipGraphSvg(*slot);
+                    if (slot) {
+                        syncClipGraphSvg(*slot);
+                        core::ensureClipTransformNode(*slot);
+                    }
         snapshot = comp_;
     }
 
@@ -13534,16 +13550,19 @@ void MainWindow::openNodeEditor(int layer, int column) {
             // write through adapters, so refreshing from the mirror would overwrite node edits.
             clipGraphMode = true;
             core::ensureClipGraph(clip);
+            core::ensureClipTransformNode(clip);
             if (clip.clip_graph->kind != "clip_graph") syncClipGraphFromClip(clip);
             graph = clip.clip_graph->graph;
         } else if (core::clipSupportsNodeGraph(clip)) {
             // Media / MIDI clips are auto-node clips: synthesize their v3 ClipGraph on demand.
             clipGraphMode = true;
             core::ensureClipGraph(clip);
+            core::ensureClipTransformNode(clip);
             graph = clip.clip_graph->graph;
             if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
                 mix_.preview.clip = clip;
         } else if (clip.source.contains("settings") && clip.source["settings"].is_object()) {
+            core::ensureClipTransformNode(clip);
             const core::json& settings = clip.source["settings"];
             if (settings.contains("width") && settings["width"].is_number())
                 outputWidth = static_cast<int>(std::lround(settings["width"].get<double>()));
@@ -13671,6 +13690,7 @@ void MainWindow::openNodeEditor(int layer, int column) {
     editor->setOnChanged([this, clipId, clipGraphMode](const core::NodeGraph& changed) {
         if (clipGraphMode) {
             bool found = false;
+            bool transformEdited = false;
             bool pushMediaRange = false;
             bool pushSourceUpdate = false;
             std::string sourceUpdateId;
@@ -13683,6 +13703,13 @@ void MainWindow::openNodeEditor(int layer, int column) {
                         if (!slot || slot->id != clipId || !slot->clip_graph) continue;
                         const core::json oldSource = slot->source;
                         const core::NodeGraph previousGraph = slot->clip_graph->graph;
+                        const float oldPosX = slot->pos_x;
+                        const float oldPosY = slot->pos_y;
+                        const float oldScaleX = slot->scale_x;
+                        const float oldScaleY = slot->scale_y;
+                        const float oldRotZ = slot->rotation_z;
+                        const float oldAnchorX = slot->anchor_x;
+                        const float oldAnchorY = slot->anchor_y;
                         slot->clip_graph->graph = changed;
                         // First connected clip instrument detaches the automatic layer MIDI
                         // route; manual re-adding keeps split routing possible.
@@ -13690,6 +13717,11 @@ void MainWindow::openNodeEditor(int layer, int column) {
                         // Node Editor edits flow into the legacy mirror so the existing
                         // engine/Clip Panel stay in sync; other nodes in the graph are kept.
                         core::syncClipFromClipGraph(*slot);
+                        transformEdited =
+                            oldPosX != slot->pos_x || oldPosY != slot->pos_y ||
+                            oldScaleX != slot->scale_x || oldScaleY != slot->scale_y ||
+                            oldRotZ != slot->rotation_z || oldAnchorX != slot->anchor_x ||
+                            oldAnchorY != slot->anchor_y;
                         if (previewCell_ && mix_.preview.clip &&
                             mix_.preview.clip->id == clipId)
                             mix_.preview.clip = *slot;
@@ -13751,6 +13783,7 @@ void MainWindow::openNodeEditor(int layer, int column) {
                 nodeEditorExposed_ = changed.exposed;
                 rebuildInspector();
             }
+            if (transformEdited) scheduleInspectorRebuild(120);
             if (midiClipPanel_ && midiClipDock_ && midiClipDock_->isVisible())
                 refreshMidiClipPanel();
             if (audioClipPanel_ && audioClipDock_ && audioClipDock_->isVisible())
@@ -13761,6 +13794,7 @@ void MainWindow::openNodeEditor(int layer, int column) {
         }
         core::json settings = core::json::object();
         bool found = false;
+        bool transformEdited = false;
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             for (core::Layer& layer : comp_.layers) {
@@ -13776,6 +13810,9 @@ void MainWindow::openNodeEditor(int layer, int column) {
                     settings["bpm"] = comp_.bpm;
                     settings["speed_percent"] = core::clipSpeedPercent(*slot, comp_.bpm);
                     slot->source["settings"] = settings;
+                    // The canonical Transform node is the source of truth: mirror its values
+                    // into the Clip fields the panel sliders and renderer read.
+                    transformEdited = core::syncClipTransformFromNode(*slot);
                     if (previewCell_ && mix_.preview.clip &&
                         mix_.preview.clip->id == clipId)
                         mix_.preview.clip = *slot;
@@ -13803,6 +13840,7 @@ void MainWindow::openNodeEditor(int layer, int column) {
             nodeEditorExposed_ = changed.exposed;
             rebuildInspector();
         }
+        if (transformEdited) scheduleInspectorRebuild(120);
         refreshGrid();
         applyPreviewSource();
     });
@@ -17005,13 +17043,15 @@ void MainWindow::rebuildInspector() {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
-        const auto& clips = comp_.layers[layer].clips;
+        auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) {
             inspectorClipId_ = 0;
             clipSelection_->setText(
                 QStringLiteral("Empty slot. Double-click a source to fill it."));
             return;
         }
+        core::ensureClipGraph(*clips[column]);
+        core::ensureClipTransformNode(*clips[column]);
         clip = *clips[column];
     }
 
@@ -17121,17 +17161,38 @@ void MainWindow::rebuildInspector() {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
-        change(*clips[column]);
+        core::Clip& target = *clips[column];
+        const float beforePosX = target.pos_x;
+        const float beforePosY = target.pos_y;
+        const float beforeScaleX = target.scale_x;
+        const float beforeScaleY = target.scale_y;
+        const float beforeRotZ = target.rotation_z;
+        const float beforeAnchorX = target.anchor_x;
+        const float beforeAnchorY = target.anchor_y;
+        change(target);
         // Converted clips keep the media_clip/media.video/audio node parameters in sync
         // when the simple Clip Panel edits the legacy mirror.
-        const uint64_t clipId = clips[column]->id;
-        const bool hasGraph = clips[column]->clip_graph.has_value();
-        if (hasGraph) core::syncClipGraphFromClip(*clips[column]);
+        const uint64_t clipId = target.id;
+        const bool hasGraph = target.clip_graph.has_value();
+        const bool transformChanged =
+            beforePosX != target.pos_x || beforePosY != target.pos_y ||
+            beforeScaleX != target.scale_x || beforeScaleY != target.scale_y ||
+            beforeRotZ != target.rotation_z || beforeAnchorX != target.anchor_x ||
+            beforeAnchorY != target.anchor_y;
+        bool graphTouched = false;
+        if (hasGraph) {
+            core::syncClipGraphFromClip(target);
+            graphTouched = true;
+        } else if (transformChanged && core::syncClipTransformNodeFromClip(target)) {
+            // rona_nodes source graph: keep its canonical Transform node in step with the
+            // Clip panel sliders so the Node Editor shows the same values.
+            graphTouched = true;
+        }
         if (previewCell_ && previewCell_->first == static_cast<size_t>(layer) &&
             previewCell_->second == static_cast<size_t>(column)) {
             mix_.preview.clip = *clips[column];
         }
-        if (hasGraph && nodeEditor_ && nodeEditorClipId_ == clipId &&
+        if (graphTouched && nodeEditor_ && nodeEditorClipId_ == clipId &&
             !nodeEditorRefreshPending_) {
             nodeEditorRefreshPending_ = true;
             QTimer::singleShot(60, this, [this, clipId] {
@@ -17143,11 +17204,33 @@ void MainWindow::rebuildInspector() {
                     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
                     for (const core::Layer& layer : comp_.layers) {
                         for (const auto& slot : layer.clips) {
-                            if (slot && slot->id == clipId && slot->clip_graph) {
+                            if (!slot || slot->id != clipId) continue;
+                            if (slot->clip_graph) {
                                 refreshed = slot->clip_graph->graph;
                                 ok = true;
-                                break;
+                            } else if (slot->source.value("id", std::string()) ==
+                                           "rona_nodes" &&
+                                       slot->source.contains("settings") &&
+                                       slot->source["settings"].is_object() &&
+                                       slot->source["settings"].contains("graph")) {
+                                const core::json& stored =
+                                    slot->source["settings"]["graph"];
+                                core::json parsed;
+                                const core::json* graphJson = nullptr;
+                                if (stored.is_object()) {
+                                    graphJson = &stored;
+                                } else if (stored.is_string()) {
+                                    parsed = core::json::parse(stored.get<std::string>(),
+                                                               nullptr, false);
+                                    if (!parsed.is_discarded() && parsed.is_object())
+                                        graphJson = &parsed;
+                                }
+                                if (graphJson) {
+                                    refreshed = core::NodeGraph::fromJson(*graphJson);
+                                    ok = !refreshed.nodes.empty();
+                                }
                             }
+                            if (ok) break;
                         }
                         if (ok) break;
                     }
@@ -19471,6 +19554,7 @@ bool MainWindow::placeClip(core::Clip clip) {
 
     clip.id = comp_.next_id++;
     core::ensureClipGraph(clip);
+    core::ensureClipTransformNode(clip);
     comp_.layers[layer].clips[col] = std::move(clip);
     lastCell_ = std::make_pair(layer, col);
     selectedLayer_ = layer;
@@ -19565,6 +19649,7 @@ bool MainWindow::placeClipAt(int layer, int column, core::Clip clip, bool fire) 
     }
     const uint64_t replacedId = clips[column] ? clips[column]->id : 0;
     core::ensureClipGraph(clip);
+    core::ensureClipTransformNode(clip);
     clips[column] = std::move(clip);
     forgetClipState(replacedId);
     if (mix_.layers.size() > static_cast<size_t>(layer)) {
@@ -22173,6 +22258,7 @@ bool MainWindow::applyDashboardTargetLocked(const std::string& target, float val
         core::Clip& clip = *slot;
         auto commitClipProperty = [&clip]() {
             if (clip.clip_graph) core::syncClipGraphFromClip(clip);
+            else core::syncClipTransformNodeFromClip(clip);
             return true;
         };
         if (parts[3] == "opacity") {
@@ -22180,13 +22266,13 @@ bool MainWindow::applyDashboardTargetLocked(const std::string& target, float val
             if (clip.opacity != next) clip.opacity = next;
             return commitClipProperty();
         }
-        if (parts[3] == "pos_x") { clip.pos_x = value; return true; }
-        if (parts[3] == "pos_y") { clip.pos_y = value; return true; }
-        if (parts[3] == "scale_x") { clip.scale_x = value; return true; }
-        if (parts[3] == "scale_y") { clip.scale_y = value; return true; }
-        if (parts[3] == "rotation_x") { clip.rotation_x = value; return true; }
-        if (parts[3] == "rotation_y") { clip.rotation_y = value; return true; }
-        if (parts[3] == "rotation_z") { clip.rotation_z = value; return true; }
+        if (parts[3] == "pos_x") { clip.pos_x = value; return commitClipProperty(); }
+        if (parts[3] == "pos_y") { clip.pos_y = value; return commitClipProperty(); }
+        if (parts[3] == "scale_x") { clip.scale_x = value; return commitClipProperty(); }
+        if (parts[3] == "scale_y") { clip.scale_y = value; return commitClipProperty(); }
+        if (parts[3] == "rotation_x") { clip.rotation_x = value; return commitClipProperty(); }
+        if (parts[3] == "rotation_y") { clip.rotation_y = value; return commitClipProperty(); }
+        if (parts[3] == "rotation_z") { clip.rotation_z = value; return commitClipProperty(); }
         if (parts[3] == "volume_db") {
             if (clip.volume_db != value) clip.volume_db = value;
             return commitClipProperty();

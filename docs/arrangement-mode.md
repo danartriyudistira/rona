@@ -181,3 +181,37 @@ di-refresh (fallback audio native tidak trip). Unit test regresi ada di
   (kecuali `transportPaused`) dan mempublikasikannya. Diverifikasi runtime: project
   `launch_quantise=beat` dari idle → clip aktif di boundary berikutnya (`out clip=1` di
   audio.log). Pause tetap membekukan beat.
+
+
+## 8. Transform node = sumber slider Clip panel (pra-rilis)
+
+- **Default graph:** setiap clip visual memakai pipeline `source -> transform -> output`.
+  - ClipGraph (media) naik ke **versi 5**: `media.video -> transform -> clip_output.video`
+    (audio + kabel timeline tetap); `makeClipGraphFromClip` dan migrasi v4→v5 menyisipkan
+    node `transform` kanonik (flag `data["clip_transform"]=true`) sebelum `clip_output`
+    dengan nilai dari mirror clip (pos/scale W-H/rotation/anchor).
+  - Clip `rona_nodes` (graph di `source.settings.graph`): graph default
+    (`NodeGraph::createDefault`) = `color_field -> transform -> output`; migrasi
+    `ensureClipTransformNode` menyisipkan transform kanonik sebelum `output` untuk project
+    lama (node transform yang sudah langsung ke output diadopsi bila tidak punya kabel
+    modulasi float; bila ada, node baru disisipkan setelahnya).
+- **Satu sumber nilai:** `Transform` node (Node Editor) memegang `pos_x`, `pos_y`, `scale`,
+  `scale_x`, `scale_y`, `rotation`, `anchor_x`, `anchor_y`. `clip.pos_x/pos_y/scale_x/
+  scale_y/rotation_z/anchor_x/anchor_y` tetap mirror untuk renderer, preview, drag gizmo,
+  dan modulasi (`clip.modulation["transform/..."]` base ikut disinkronkan).
+  - Slider Clip panel menulis mirror lalu `syncClipGraphFromClip` /
+    `syncClipTransformNodeFromClip` menulis node; edit node di Node Editor memanggil
+    `syncClipFromClipGraph` / `syncClipTransformFromNode` untuk memperbarui mirror dan
+    menjadwalkan rebuild inspector (slider Clip panel mengikuti nilai node).
+  - Node Editor: slider `Scale` pada node `transform` adalah master untuk `scale_x`/
+    `scale_y`; `scale_x` juga menjaga `scale`.
+- **Renderer tidak double-transform:** `compileNodeGraph` memperlakukan node transform
+  kanonik sebagai bypass (kabel diteruskan ke sumber di atasnya), sehingga transform tetap
+  diterapkan sekali oleh jalur clip-level (`applyClipBounds`/`clipTransformRect`, termasuk
+  `pre_transform_count`, modulation, W/H, anchor). `clipGraphUsesNodeVisuals` mengabaikan
+  node transform kanonik supaya clip media tanpa efek tetap memakai pipeline media native.
+  Preview dalam Node Editor (`renderNodeGraphPreview`) mengompilasi salinan graph dengan
+  node kanonik aktif agar kartu Output menampilkan gambar yang sama dengan clip.
+- **Test:** `tests/clip_graph_test.cpp` (default v5, mirror dua arah, migrasi v4→v5,
+  migrasi graph `rona_nodes`, adopsi transform & kabel modulasi, bypass compile) dan update
+  test `core_model_test.cpp`. Total 7920 assertions / 171 test cases; `ctest` 2/2.

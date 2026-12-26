@@ -400,13 +400,24 @@ NodeGraph NodeGraph::createDefault() {
         field.params = defaultParams(*spec);
     else
         field.params = json{{"mode", "solid"}, {"color", "#80FFD2"}};
+    // Default clip graph pipeline: source (color_field) -> transform -> output. The
+    // transform node mirrors the Clip panel transform so both panels edit one pipeline.
+    NodeGraphNode transform;
+    transform.id = 3;
+    transform.type = "transform";
+    transform.x = 240.0f;
+    transform.y = 90.0f;
+    if (const NodeTypeSpec* spec = findNodeType("transform"))
+        transform.params = defaultParams(*spec);
+    transform.data = json{{"clip_transform", true}};
     NodeGraphNode output;
     output.id = 2;
     output.type = "output";
     output.x = 400.0f;
     output.y = 120.0f;
-    graph.nodes = {field, output};
-    graph.cables.push_back(NodeGraphCable{1, "out", 2, "in"});
+    graph.nodes = {field, transform, output};
+    graph.cables.push_back(NodeGraphCable{1, "out", 3, "in"});
+    graph.cables.push_back(NodeGraphCable{3, "out", 2, "in"});
     return graph;
 }
 
@@ -1064,8 +1075,11 @@ bool compileNodeGraph(const NodeGraph& graph, CompiledGraph& out, std::string* e
     out.bypassed.assign(nodeCount, 0);
     for (size_t i = 0; i < nodeCount; ++i) {
         const NodeGraphNode& node = graphRef.nodes[i];
+        const bool clipTransform =
+            node.type == "transform" && node.data.is_object() &&
+            node.data.value("clip_transform", false);
         if (node.type != "frame" && node.data.is_object() &&
-            node.data.value("bypass", false))
+            (node.data.value("bypass", false) || clipTransform))
             out.bypassed[i] = 1;
     }
     auto portKey = [](uint32_t nodeId, const std::string& port) {

@@ -2521,18 +2521,39 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             } else if (node.type == "shape") {
                 paintVectorShape(painter, index, params, spec, 0.0, 0.0, 1.0, 1.0, 0.0);
             } else if (node.type == "transform") {
+                const double masterScale =
+                    clamp(evalParam("scale", 100.0f), 0.0f, 400.0f) / 100.0;
+                const bool hasAxisScale =
+                    node.params.is_object() &&
+                    (node.params.contains("scale_x") || node.params.contains("scale_y"));
+                const double scaleX =
+                    hasAxisScale
+                        ? clamp(evalParam("scale_x", static_cast<float>(masterScale * 100.0)),
+                                0.0f, 400.0f) /
+                              100.0
+                        : masterScale;
+                const double scaleY =
+                    hasAxisScale
+                        ? clamp(evalParam("scale_y", static_cast<float>(masterScale * 100.0)),
+                                0.0f, 400.0f) /
+                              100.0
+                        : masterScale;
                 const double posX = evalParam("pos_x", 0.0f) * width / 100.0;
                 const double posY = evalParam("pos_y", 0.0f) * height / 100.0;
-                const double scale =
-                    clamp(evalParam("scale", 100.0f), 0.0f, 400.0f) / 100.0;
                 const double rotation = evalParam("rotation", 0.0f);
+                const double anchorX =
+                    static_cast<double>(clamp(evalParam("anchor_x", 0.0f), -1.0f, 1.0f));
+                const double anchorY =
+                    static_cast<double>(clamp(evalParam("anchor_y", 0.0f), -1.0f, 1.0f));
+                const bool centeredAnchor =
+                    std::fabs(anchorX) < 1e-4 && std::fabs(anchorY) < 1e-4;
 
                 // If the upstream node is a vector Shape or Pattern, render it directly in
                 // vector space with (posX, posY, scale, rotation) so scaling/rotating never
                 // crops against an intermediate bitmap frame boundary!
                 bool handledVector = false;
                 const auto nodeIt = compiled.inputs.find(index);
-                if (nodeIt != compiled.inputs.end()) {
+                if (centeredAnchor && nodeIt != compiled.inputs.end()) {
                     const auto cableIt = nodeIt->second.find("in");
                     if (cableIt != nodeIt->second.end() && cableIt->second < numNodes) {
                         const size_t srcIdx = cableIt->second;
@@ -2540,11 +2561,11 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                         const NodeTypeSpec* srcSpec = pool.nodeSpecs[srcIdx];
                         if (srcNode.type == "shape") {
                             paintVectorShape(painter, srcIdx, srcNode.params, srcSpec, posX, posY,
-                                             scale, scale, rotation);
+                                             scaleX, scaleY, rotation);
                             handledVector = true;
                         } else if (srcNode.type == "pattern") {
                             paintVectorPattern(painter, output.rect(), srcIdx, srcNode.params,
-                                               srcSpec, posX, posY, scale, scale, rotation);
+                                               srcSpec, posX, posY, scaleX, scaleY, rotation);
                             handledVector = true;
                         }
                     }
@@ -2553,12 +2574,25 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                     const QImage& input = inputImage("in");
                     if (!input.isNull()) {
                         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-                        painter.translate(width * 0.5 + clipXform.posXNorm * width + posX,
-                                          height * 0.5 + clipXform.posYNorm * height + posY);
+                        const double sx = static_cast<double>(clipXform.scaleX) * scaleX;
+                        const double sy = static_cast<double>(clipXform.scaleY) * scaleY;
+                        const double outW = std::fabs(sx) * width;
+                        const double outH = std::fabs(sy) * height;
+                        // Anchor sits on the matching corner/edge of the scaled rect and is
+                        // also the rotation pivot, matching the clip item transform.
+                        const double pivotX = width * 0.5 +
+                                              static_cast<double>(clipXform.posXNorm) * width +
+                                              posX + anchorX * outW * 0.5;
+                        const double pivotY = height * 0.5 +
+                                              static_cast<double>(clipXform.posYNorm) * height +
+                                              posY + anchorY * outH * 0.5;
+                        const double anchorInX = (anchorX + 1.0) * 0.5 * width;
+                        const double anchorInY = (anchorY + 1.0) * 0.5 * height;
+                        painter.translate(pivotX, pivotY);
                         painter.rotate(static_cast<double>(clipXform.rotationDeg) + rotation);
-                        painter.scale(static_cast<double>(clipXform.scaleX) * scale,
-                                      static_cast<double>(clipXform.scaleY) * scale);
-                        painter.drawImage(-width * 0.5, -height * 0.5, input);
+                        painter.scale(sx, sy);
+                        painter.translate(-anchorInX, -anchorInY);
+                        painter.drawImage(0, 0, input);
                     }
                 }
             } else if (node.type == "bright_contrast") {
@@ -5267,14 +5301,41 @@ bool renderNodeGraphPreview(const core::CompiledGraph& compiled, uint64_t graphV
         mix(cable.from);
         mix(cable.to);
     }
-    uint64_t planVersion = graphVersion ^ topology ^
-                           static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&compiled));
+    // The canonical clip Transform node is bypassed in the live clip renderer (the clip-level
+    // transform applies instead), but editor previews have no clip transform context: run a
+    // preview-only compiled graph with that node active so the Output card shows the same
+    // transformed picture as the Clip panel / program.
+    bool hasClipTransform = false;
+    for (const core::NodeGraphNode& node : compiled.graph.nodes) {
+        if (node.type == "transform" && node.data.is_object() &&
+            node.data.value("clip_transform", false)) {
+            hasClipTransform = true;
+            break;
+        }
+    }
+    core::CompiledGraph previewCompiled;
+    const core::CompiledGraph* renderCompiled = &compiled;
+    if (hasClipTransform) {
+        core::NodeGraph previewGraph = compiled.graph;
+        for (core::NodeGraphNode& node : previewGraph.nodes) {
+            if (node.type == "transform" && node.data.is_object() &&
+                node.data.value("clip_transform", false))
+                node.data.erase("clip_transform");
+        }
+        if (core::compileNodeGraph(previewGraph, previewCompiled))
+            renderCompiled = &previewCompiled;
+    }
+    uint64_t planVersion =
+        graphVersion ^ topology ^
+        (renderCompiled == &compiled
+             ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&compiled))
+             : 0x5C11F7A9E3B24D61ull);
 
     std::lock_guard<std::mutex> lock(sharedPreviewGraphicsPoolMutex());
     PreviewGraphicsPool& preview = sharedPreviewGraphicsPool();
 
     const ClipVectorTransform identity;
-    const QImage& finalRef = renderVisual(compiled, planVersion, time, beat, width, height,
+    const QImage& finalRef = renderVisual(*renderCompiled, planVersion, time, beat, width, height,
                                           preview.noiseTile, preview.pool, identity, nullptr,
                                           false, true);
 
