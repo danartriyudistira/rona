@@ -475,6 +475,14 @@ bool isObsClip(const core::json& source) {
     return type == "video" || type == "image" || type == "camera" || type == "obs";
 }
 
+/// Clip-aware variant: pure MIDI clips have no OBS media source, but once their ClipGraph
+/// contains visual nodes (e.g. the user wired a Strobe/Pattern node to Clip Output in the
+/// Node Editor) they must be rendered through the node-graph source like any visual clip.
+bool isObsClip(const core::Clip& clip) {
+    if (isObsClip(clip.source)) return true;
+    return core::clipHasSplitMediaGraph(clip) && core::clipGraphUsesNodeVisuals(clip);
+}
+
 bool isMediaSource(const std::string& id) {
     return id == "ffmpeg_source" || id == "vlc_source";
 }
@@ -592,12 +600,14 @@ obs_data_t* buildSourceSettings(const core::json& source) {
 obs_source_t* createClipSource(const core::json& source, const std::string& name,
                                const std::string& proxy = {}, int speedPercent = -1,
                                const core::Clip* clip = nullptr) {
-    std::string id = sourceId(source);
-    if (id.empty()) return nullptr;
     // Split ClipGraphs with visual effect/source nodes render their video lane through the
     // node graph renderer so the full visual chain between media.video and clip_output runs.
+    // A pure MIDI clip whose ClipGraph gained visual nodes also takes this path (its legacy
+    // source id is not an OBS source at all).
     const bool nodeVisuals =
         clip && core::clipHasSplitMediaGraph(*clip) && core::clipGraphUsesNodeVisuals(*clip);
+    std::string id = nodeVisuals ? std::string("rona_nodes") : sourceId(source);
+    if (id.empty()) return nullptr;
     // Timeline cable: media.audio.timeline -> media.video.timeline. When wired, the video
     // lane renders through the native decoder and follows the engine transport (warp,
     // loop, pause, reverse, seek). Without the cable (v4 explicit disconnect or video-only
@@ -614,8 +624,7 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
         clip && (!clip->clip_graph || !hasAudioNode) &&
         (core::clipVideoFollowsWarp(*clip) || core::clipUsesEngineLoopVideo(*clip));
     const bool warpVideo = clip && !nodeVisuals && (timelineLinked || legacyNativeVideo);
-    if (nodeVisuals) id = "rona_nodes";
-    else if (warpVideo) id = "rona_media";
+    if (!nodeVisuals && warpVideo) id = "rona_media";
 
     obs_data_t* settings = nodeVisuals ? obs_data_create() : buildSourceSettings(source);
     if (nodeVisuals) {
@@ -1509,7 +1518,7 @@ bool hasRenderableEffects(const std::vector<core::Effect>& chain) {
 /// without post effects keep the fast direct-scene path.
 bool layerHasPostTransformEffects(const LayerView& layer) {
     const core::Clip* clip = layer.clip ? &*layer.clip : nullptr;
-    if (!clip || !isObsClip(clip->source)) return false;
+    if (!clip || !isObsClip(*clip)) return false;
     const int pre = core::clipPreTransformCount(*clip);
     const size_t postCount = clip->effects.size() - static_cast<size_t>(pre);
     return hasRenderableEffects(clip->effects.data() + pre, postCount) ||
@@ -1733,7 +1742,7 @@ void renderPostFxLayers(CompositionStub* ctx, const std::vector<LayerView>& laye
     if (drawSolids) {
         bool any = false;
         for (const LayerView& layer : layers) {
-            if (layer.clip && !isObsClip(layer.clip->source) &&
+            if (layer.clip && !isObsClip(*layer.clip) &&
                 !core::isPureMidiClipSource(layer.clip->source)) {
                 any = true;
                 break;
@@ -1762,7 +1771,7 @@ void renderPostFxLayers(CompositionStub* ctx, const std::vector<LayerView>& laye
                     gs_enable_blending(true);
                     gs_ortho(0.0f, ctx->compW, 0.0f, ctx->compH, -100.0f, 100.0f);
                     for (const LayerView& layer : layers) {
-                        if (!layer.clip || isObsClip(layer.clip->source) ||
+                        if (!layer.clip || isObsClip(*layer.clip) ||
                             core::isPureMidiClipSource(layer.clip->source))
                             continue;
                         const float opacity =
@@ -1906,8 +1915,10 @@ std::string effectiveSourceKey(const core::Clip& clip) {
 }
 
 obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double now) {
+    const bool nodeVisuals =
+        core::clipHasSplitMediaGraph(clip) && core::clipGraphUsesNodeVisuals(clip);
     const std::string declaredId = sourceId(clip.source);
-    if (declaredId.empty()) return nullptr;
+    if (declaredId.empty() && !nodeVisuals) return nullptr;
     // Audio-only split ClipGraph: do not create a video slot for the audio file.
     if (core::clipHasSplitMediaGraph(clip) && !core::clipEngineHasVideoLane(clip))
         return nullptr;
@@ -2358,7 +2369,7 @@ void drawPreview(CompositionStub* ctx) {
         resetContext(ctx);
     }
 
-    if (!view.clip || !isObsClip(view.clip->source)) {
+    if (!view.clip || !isObsClip(*view.clip)) {
         stopPreview(ctx);
         std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
         g_mix->readyPreviewGeneration = 0;
@@ -2623,7 +2634,7 @@ void captureRequestedThumbs(CompositionStub* ctx) {
                 }
             }
         }
-        if (!found || !isObsClip(clip.source)) continue;
+        if (!found || !isObsClip(clip)) continue;
         obs_source_t* source = sourceForClip(ctx, clip, ctx->time);
         if (!source) continue;
         captureThumb(ctx, id, source, ctx->time, true, &clip);
@@ -2732,7 +2743,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 changed = true;
             }
             slot.generation = 0;
-        } else if (isObsClip(clip->source)) {
+        } else if (isObsClip(*clip)) {
             obs_source_t* source = sourceForClip(ctx, *clip, view.time);
             if (!source) {
                 if (slot.item) {
@@ -2748,9 +2759,15 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             syncClipEffects(source, clip->effects.data(),
                             static_cast<size_t>(core::clipPreTransformCount(*clip)));
 
-            const std::string id = sourceId(clip->source);
-            const bool media = isMediaSource(id) && !clipUsesNativeMediaVideo(*clip);
-            const bool nodeGraph = id == "rona_nodes";
+            // Use the actual OBS source kind: a ClipGraph with visual nodes (including a
+            // pure MIDI clip whose graph gained visual modules) renders through rona_nodes
+            // even though the clip's declared source id is still media/midi.
+            const char* actualSrcIdPtr = obs_source_get_id(source);
+            const std::string actualSrcId =
+                actualSrcIdPtr ? actualSrcIdPtr : std::string();
+            const bool media =
+                isMediaSource(actualSrcId) && !clipUsesNativeMediaVideo(*clip);
+            const bool nodeGraph = actualSrcId == "rona_nodes";
 
             const double layerTransition =
                 layer.transition_secs > 0.0 ? static_cast<double>(layer.transition_secs) : 0.0;
@@ -3008,7 +3025,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             gs_blend_state_push();
             gs_enable_blending(true);
             for (const LayerView& layer : view.layers) {
-                if (layer.clip && !isObsClip(layer.clip->source) &&
+                if (layer.clip && !isObsClip(*layer.clip) &&
                     !core::isPureMidiClipSource(layer.clip->source)) {
                     const float opacity =
                         layer.video * std::clamp(layer.clip->opacity, 0.0f, 1.0f);
@@ -3134,7 +3151,7 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
     // Capture thumbnails for the grid (after rendering, so state changes cannot affect the
     // output frame).
     for (const LayerView& layer : view.layers) {
-        if (!layer.clip || !isObsClip(layer.clip->source)) continue;
+        if (!layer.clip || !isObsClip(*layer.clip)) continue;
         obs_source_t* source = nullptr;
         {
             std::lock_guard<std::mutex> lock(ctx->videosMutex);
@@ -3227,7 +3244,7 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
     if (!usePostFx) {
         // The program snapshot also needs the shader compositor for Overlay / Difference.
         for (const LayerView& layer : view.layers) {
-            if (!layer.clip || !isObsClip(layer.clip->source)) continue;
+            if (!layer.clip || !isObsClip(*layer.clip)) continue;
             if (isShaderCustomBlend(layer.clip->blend.value_or(layer.blend))) {
                 usePostFx = true;
                 break;
@@ -3264,7 +3281,7 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
             continue;
         }
 
-        if (!isObsClip(clip->source)) {
+        if (!isObsClip(*clip)) {
             if (slot.item) {
                 removeSlotItem(slot);
                 changed = true;
@@ -3320,8 +3337,10 @@ gs_texture_t* renderProgramCanvas(CompositionStub* ctx) {
         modContext.compositionFft = view.composition_fft;
         modContext.externalFft = view.external_fft;
         modContext.clipFft = layer.clip_fft;
+        const char* programSrcIdPtr = obs_source_get_id(source);
+        const std::string programSrcId = programSrcIdPtr ? programSrcIdPtr : std::string();
         const bool media =
-            isMediaSource(sourceId(clip->source)) && !clipUsesNativeMediaVideo(*clip);
+            isMediaSource(programSrcId) && !clipUsesNativeMediaVideo(*clip);
         if (media && clipNeedsMediaProgress(*clip)) {
             const int64_t duration = obs_source_media_get_duration(source);
             const int64_t position = obs_source_media_get_time(source);

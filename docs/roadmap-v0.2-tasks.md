@@ -342,3 +342,15 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   fixture `tests/fixtures/smoke-playback.rona` lulus (audioPeak>0, frames>0, 1 boundary
   event, 0 drop). **Sisa:** G6 compositor per-layer + `LayerGroup::effects`, smoke Windows/
   CI, G1 workflow token.
+
+- **Audit bug edit Node tidak berdampak (26 Des):** akar masalah pada clip yang tidak
+  merender lewat node graph: (1) clip MIDI murni (`source` `midi_clip`) yang ClipGraph-nya
+  diberi node visual tidak pernah dianggap OBS clip (`isObsClip`) sehingga `sourceForClip`
+  selalu `nullptr`; kini clip dengan `clipGraphUsesNodeVisuals` dirender lewat `rona_nodes`
+  (termasuk preview, thumbnail, program, selection) dan `renderCanvas`/`renderProgram`
+  memakai id sumber OBS aktual; (2) konversi MIDI murni ke Node Instrument meninggalkan
+  ClipGraph lama (`midi_clip -> clip_output`) di samping graph `rona_nodes`, sehingga Node
+  Editor mengedit graph yang tidak dirender; kini ClipGraph lama dibuang saat konversi,
+  pembersihan hybrid legacy saat load/open editor, dan editor beralih ke graph sumber;
+  (3) `fillMediaParams` tidak lagi mereset `muted` node `media.audio` saat sync mirror Clip
+  Panel (edit mute dari Node Editor tidak hilang). Test 8039 assertions / 177 test cases.

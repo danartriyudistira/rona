@@ -12310,6 +12310,19 @@ void MainWindow::openProjectPath(const QString& path) {
         pendingNodeMidiData_.reset();
         liveMidiPreviewClipId_ = 0;
         liveMidiPreviewData_.reset();
+        auto sanitizeHybridClipGraph = [](core::Clip& clip) {
+            // Legacy hybrid from old Node Instrument conversions: the rona_nodes source
+            // graph is what audio/render execute, so remove the redundant MIDI ClipGraph
+            // that would otherwise trap Node Editor edits in an unused graph.
+            if (clip.clip_graph &&
+                clip.source.value("id", std::string()) == "rona_nodes" &&
+                clip.source.contains("settings") &&
+                clip.source["settings"].is_object() &&
+                clip.source["settings"].contains("graph") &&
+                !core::clipGraphUsesNodeVisuals(clip)) {
+                clip.clip_graph.reset();
+            }
+        };
         for (auto& layer : comp_.layers)
             for (auto& slot : layer.clips)
                 if (slot) {
@@ -12318,6 +12331,7 @@ void MainWindow::openProjectPath(const QString& path) {
                     core::applyWarpTransportRule(*slot);
                     core::ensureClipGraph(*slot);
                     core::ensureClipTransformNode(*slot);
+                    sanitizeHybridClipGraph(*slot);
                 }
         for (auto& deck : comp_.decks)
             for (auto& column : deck.clips)
@@ -12326,6 +12340,7 @@ void MainWindow::openProjectPath(const QString& path) {
                         core::applyWarpTransportRule(*slot);
                         core::ensureClipGraph(*slot);
                         core::ensureClipTransformNode(*slot);
+                        sanitizeHybridClipGraph(*slot);
                     }
         clipAudioPlanCache_.clear();
         clipInstrumentPlanCache_.clear();
@@ -13703,6 +13718,16 @@ void MainWindow::openNodeEditor(int layer, int column) {
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
         core::Clip& clip = *clips[column];
         clipId = clip.id;
+        if (clip.clip_graph && clip.source.value("id", std::string()) == "rona_nodes" &&
+            clip.source.contains("settings") && clip.source["settings"].is_object() &&
+            clip.source["settings"].contains("graph") &&
+            !core::clipGraphUsesNodeVisuals(clip)) {
+            // Legacy hybrid: converting a pure MIDI ClipGraph to a Node Instrument used to
+            // leave the old midi_clip -> clip_output ClipGraph beside the rona_nodes source
+            // graph. The renderer/audio play the source graph, so drop the stale mirror or
+            // Node Editor edits would go into a graph nothing renders.
+            clip.clip_graph.reset();
+        }
         if (clip.clip_graph) {
             // Converted/auto-noded clip: edit its ClipGraph through the same Node Editor window.
             // Do not copy Clip -> graph here: the v3 graph is canonical and panels already
@@ -21009,6 +21034,7 @@ void MainWindow::ensureNodeInstrumentGraph(int layer, int column) {
     core::NodeGraph updatedGraph;
     uint64_t clipId = 0;
     bool modified = false;
+    bool reopenEditorForSource = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer >= static_cast<int>(comp_.layers.size())) return;
@@ -21059,11 +21085,16 @@ void MainWindow::ensureNodeInstrumentGraph(int layer, int column) {
                                      {"type", "obs"},
                                      {"label", "Node Instrument"},
                                      {"settings", settings}};
+            // The audio instrument graph in source.settings is now canonical. The old
+            // pure-MIDI ClipGraph must go away, otherwise Node Editor would keep showing
+            // (and applying edits to) the stale midi_clip -> clip_output graph.
+            clip.clip_graph.reset();
             if (mix_.preview.clip && mix_.preview.clip->id == clipId)
                 mix_.preview.clip = clip;
             updatedSettings = settings;
             updatedGraph = graph;
             modified = true;
+            reopenEditorForSource = nodeEditor_ && nodeEditorClipId_ == clipId;
         }
     }
     if (!modified) return;
@@ -21072,7 +21103,13 @@ void MainWindow::ensureNodeInstrumentGraph(int layer, int column) {
     update.id = "rona_nodes";
     update.settings = std::move(updatedSettings);
     render::sendSourceUpdate(mix_, std::move(update));
-    if (nodeEditor_ && nodeEditorClipId_ == clipId) nodeEditor_->setGraph(updatedGraph);
+    if (reopenEditorForSource) {
+        // Switch an open Node Editor from ClipGraph mode to the rona_nodes source graph.
+        closeNodeEditor();
+        openNodeEditor(layer, column);
+    } else if (nodeEditor_ && nodeEditorClipId_ == clipId) {
+        nodeEditor_->setGraph(updatedGraph);
+    }
 }
 
 void MainWindow::connectNodeMidiIn(uint64_t clipId) {

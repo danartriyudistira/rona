@@ -307,6 +307,12 @@ TEST_CASE("ClipGraph node parameters and legacy mirror stay in sync") {
     REQUIRE_FALSE(clipGraphAudioLane(clip, 120.0f, lane));
     REQUIRE(clipMuteNativeMediaAudio(clip));
 
+    // Clip Panel mirror syncs must not reset the audio node's Mute edit from Node Editor.
+    clip.opacity = 0.5f;
+    syncClipGraphFromClip(clip);
+    REQUIRE(audio->params.at("muted").get<bool>());
+    REQUIRE(clipMuteNativeMediaAudio(clip));
+
     // Clearing the mute and sharing the video asset again makes the audio asset follow.
     audio->params["muted"] = false;
     audio->params["asset"] = video->params.at("asset").get<std::string>();
@@ -625,6 +631,79 @@ TEST_CASE("ClipGraph visual effect nodes route media.video through the node rend
     REQUIRE(compileNodeGraph(visual, compiled, &error));
 }
 
+
+TEST_CASE("Pure MIDI ClipGraph with a visual node renders through node visuals") {
+    Clip midi;
+    midi.id = 92;
+    midi.name = "MIDI Visual";
+    midi.source = makePureMidiClipSource();
+    midi.midi_clip.length_beats = 4.0f;
+    midi.midi_clip.notes = {{36, 0.0, 0.5, 0.9f, 1.0f}};
+    REQUIRE(ensureClipGraph(midi));
+    REQUIRE_FALSE(clipGraphUsesNodeVisuals(midi));
+    REQUIRE_FALSE(clipEngineHasVideoLane(midi));
+
+    NodeGraphNode strobe;
+    strobe.id = 7;
+    strobe.type = "strobe";
+    if (const NodeTypeSpec* spec = findNodeType("strobe"))
+        strobe.params = defaultParams(*spec);
+    midi.clip_graph->graph.nodes.push_back(strobe);
+    midi.clip_graph->graph.cables.push_back(NodeGraphCable{7, "out", 2, "video"});
+
+    // The clip keeps its MIDI identity (layer instrument / audio routing) while the graph
+    // now supplies a visual lane that must render through rona_nodes.
+    REQUIRE(isPureMidiClipSource(midi.source));
+    REQUIRE(clipGraphUsesNodeVisuals(midi));
+    REQUIRE(clipGraphHasVideoLane(midi) == false); // no media.video node
+    REQUIRE(clipEngineHasVideoLane(midi));
+
+    // The canonical Transform node is inserted on load/reopen and pins its sliders.
+    ensureClipTransformNode(midi);
+    const NodeGraphNode* xform = clipGraphClipTransformNode(midi.clip_graph->graph);
+    REQUIRE(xform != nullptr);
+    bool strobeFeedsXform = false;
+    bool xformFeedsOutput = false;
+    bool midiFeedsOutput = false;
+    for (const NodeGraphCable& cable : midi.clip_graph->graph.cables) {
+        if (cable.from == 7 && cable.to == xform->id && cable.to_port == "in")
+            strobeFeedsXform = true;
+        if (cable.from == xform->id && cable.to == 2 && cable.to_port == "video")
+            xformFeedsOutput = true;
+        if (cable.from == 1 && cable.to == 2 && cable.to_port == "midi")
+            midiFeedsOutput = true;
+    }
+    REQUIRE(strobeFeedsXform);
+    REQUIRE(xformFeedsOutput);
+    REQUIRE(midiFeedsOutput);
+
+    const json visualJson = clipGraphNodeVisualJson(midi);
+    NodeGraph visual = NodeGraph::fromJson(visualJson);
+    bool hasStrobe = false;
+    bool hasOutput = false;
+    bool strobeToOutput = false;
+    bool midiCableRemoved = true;
+    for (const NodeGraphNode& node : visual.nodes) {
+        if (node.type == "strobe") hasStrobe = true;
+        if (node.type == "output") hasOutput = true;
+        REQUIRE(node.type != "clip_output");
+    }
+    for (const NodeGraphCable& cable : visual.cables) {
+        if (cable.from == 1 && cable.to == 2) midiCableRemoved = false;
+        if (cable.from == xform->id && cable.to == 2 && cable.to_port == "in")
+            strobeToOutput = true;
+    }
+    REQUIRE(hasStrobe);
+    REQUIRE(hasOutput);
+    REQUIRE(strobeToOutput);
+    REQUIRE(midiCableRemoved);
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(visual, compiled, &error));
+    MidiClipData midiData;
+    REQUIRE(clipGraphMidiData(midi, midiData));
+    REQUIRE(midiData.notes.size() == 1);
+}
 
 TEST_CASE("Auto ClipGraph is synthesized for media video, audio and MIDI clips") {
     // Video clip -> clip_graph v3 with video + audio lanes feeding clip_output.

@@ -133,7 +133,10 @@ void fillMediaParams(NodeGraphNode& node, const Clip& clip, const std::string& a
         node.params["volume_db"] = clip.volume_db;
         node.params["sample_gain_db"] = clip.sample_gain_db;
         node.params["pan"] = clip.pan;
-        node.params["muted"] = false;
+        // Mute is owned by the audio lane node (Node Editor / Audio panel M button), not
+        // mirrored on Clip. Preserve an existing node edit instead of resetting it on every
+        // Clip Panel property sync.
+        if (!node.params.contains("muted")) node.params["muted"] = false;
     } else {
         node.params["opacity"] = clip.opacity;
     }
