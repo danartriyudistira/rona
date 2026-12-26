@@ -23,6 +23,27 @@ struct MidiClipNote {
     bool operator==(const MidiClipNote&) const = default;
 };
 
+/// One keyframe of a per-clip Synth Macro envelope. `beat` is clip-local (0..length_beats),
+/// `value` is normalized 0..1 across the macro's binding range (so envelopes stay valid even
+/// when the same clip is auditioned with a different macro range).
+struct MidiMacroKeyframe {
+    double beat = 0.0;
+    float value = 0.5f;
+
+    bool operator==(const MidiMacroKeyframe&) const = default;
+};
+
+/// Timeline automation envelope for one Synth Macro parameter, stored inside the Clip's MIDI
+/// data. Keyframes are sorted by beat and linearly interpolated; before the first keyframe the
+/// first value holds, after the last the last value holds (wrapped per loop pass at playback).
+struct MidiMacroEnvelope {
+    std::string key; ///< Synth Macro binding key, e.g. "cutoff", "resonance", "drive"
+    std::vector<MidiMacroKeyframe> keyframes;
+
+    bool empty() const { return keyframes.empty(); }
+    bool operator==(const MidiMacroEnvelope&) const = default;
+};
+
 /// Clip-level MIDI pattern shared by:
 ///  1. The DAW Layer/Track Instrument (Built-in Synth/Drum or VSTi, no Node Editor required),
 ///  2. The `MIDI Clip` dock panel (Piano Roll & Drum Grid views + Nota Generative/Transform tools),
@@ -37,10 +58,98 @@ struct MidiClipData {
     bool fold_scale = false;     ///< fold piano roll rows to in-scale / occupied pitches
     int view_mode = 0;           ///< 0 = Piano Roll, 1 = Drum Grid ("The Grid IS the MIDI Clip")
     bool mute_media_audio = false; ///< mute underlying video/audio media track when playing hybrid AV clip
+    /// Per-clip Synth Macro automation envelopes (only serialized when non-empty). Each clip
+    /// can therefore give the layer's shared instrument a different sound.
+    std::vector<MidiMacroEnvelope> synth_macro_envelopes;
 
-    bool empty() const { return notes.empty(); }
+    bool empty() const { return notes.empty() && synth_macro_envelopes.empty(); }
     bool operator==(const MidiClipData&) const = default;
 };
+
+/// Sort/clamp an envelope's keyframes into a valid monotonic curve. Duplicate beats collapse
+/// to the last value written by the editor.
+inline void normalizeMidiMacroEnvelope(MidiMacroEnvelope& envelope, float lengthBeats) {
+    const double maxBeat = std::max(1.0, static_cast<double>(lengthBeats));
+    for (MidiMacroKeyframe& kf : envelope.keyframes) {
+        if (!std::isfinite(kf.beat)) kf.beat = 0.0;
+        kf.beat = std::clamp(kf.beat, 0.0, maxBeat);
+        if (!std::isfinite(kf.value)) kf.value = 0.5f;
+        kf.value = std::clamp(kf.value, 0.0f, 1.0f);
+    }
+    std::stable_sort(envelope.keyframes.begin(), envelope.keyframes.end(),
+                     [](const MidiMacroKeyframe& a, const MidiMacroKeyframe& b) {
+                         return a.beat < b.beat;
+                     });
+    std::vector<MidiMacroKeyframe> merged;
+    merged.reserve(envelope.keyframes.size());
+    for (const MidiMacroKeyframe& kf : envelope.keyframes) {
+        if (!merged.empty() && std::fabs(merged.back().beat - kf.beat) < 1e-4) {
+            merged.back() = kf;
+        } else {
+            merged.push_back(kf);
+        }
+    }
+    envelope.keyframes = std::move(merged);
+}
+
+inline void normalizeMidiClipMacroEnvelopes(MidiClipData& data) {
+    std::vector<MidiMacroEnvelope> cleaned;
+    cleaned.reserve(data.synth_macro_envelopes.size());
+    for (MidiMacroEnvelope& env : data.synth_macro_envelopes) {
+        normalizeMidiMacroEnvelope(env, data.length_beats);
+        if (env.key.empty()) continue;
+        // Keep the last duplicate key (if a malformed project carries two entries).
+        bool replaced = false;
+        for (MidiMacroEnvelope& existing : cleaned) {
+            if (existing.key == env.key) {
+                existing = env;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) cleaned.push_back(std::move(env));
+    }
+    data.synth_macro_envelopes = std::move(cleaned);
+}
+
+inline const MidiMacroEnvelope* findMidiMacroEnvelope(const MidiClipData& data,
+                                                      const std::string& key) {
+    for (const MidiMacroEnvelope& env : data.synth_macro_envelopes)
+        if (env.key == key) return &env;
+    return nullptr;
+}
+
+inline MidiMacroEnvelope* findMidiMacroEnvelope(MidiClipData& data, const std::string& key) {
+    for (MidiMacroEnvelope& env : data.synth_macro_envelopes)
+        if (env.key == key) return &env;
+    return nullptr;
+}
+
+inline MidiMacroEnvelope& ensureMidiMacroEnvelope(MidiClipData& data, const std::string& key) {
+    if (MidiMacroEnvelope* existing = findMidiMacroEnvelope(data, key)) return *existing;
+    MidiMacroEnvelope created;
+    created.key = key;
+    data.synth_macro_envelopes.push_back(std::move(created));
+    return data.synth_macro_envelopes.back();
+}
+
+/// Piecewise-linear envelope evaluation at clip-local beat. Returns normalized 0..1.
+inline float midiMacroEnvelopeValue(const MidiMacroEnvelope& envelope, double beat) {
+    const auto& points = envelope.keyframes;
+    if (points.empty()) return 0.5f;
+    if (beat <= points.front().beat) return std::clamp(points.front().value, 0.0f, 1.0f);
+    for (size_t i = 1; i < points.size(); ++i) {
+        if (beat <= points[i].beat) {
+            const double span = points[i].beat - points[i - 1].beat;
+            if (span <= 1e-9) return std::clamp(points[i].value, 0.0f, 1.0f);
+            const float t = static_cast<float>((beat - points[i - 1].beat) / span);
+            return std::clamp(points[i - 1].value +
+                                  (points[i].value - points[i - 1].value) * t,
+                              0.0f, 1.0f);
+        }
+    }
+    return std::clamp(points.back().value, 0.0f, 1.0f);
+}
 
 /// Instrument assigned to a Layer ("Layer = Track"): all MIDI Clips on this layer trigger
 /// this single shared instrument instance without reloading on clip switches.
@@ -192,9 +301,25 @@ inline MidiClipData duplicateMidiClipLoop(const MidiClipData& src, float maxBeat
             out.notes.push_back(copy);
         }
     }
+    // Mirror Synth Macro envelopes into the second loop pass as well.
+    for (MidiMacroEnvelope& env : out.synth_macro_envelopes) {
+        const std::vector<MidiMacroKeyframe> firstPass = env.keyframes;
+        for (const MidiMacroKeyframe& kf : firstPass) {
+            if (kf.beat >= 0.0 && kf.beat < curLen) {
+                MidiMacroKeyframe copy = kf;
+                copy.beat += curLen;
+                env.keyframes.push_back(copy);
+            }
+        }
+        normalizeMidiMacroEnvelope(env, out.length_beats);
+    }
     return out;
 }
 
+void to_json(json& j, const MidiMacroKeyframe& v);
+void from_json(const json& j, MidiMacroKeyframe& v);
+void to_json(json& j, const MidiMacroEnvelope& v);
+void from_json(const json& j, MidiMacroEnvelope& v);
 void to_json(json& j, const MidiClipNote& v);
 void from_json(const json& j, MidiClipNote& v);
 void to_json(json& j, const MidiClipData& v);

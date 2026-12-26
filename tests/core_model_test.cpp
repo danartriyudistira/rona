@@ -17,6 +17,7 @@
 #include "nodes/modules/audio/shared/infinite_modules.h"
 #include "nodes/modules/audio/shared/instrument_dsp.h"
 #include "nodes/modules/midi/midi_clip_tools.h"
+#include "nodes/modules/midi/midi_macro.h"
 #include "nodes/modules/midi/midi_fx.h"
 #include "nodes/modules/audio/shared/syntetika_modules.h"
 #include "nodes/modules/midi/midi_file.h"
@@ -4302,6 +4303,114 @@ TEST_CASE("MIDI FX chain (BouncingBalls -> Chorder -> Arpeggiator -> NoteEcho) a
         // must synthesize well under real-time budget (< 250 ms even on slow CI runners).
         REQUIRE(elapsedMs < 250.0);
     }
+}
+
+TEST_CASE("Synth Macro bindings and per-clip envelopes serialize, interpolate and duplicate") {
+    // Every built-in instrument kind exposed in the MIDI Clip panel has a 5-macro table.
+    const MidiMacroBindingTable* poly = midiMacroBindings("poly_synth");
+    REQUIRE(poly != nullptr);
+    REQUIRE(std::string((*poly)[0].key) == "cutoff");
+    REQUIRE(std::string((*poly)[0].label) == "Cutoff");
+    REQUIRE(midiMacroSlotIndex("poly_synth", "cutoff") == 0);
+    REQUIRE(midiMacroSlotIndex("poly_synth", "drive") == 4);
+    REQUIRE(midiMacroSlotIndex("poly_synth", "missing") == -1);
+    REQUIRE(midiMacroBindings("vst") == nullptr);
+    REQUIRE(midiMacroBindings("node") == nullptr);
+    REQUIRE(midiMacroBindings("none") == nullptr);
+    for (const char* kind : {"poly_synth", "model_d", "wavetable", "drum_player",
+                             "drum_synth", "karplus_strong", "metallic"}) {
+        const MidiMacroBindingTable* table = midiMacroBindings(kind);
+        REQUIRE(table != nullptr);
+        for (const MidiMacroBinding& b : *table) {
+            REQUIRE(b.key != nullptr);
+            REQUIRE(*b.key != '\0');
+            REQUIRE(b.maxVal > b.minVal);
+            const float minNorm = midiMacroRealToNorm(b, b.minVal);
+            const float maxNorm = midiMacroRealToNorm(b, b.maxVal);
+            REQUIRE(minNorm == Catch::Approx(0.0f).margin(1e-4f));
+            REQUIRE(maxNorm == Catch::Approx(1.0f).margin(1e-4f));
+            REQUIRE(midiMacroNormToReal(b, minNorm) == Catch::Approx(b.minVal).margin(1e-3f));
+            REQUIRE(midiMacroNormToReal(b, maxNorm) == Catch::Approx(b.maxVal).margin(1e-3f));
+        }
+    }
+    // Logarithmic cutoff range and integer macro rounding.
+    REQUIRE(midiMacroNormToReal((*poly)[0], 0.0f) == Catch::Approx(80.0f));
+    REQUIRE(midiMacroNormToReal((*poly)[0], 1.0f) == Catch::Approx(12000.0f));
+    REQUIRE(midiMacroRealToNorm((*poly)[0], 2200.0f) ==
+            Catch::Approx(std::log(2200.0f / 80.0f) / std::log(12000.0f / 80.0f)));
+    const MidiMacroBindingTable* drums = midiMacroBindings("drum_player");
+    REQUIRE(drums != nullptr);
+    REQUIRE(midiMacroNormToReal((*drums)[1], 0.3333f) ==
+            Catch::Approx(std::round(-150.0f + 300.0f * 0.3333f)));
+    REQUIRE(std::fabs(midiMacroNormToReal((*drums)[1], 0.3333f) -
+                      std::round(midiMacroNormToReal((*drums)[1], 0.3333f))) < 1e-4f);
+
+    // Envelope keyframes are normalized to sorted, clamped, duplicate-free curves.
+    MidiClipData clip;
+    clip.length_beats = 4.0f;
+    clip.notes = {{60, 0.0, 0.5f, 0.9f, 1.0f}};
+    MidiMacroEnvelope& cutoffEnv = ensureMidiMacroEnvelope(clip, "cutoff");
+    cutoffEnv.keyframes = {{4.0, 2.0f}, {0.0, -1.0f}, {2.0f, 0.2f}, {2.0, 0.8f}};
+    normalizeMidiClipMacroEnvelopes(clip);
+    REQUIRE(clip.synth_macro_envelopes.size() == 1);
+    const MidiMacroEnvelope* normalized = findMidiMacroEnvelope(clip, "cutoff");
+    REQUIRE(normalized != nullptr);
+    REQUIRE(normalized->keyframes.size() == 3);
+    REQUIRE(normalized->keyframes[0].beat == Catch::Approx(0.0));
+    REQUIRE(normalized->keyframes[0].value == Catch::Approx(0.0f));
+    REQUIRE(normalized->keyframes[1].beat == Catch::Approx(2.0));
+    REQUIRE(normalized->keyframes[1].value == Catch::Approx(0.8f)); // last duplicate wins
+    REQUIRE(normalized->keyframes[2].beat == Catch::Approx(4.0));
+    REQUIRE(normalized->keyframes[2].value == Catch::Approx(1.0f));
+
+    // Piecewise-linear interpolation with held endpoints.
+    REQUIRE(midiMacroEnvelopeValue(*normalized, -1.0) == Catch::Approx(0.0f));
+    REQUIRE(midiMacroEnvelopeValue(*normalized, 0.0) == Catch::Approx(0.0f));
+    REQUIRE(midiMacroEnvelopeValue(*normalized, 1.0) == Catch::Approx(0.4f));
+    REQUIRE(midiMacroEnvelopeValue(*normalized, 2.0) == Catch::Approx(0.8f));
+    REQUIRE(midiMacroEnvelopeValue(*normalized, 3.0) == Catch::Approx(0.9f));
+    REQUIRE(midiMacroEnvelopeValue(*normalized, 9.0) == Catch::Approx(1.0f));
+    MidiMacroEnvelope emptyEnv;
+    REQUIRE(midiMacroEnvelopeValue(emptyEnv, 1.0) == Catch::Approx(0.5f));
+
+    // MIDI clip JSON round-trip keeps the envelopes; legacy clips stay schema-identical.
+    const json encodedClip = clip;
+    REQUIRE(encodedClip.contains("synth_macro_envelopes"));
+    const MidiClipData decodedClip = encodedClip.get<MidiClipData>();
+    REQUIRE(decodedClip == clip);
+    REQUIRE(decodedClip.synth_macro_envelopes.size() == 1);
+    REQUIRE(findMidiMacroEnvelope(decodedClip, "cutoff")->keyframes.size() == 3);
+    MidiClipData legacy;
+    legacy.notes = {{64, 1.0, 0.25, 0.8f, 1.0f}};
+    const json legacyJson = legacy;
+    REQUIRE_FALSE(legacyJson.contains("synth_macro_envelopes"));
+
+    // Full Clip serialization carries per-clip envelopes too.
+    Clip fullClip;
+    fullClip.id = 501;
+    fullClip.source = makePureMidiClipSource();
+    fullClip.midi_clip = clip;
+    const json fullClipJson = fullClip;
+    const Clip decodedFullClip = fullClipJson.get<Clip>();
+    REQUIRE(decodedFullClip.midi_clip == clip);
+
+    // x2 Duplicate Loop mirrors keyframes into the second pass, preserving the first pass.
+    MidiClipData loop;
+    loop.length_beats = 4.0f;
+    loop.notes = {{60, 0.0, 0.5f, 0.9f, 1.0f}};
+    MidiMacroEnvelope& loopEnv = ensureMidiMacroEnvelope(loop, "cutoff");
+    loopEnv.keyframes = {{0.0, 0.1f}, {2.0, 0.7f}};
+    const MidiClipData doubled = duplicateMidiClipLoop(loop, 64.0f);
+    REQUIRE(doubled.length_beats == Catch::Approx(8.0f));
+    const MidiMacroEnvelope* doubledEnv = findMidiMacroEnvelope(doubled, "cutoff");
+    REQUIRE(doubledEnv != nullptr);
+    REQUIRE(doubledEnv->keyframes.size() == 4);
+    REQUIRE(doubledEnv->keyframes[0].beat == Catch::Approx(0.0));
+    REQUIRE(doubledEnv->keyframes[1].beat == Catch::Approx(2.0));
+    REQUIRE(doubledEnv->keyframes[2].beat == Catch::Approx(4.0));
+    REQUIRE(doubledEnv->keyframes[3].beat == Catch::Approx(6.0));
+    REQUIRE(doubledEnv->keyframes[2].value == Catch::Approx(0.1f));
+    REQUIRE(doubledEnv->keyframes[3].value == Catch::Approx(0.7f));
 }
 
 TEST_CASE("DAW MIDI Clip Panel model, Layer Track Instrument/VST, Nota Generators & Node MIDI In") {

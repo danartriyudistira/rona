@@ -502,6 +502,29 @@ std::vector<std::vector<MidiClipNote>> groupChords(const std::vector<MidiClipNot
 
 // --- JSON serialization -----------------------------------------------------
 
+void to_json(json& j, const MidiMacroKeyframe& v) {
+    j = json{{"beat", v.beat}, {"value", v.value}};
+}
+
+void from_json(const json& j, MidiMacroKeyframe& v) {
+    v = MidiMacroKeyframe{};
+    if (!j.is_object()) return;
+    v.beat = j.value("beat", 0.0);
+    v.value = std::clamp(j.value("value", 0.5f), 0.0f, 1.0f);
+}
+
+void to_json(json& j, const MidiMacroEnvelope& v) {
+    j = json{{"key", v.key}, {"keyframes", v.keyframes}};
+}
+
+void from_json(const json& j, MidiMacroEnvelope& v) {
+    v = MidiMacroEnvelope{};
+    if (!j.is_object()) return;
+    v.key = j.value("key", std::string());
+    if (const auto it = j.find("keyframes"); it != j.end() && it->is_array())
+        v.keyframes = it->get<std::vector<MidiMacroKeyframe>>();
+}
+
 void to_json(json& j, const MidiClipNote& v) {
     j = json{{"pitch", v.pitch},
              {"start", v.start},
@@ -530,6 +553,9 @@ void to_json(json& j, const MidiClipData& v) {
              {"fold_scale", v.fold_scale},
              {"view_mode", v.view_mode},
              {"mute_media_audio", v.mute_media_audio}};
+    // Additive only: projects without Synth Macro envelopes keep their original JSON shape.
+    if (!v.synth_macro_envelopes.empty())
+        j["synth_macro_envelopes"] = v.synth_macro_envelopes;
 }
 
 void from_json(const json& j, MidiClipData& v) {
@@ -545,6 +571,12 @@ void from_json(const json& j, MidiClipData& v) {
     v.fold_scale = j.value("fold_scale", false);
     v.view_mode = std::clamp(j.value("view_mode", 0), 0, 1);
     v.mute_media_audio = j.value("mute_media_audio", false);
+    if (const auto it = j.find("synth_macro_envelopes");
+        it != j.end() && it->is_array()) {
+        v.synth_macro_envelopes =
+            it->get<std::vector<MidiMacroEnvelope>>();
+        normalizeMidiClipMacroEnvelopes(v);
+    }
 }
 
 void to_json(json& j, const LayerInstrumentSpec& v) {

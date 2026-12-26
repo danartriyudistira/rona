@@ -10234,6 +10234,15 @@ void MainWindow::syncAudioEngine() {
                 hashFloat(mh, n.velocity);
                 hashFloat(mh, n.chance);
             }
+            hashMix(mh, mc.synth_macro_envelopes.size());
+            for (const auto& env : mc.synth_macro_envelopes) {
+                hashStr(mh, env.key);
+                hashMix(mh, env.keyframes.size());
+                for (const auto& kf : env.keyframes) {
+                    hashFloat(mh, static_cast<float>(kf.beat));
+                    hashFloat(mh, kf.value);
+                }
+            }
             return mh == 0 ? 1ULL : mh;
         };
 

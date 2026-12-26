@@ -116,6 +116,10 @@ public:
     void configure(const DrumPlayerConfig& cfg);
     const DrumPlayerConfig& config() const { return config_; }
 
+    /// Lightweight clip-automation update for the 5 Synth Macro scalars. Keeps the loaded
+    /// pad bank intact and avoids copying pad strings every audio sub-block.
+    void setMacroValues(float speed, int widen, float startOffset, int kitSeed, float volume);
+
     /// Shuffles all 16 pads across their 808kit categories with subtle volume/speed/pan variation
     /// (matches `DrumPlayer::ShuffleKit()` in Syntetika-Studio).
     void shuffleKit(uint32_t seed);

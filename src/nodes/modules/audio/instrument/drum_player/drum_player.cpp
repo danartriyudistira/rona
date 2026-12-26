@@ -665,6 +665,22 @@ void DrumPlayerEngine::configure(const DrumPlayerConfig& cfg) {
     }
 }
 
+void DrumPlayerEngine::setMacroValues(float speed, int widen, float startOffset, int kitSeed,
+                                      float volume) {
+    config_.speed = std::clamp(speed, 0.2f, 3.0f);
+    config_.widen = std::clamp(widen, -150, 150);
+    config_.start_offset = std::clamp(startOffset, 0.0f, 0.9f);
+    config_.volume = std::clamp(volume, 0.0f, 2.0f);
+    const int nextSeed = std::clamp(kitSeed, 0, 64);
+    if (nextSeed != config_.kit_seed) {
+        config_.kit_seed = nextSeed;
+        if (!config_.has_custom_pads) {
+            applied_kit_seed_ = nextSeed;
+            shuffleKit(static_cast<uint32_t>(std::max(0, nextSeed)));
+        }
+    }
+}
+
 void DrumPlayerEngine::triggerEvent(const ScheduledMidiEvent& ev) {
     if (ev.type != ScheduledMidiEvent::Type::NoteOn || ev.data2 == 0) return;
     const int padIdx = padForMidiNote(ev.data1);

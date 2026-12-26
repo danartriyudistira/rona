@@ -14,6 +14,7 @@
 #include "nodes/modules/audio/shared/infinite_modules.h"
 #include "nodes/modules/audio/shared/instrument_dsp.h"
 #include "nodes/modules/audio/shared/syntetika_modules.h"
+#include "nodes/modules/midi/midi_macro.h"
 #include "media/audio_fft.h"
 #include "rona/platform/midi_input.h"
 #include "rona/platform/midi_output.h"
@@ -99,6 +100,7 @@ struct LayerVoiceRuntime {
     uint64_t currentClipId = 0;
     uint64_t currentGeneration = 0;
     uint64_t currentMidiRevision = 0;
+    uint64_t lastAutomationToken = 0; ///< nonzero while a clip Synth Macro envelope drove config
     bool hadMidiClip = false;
     double clipBeatPos = 0.0;
     bool wasPlaying = false;
@@ -134,6 +136,7 @@ void resetLayerVoice(LayerVoiceRuntime& voice) {
     voice.currentClipId = 0;
     voice.currentGeneration = 0;
     voice.currentMidiRevision = 0;
+    voice.lastAutomationToken = 0;
     voice.hadMidiClip = false;
     voice.wasPlaying = false;
     voice.clipBeatPos = 0.0;
@@ -161,6 +164,131 @@ struct PreparedFxConfigs {
     core::LiveGranulatorConfig granulator{};
     core::TransientShaperConfig transient{};
 };
+
+struct EvaluatedMacroValues {
+    std::array<float, 5> real{};
+    std::array<bool, 5> set{};
+};
+
+/// True when the active MIDI clip carries at least one non-empty Synth Macro envelope that
+/// maps onto a macro supported by the track's built-in instrument.
+bool trackHasMacroAutomation(const LayerTrackSpec& tr) {
+    if (!tr.midiClip || tr.midiClip->synth_macro_envelopes.empty()) return false;
+    if (!core::midiMacroBindings(tr.instrument.kind)) return false;
+    for (const core::MidiMacroEnvelope& env : tr.midiClip->synth_macro_envelopes) {
+        if (env.keyframes.empty()) continue;
+        if (core::midiMacroSlotIndex(tr.instrument.kind, env.key) >= 0) return true;
+    }
+    return false;
+}
+
+/// Evaluates all per-clip macro envelopes at a clip-local beat into real macro values.
+void evaluateMacroAutomation(const LayerTrackSpec& tr, double beat,
+                             EvaluatedMacroValues& out) {
+    out = EvaluatedMacroValues{};
+    if (!tr.midiClip) return;
+    const core::MidiMacroBindingTable* bindings =
+        core::midiMacroBindings(tr.instrument.kind);
+    if (!bindings) return;
+    for (const core::MidiMacroEnvelope& env : tr.midiClip->synth_macro_envelopes) {
+        if (env.keyframes.empty()) continue;
+        const int slot = core::midiMacroSlotIndex(tr.instrument.kind, env.key);
+        if (slot < 0 || slot >= static_cast<int>(out.set.size())) continue;
+        out.real[static_cast<size_t>(slot)] =
+            core::midiMacroNormToReal((*bindings)[static_cast<size_t>(slot)],
+                                      core::midiMacroEnvelopeValue(env, beat));
+        out.set[static_cast<size_t>(slot)] = true;
+    }
+}
+
+/// Copies the UI-prepared base config for the track's instrument kind, overlays the
+/// evaluated macro values and pushes it into the engine. Configs are POD except DrumPlayer,
+/// whose scalar macro setter avoids copying pad strings on the audio thread.
+void applyMacroAutomationConfig(LayerVoiceRuntime& voice, const LayerTrackSpec& tr,
+                                const PreparedInstrumentConfigs& base,
+                                const EvaluatedMacroValues& v) {
+    const std::string& kind = tr.instrument.kind;
+    if (kind == "poly_synth" && voice.polySynth) {
+        core::PolySynthConfig cfg = base.polySynth;
+        if (v.set[0]) cfg.cutoff = std::clamp(v.real[0], 60.0f, 12000.0f);
+        if (v.set[1]) cfg.resonance = std::clamp(v.real[1], 0.0f, 0.95f);
+        if (v.set[2]) cfg.env_mod = std::clamp(v.real[2], 0.0f, 1.0f);
+        if (v.set[3]) cfg.release = std::clamp(v.real[3], 0.005f, 4.0f);
+        if (v.set[4]) cfg.drive = std::clamp(v.real[4], 0.0f, 1.0f);
+        voice.polySynth->configure(cfg);
+    } else if (kind == "model_d" && voice.modelD) {
+        core::ModelDSynthConfig cfg = base.modelD;
+        if (v.set[0]) cfg.cutoff = std::clamp(v.real[0], 40.0f, 12000.0f);
+        if (v.set[1]) cfg.resonance = std::clamp(v.real[1], 0.0f, 0.95f);
+        if (v.set[2]) cfg.filter_env = std::clamp(v.real[2], 0.0f, 1.0f);
+        if (v.set[3]) cfg.release = std::clamp(v.real[3], 0.005f, 4.0f);
+        if (v.set[4]) cfg.filter_drive = std::clamp(v.real[4], 0.0f, 1.0f);
+        voice.modelD->configure(cfg);
+    } else if (kind == "wavetable" && voice.wavetable) {
+        core::WavetableSynthConfig cfg = base.wavetable;
+        if (v.set[0]) cfg.wave_pos = std::clamp(v.real[0], 0.0f, 1.0f);
+        if (v.set[1]) cfg.cutoff = std::clamp(v.real[1], 40.0f, 12000.0f);
+        if (v.set[2]) cfg.resonance = std::clamp(v.real[2], 0.0f, 0.95f);
+        if (v.set[3]) cfg.warp = std::clamp(v.real[3], -1.0f, 1.0f);
+        if (v.set[4]) cfg.release = std::clamp(v.real[4], 0.005f, 4.0f);
+        voice.wavetable->configure(cfg);
+    } else if (kind == "karplus_strong" && voice.karplus) {
+        core::KarplusStrongConfig cfg = base.karplus;
+        if (v.set[0]) cfg.feedback = std::clamp(v.real[0], 0.80f, 0.9999f);
+        if (v.set[1]) cfg.filter = std::clamp(v.real[1], 0.05f, 3.0f);
+        if (v.set[2]) cfg.exciter_freq = std::clamp(v.real[2], 20.0f, 1000.0f);
+        if (v.set[3]) cfg.excitation = std::clamp(v.real[3], 0.0f, 0.25f);
+        if (v.set[4]) cfg.pitch_tone = std::clamp(v.real[4], -2.0f, 2.0f);
+        voice.karplus->configure(cfg);
+    } else if (kind == "metallic" && voice.metallic) {
+        core::MetallicResonatorConfig cfg = base.metallic;
+        if (v.set[0]) cfg.decay = std::clamp(v.real[0], 0.1f, 6.0f);
+        if (v.set[1]) cfg.inharmonicity = std::clamp(v.real[1], 0.0f, 1.0f);
+        if (v.set[2]) cfg.strike_hardness = std::clamp(v.real[2], 0.0f, 1.0f);
+        if (v.set[3]) cfg.damping = std::clamp(v.real[3], 0.0f, 1.0f);
+        if (v.set[4]) cfg.detune = std::clamp(v.real[4], 0.0f, 1.0f);
+        voice.metallic->configure(cfg);
+    } else if (kind == "drum_synth" && voice.drumSynth) {
+        core::DrumSynthConfig cfg = base.drumSynth;
+        if (v.set[0]) cfg.tune = std::clamp(v.real[0], -12.0f, 12.0f);
+        if (v.set[1]) cfg.kick_punch = std::clamp(v.real[1], 0.0f, 1.0f);
+        if (v.set[2]) cfg.snare_snap = std::clamp(v.real[2], 0.0f, 1.0f);
+        if (v.set[3]) cfg.decay = std::clamp(v.real[3], 0.2f, 2.5f);
+        if (v.set[4]) cfg.drive = std::clamp(v.real[4], 0.0f, 1.0f);
+        voice.drumSynth->configure(cfg);
+    } else if (kind == "drum_player" && voice.drumPlayer) {
+        const core::DrumPlayerConfig& cfg = base.drumPlayer;
+        const float speed = v.set[0] ? v.real[0] : cfg.speed;
+        const int widen =
+            v.set[1] ? static_cast<int>(std::lround(v.real[1])) : cfg.widen;
+        const float start = v.set[2] ? v.real[2] : cfg.start_offset;
+        const int seed =
+            v.set[3] ? static_cast<int>(std::lround(v.real[3])) : cfg.kit_seed;
+        const float vol = v.set[4] ? v.real[4] : cfg.volume;
+        voice.drumPlayer->setMacroValues(speed, widen, start, seed, vol);
+    }
+}
+
+/// Restores the shared layer instrument's base config when an automated clip stops/clears
+/// its envelopes (otherwise the last automated macro value would remain stuck).
+void configureBuiltInBaseConfig(LayerVoiceRuntime& voice, const LayerTrackSpec& tr,
+                                const PreparedInstrumentConfigs& base) {
+    const std::string& kind = tr.instrument.kind;
+    if (kind == "poly_synth" && voice.polySynth)
+        voice.polySynth->configure(base.polySynth);
+    else if (kind == "model_d" && voice.modelD)
+        voice.modelD->configure(base.modelD);
+    else if (kind == "wavetable" && voice.wavetable)
+        voice.wavetable->configure(base.wavetable);
+    else if (kind == "karplus_strong" && voice.karplus)
+        voice.karplus->configure(base.karplus);
+    else if (kind == "metallic" && voice.metallic)
+        voice.metallic->configure(base.metallic);
+    else if (kind == "drum_synth" && voice.drumSynth)
+        voice.drumSynth->configure(base.drumSynth);
+    else if (kind == "drum_player" && voice.drumPlayer)
+        voice.drumPlayer->configure(base.drumPlayer);
+}
 
 struct PublishedTracks {
     std::vector<LayerTrackSpec> tracks;
@@ -799,6 +927,10 @@ int LayerSynthEngine::renderBlock(
         const size_t voiceIndex = trackVoiceIndex(tr);
         if (voiceIndex >= d.voices.size()) continue;
         const bool trackPlaying = tr.playing && !transportPaused;
+        // Automated tracks must stay awake even while temporarily silent: a later keyframe
+        // can raise cutoff/volume/drive again without any new MIDI note event to wake them.
+        const bool clipMacroAutomationActive =
+            trackPlaying && tr.activeClipId != 0 && tr.midiClip && trackHasMacroAutomation(tr);
         LayerVoiceRuntime& voice = d.voices[voiceIndex];
         Impl::ensureBuiltInInstrument(voice, tr.instrument, tr.instrumentParamsHash,
                                        snap->preparedInstruments[trackIndex]);
@@ -1185,8 +1317,9 @@ int LayerSynthEngine::renderBlock(
         }
 
         // Auto-sleep CPU check for built-in instruments when completely idle (and no media stem)
-        if (mediaStem == nullptr && tr.instrument.kind != "vst" && d.sampleMidiScratch.empty() &&
-            voice.silentBlocks > 32) {
+        if (mediaStem == nullptr && tr.instrument.kind != "vst" &&
+            d.sampleMidiScratch.empty() && voice.silentBlocks > 32 &&
+            !clipMacroAutomationActive) {
             continue;
         }
 
@@ -1212,8 +1345,34 @@ int LayerSynthEngine::renderBlock(
                 d.trackR[idx] = d.trackR[idx] * instTrim + (mediaStem ? mediaStem->right[idx] : 0.0f);
             }
         } else {
+            // Per-clip Synth Macro envelopes: re-evaluate at ~1.5 ms sub-blocks so cutoff/
+            // resonance/etc. sweep smoothly and each clip can sound different on the same
+            // shared layer instrument. When automation stops, restore the base layer config.
+            const bool autoActive = clipMacroAutomationActive;
+            const uint64_t autoToken = autoActive ? tr.midiClipRevision : 0;
+            if (!autoActive && voice.lastAutomationToken != 0) {
+                configureBuiltInBaseConfig(voice, tr,
+                                           snap->preparedInstruments[trackIndex]);
+            }
+            voice.lastAutomationToken = autoToken;
+            const PreparedInstrumentConfigs& baseMacroCfg =
+                snap->preparedInstruments[trackIndex];
+            EvaluatedMacroValues macroValues{};
+            auto applyMacroAtSample = [&](int sampleIndex) {
+                if (!autoActive) return;
+                const double beat = std::fmod(
+                    std::max(0.0, blockStartBeat +
+                                      static_cast<double>(sampleIndex) * beatsPerFrame),
+                    loopLen);
+                evaluateMacroAutomation(tr, beat, macroValues);
+                applyMacroAutomationConfig(voice, tr, baseMacroCfg, macroValues);
+            };
+            constexpr int kMacroAutomationSubBlock = 32;
+            applyMacroAtSample(0);
             size_t evCursor = 0;
             for (int i = 0; i < nFrames; ++i) {
+                if (autoActive && i > 0 && (i % kMacroAutomationSubBlock) == 0)
+                    applyMacroAtSample(i);
                 while (evCursor < d.sampleMidiScratch.size() &&
                        d.sampleMidiScratch[evCursor].sample_offset <= static_cast<uint32_t>(i)) {
                     Impl::dispatchBuiltInMidi(voice, tr.instrument.kind,

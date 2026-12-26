@@ -16,6 +16,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -111,6 +112,17 @@ public:
             if (*it >= shownData_.notes.size()) it = selection_.erase(it);
             else ++it;
         }
+        if (selectedEnvelopePoint_ >= 0) {
+            const core::MidiMacroEnvelope* env =
+                core::findMidiMacroEnvelope(shownData_, envelopeTargetKey_);
+            if (!env || selectedEnvelopePoint_ >= static_cast<int>(env->keyframes.size()))
+                selectedEnvelopePoint_ = -1;
+        }
+        if (dragMode_ == DragMode::MoveEnvelopePoint) {
+            dragMode_ = DragMode::None;
+            dragEnvelopePoint_ = -1;
+            envelopeDragDirty_ = false;
+        }
         update();
     }
 
@@ -183,6 +195,24 @@ public:
     std::function<void(bool drawMode)> onDrawModeChanged;
     std::function<void()> onTogglePlayRequested;
     std::function<void(double beat)> onSeekBeatRequested;
+    std::function<void()> onExitEnvelopeRequested;
+
+    /// Enters/leaves Envelope Synth Macros editing for `key` in the piano roll area.
+    void setEnvelopeEditing(bool active, const std::string& key, const QString& label,
+                            const core::MidiMacroBinding& binding, float baseNorm) {
+        envelopeEditActive_ = active && !key.empty();
+        envelopeTargetKey_ = key;
+        envelopeTargetLabel_ = label;
+        envelopeBinding_ = binding;
+        envelopeBaseNorm_ = std::clamp(baseNorm, 0.0f, 1.0f);
+        selectedEnvelopePoint_ = -1;
+        if (dragMode_ == DragMode::MoveEnvelopePoint) {
+            dragMode_ = DragMode::None;
+            dragEnvelopePoint_ = -1;
+            envelopeDragDirty_ = false;
+        }
+        update();
+    }
 
 protected:
     void paintEvent(QPaintEvent* event) override {
@@ -462,6 +492,112 @@ protected:
             p.drawLine(dragStartPos_, dragCurPos_);
         }
 
+        // 5B. Envelope Synth Macros overlay (per-clip macro keyframes drawn over the roll)
+        if (envelopeEditActive_ && !envelopeTargetKey_.empty()) {
+            const QRect envRect(gridLeft, rollTop, gridW, velTop - rollTop);
+            if (envRect.width() > 8 && envRect.height() > 12) {
+                p.save();
+                p.setClipRect(envRect);
+                p.setRenderHint(QPainter::Antialiasing, true);
+                // Translucent wash keeps the note grid visible underneath while the envelope
+                // curve stays clearly readable over it.
+                p.fillRect(envRect, ui::themedColor(QColor(8, 11, 15, 135)));
+                for (float guide : {0.25f, 0.5f, 0.75f}) {
+                    const int gy = envelopeYForNorm(guide);
+                    p.setPen(QPen(ui::themedColor(QColor(128, 255, 210, 34)), 1.0, Qt::DotLine));
+                    p.drawLine(gridLeft, gy, width(), gy);
+                }
+                const int baseY = envelopeYForNorm(envelopeBaseNorm_);
+                p.setPen(QPen(ui::themedColor(QColor(154, 163, 176, 130)), 1.0, Qt::DashLine));
+                p.drawLine(gridLeft, baseY, width(), baseY);
+                QFont hf = p.font();
+                hf.setPixelSize(9);
+                hf.setBold(false);
+                p.setFont(hf);
+                p.setPen(ui::themedColor("#9AA3B0"));
+                p.drawText(QRect(gridLeft + 5, baseY - 13, 140, 12),
+                           Qt::AlignLeft | Qt::AlignVCenter,
+                           QStringLiteral("base %1").arg(envelopeValueText(envelopeBaseNorm_)));
+
+                const core::MidiMacroEnvelope* env =
+                    core::findMidiMacroEnvelope(shownData_, envelopeTargetKey_);
+                const QColor curveCol = ui::themedColor("#FFCE6B");
+                const QColor accent = ui::themedColor("#80FFD2");
+                if (env && !env->keyframes.empty()) {
+                    const double loopBeats =
+                        std::max(1.0, static_cast<double>(shownData_.length_beats));
+                    const int x0 = std::max(gridLeft, beatToX(0.0));
+                    const int x1 = std::min(width(), beatToX(loopBeats));
+                    QPainterPath line;
+                    bool started = false;
+                    for (int x = x0; x <= x1; x += 2) {
+                        const double b = beatAtX(x);
+                        const float v = core::midiMacroEnvelopeValue(*env, b);
+                        const QPointF pt(x, envelopeYForNorm(v));
+                        if (!started) {
+                            line.moveTo(pt);
+                            started = true;
+                        } else {
+                            line.lineTo(pt);
+                        }
+                    }
+                    if (started && x1 > x0) {
+                        QPainterPath fill = line;
+                        fill.lineTo(x1, velTop);
+                        fill.lineTo(x0, velTop);
+                        fill.closeSubpath();
+                        p.setPen(Qt::NoPen);
+                        p.setBrush(QColor(255, 206, 107, 38));
+                        p.drawPath(fill);
+                        p.setPen(QPen(curveCol, 2.0));
+                        p.setBrush(Qt::NoBrush);
+                        p.drawPath(line);
+                    }
+                    for (size_t k = 0; k < env->keyframes.size(); ++k) {
+                        const core::MidiMacroKeyframe& kf = env->keyframes[k];
+                        const int px = beatToX(kf.beat);
+                        const int py = envelopeYForNorm(kf.value);
+                        if (px < gridLeft - 8 || px > width() + 8) continue;
+                        const bool sel = static_cast<int>(k) == selectedEnvelopePoint_;
+                        p.setPen(QPen(ui::themedColor("#101317"), 1.5));
+                        p.setBrush(sel ? accent : curveCol);
+                        p.drawEllipse(QPointF(px, py), sel ? 5.5 : 4.0, sel ? 5.5 : 4.0);
+                    }
+                }
+
+                QFont hudFont = p.font();
+                hudFont.setPixelSize(9);
+                hudFont.setBold(true);
+                p.setFont(hudFont);
+                const QString hudText =
+                    QStringLiteral("ENVELOPE SYNTH MACROS \u00b7 %1   click: add keyframe \u00b7 drag: move \u00b7 right-click: delete \u00b7 Alt: free \u00b7 Esc: notes")
+                        .arg(envelopeTargetLabel_.toUpper());
+                const QRect hudRect(gridLeft + 6, rollTop + 5,
+                                    std::max(80, gridW - 12), 17);
+                p.setPen(Qt::NoPen);
+                p.setBrush(ui::themedColor(QColor(12, 15, 19, 220)));
+                p.drawRoundedRect(hudRect, 3, 3);
+                p.setPen(curveCol);
+                p.drawText(hudRect.adjusted(6, 0, -6, 0),
+                           Qt::AlignVCenter | Qt::AlignLeft,
+                           p.fontMetrics().elidedText(hudText, Qt::ElideRight,
+                                                      hudRect.width() - 12));
+                if (!env || env->keyframes.empty()) {
+                    QFont cf = p.font();
+                    cf.setPixelSize(11);
+                    cf.setBold(false);
+                    p.setFont(cf);
+                    p.setPen(ui::themedColor("#FFE0A3"));
+                    const QRect hintRect(gridLeft + 16, rollTop + envRect.height() / 2 - 18,
+                                         std::max(40, gridW - 32), 36);
+                    p.drawText(hintRect, Qt::AlignCenter | Qt::TextWordWrap,
+                               QStringLiteral("Click in the piano roll to add the first %1 keyframe")
+                                   .arg(envelopeTargetLabel_));
+                }
+                p.restore();
+            }
+        }
+
         // 6. Rubber-band Marquee Selection
         if (dragMode_ == DragMode::Marquee) {
             const QRect mRect = QRect(dragStartPos_, dragCurPos_).normalized();
@@ -503,6 +639,32 @@ protected:
             return;
         }
         if (pos.x() < keyW || pos.y() < kRulerH || pos.y() >= velTop) return;
+
+        // In Envelope Synth Macros mode, double-click near a keyframe deletes it and never
+        // falls through to note creation.
+        if (envelopeEditActive_ && !envelopeTargetKey_.empty()) {
+            const int hit = envelopePointAt(pos);
+            if (hit >= 0) {
+                core::MidiClipData next = shownData_;
+                if (core::MidiMacroEnvelope* env =
+                        core::findMidiMacroEnvelope(next, envelopeTargetKey_)) {
+                    if (hit < static_cast<int>(env->keyframes.size()))
+                        env->keyframes.erase(env->keyframes.begin() + hit);
+                    if (env->keyframes.empty()) {
+                        next.synth_macro_envelopes.erase(
+                            std::remove_if(next.synth_macro_envelopes.begin(),
+                                           next.synth_macro_envelopes.end(),
+                                           [this](const core::MidiMacroEnvelope& e) {
+                                               return e.key == envelopeTargetKey_;
+                                           }),
+                            next.synth_macro_envelopes.end());
+                    }
+                }
+                selectedEnvelopePoint_ = -1;
+                if (onNotesEdited) onNotesEdited(next, true);
+            }
+            return;
+        }
 
         // Ableton Live gesture: double-clicking an existing note deletes it;
         // double-clicking empty roll space places a new note (in BOTH Select and Draw modes!).
@@ -610,6 +772,70 @@ protected:
         }
 
         if (pos.x() < keyW || pos.y() < kRulerH || pos.y() >= velTop) return;
+
+        // 2B. Envelope Synth Macros editing in the piano roll area: left click adds/drags
+        // a keyframe, right click removes the keyframe under the cursor.
+        if (envelopeEditActive_ && !envelopeTargetKey_.empty()) {
+            const int hit = envelopePointAt(pos);
+            if (e->button() == Qt::RightButton) {
+                if (hit >= 0) {
+                    core::MidiClipData next = shownData_;
+                    if (core::MidiMacroEnvelope* env =
+                            core::findMidiMacroEnvelope(next, envelopeTargetKey_)) {
+                        if (hit < static_cast<int>(env->keyframes.size()))
+                            env->keyframes.erase(env->keyframes.begin() + hit);
+                        if (env->keyframes.empty()) {
+                            next.synth_macro_envelopes.erase(
+                                std::remove_if(next.synth_macro_envelopes.begin(),
+                                               next.synth_macro_envelopes.end(),
+                                               [this](const core::MidiMacroEnvelope& en) {
+                                                   return en.key == envelopeTargetKey_;
+                                               }),
+                                next.synth_macro_envelopes.end());
+                        }
+                    }
+                    selectedEnvelopePoint_ = -1;
+                    if (onNotesEdited) onNotesEdited(next, true);
+                }
+                return;
+            }
+            if (e->button() != Qt::LeftButton) return;
+            workingData_ = shownData_;
+            core::MidiMacroEnvelope& env =
+                core::ensureMidiMacroEnvelope(workingData_, envelopeTargetKey_);
+            if (hit >= 0) {
+                dragEnvelopePoint_ = hit;
+                envelopeDragDirty_ = false;
+            } else {
+                double beat = beatAtX(pos.x());
+                if (!(e->modifiers() & Qt::AltModifier)) {
+                    const double step = gridStepBeats();
+                    beat = std::round(beat / step) * step;
+                }
+                beat = std::clamp(beat, 0.0,
+                                  static_cast<double>(workingData_.length_beats));
+                core::MidiMacroKeyframe kf;
+                kf.beat = beat;
+                kf.value = envelopeNormAtY(pos.y());
+                env.keyframes.push_back(kf);
+                core::normalizeMidiMacroEnvelope(env, workingData_.length_beats);
+                dragEnvelopePoint_ = -1;
+                for (size_t k = 0; k < env.keyframes.size(); ++k) {
+                    if (std::fabs(env.keyframes[k].beat - kf.beat) < 1e-4 &&
+                        std::fabs(env.keyframes[k].value - kf.value) < 1e-4) {
+                        dragEnvelopePoint_ = static_cast<int>(k);
+                        break;
+                    }
+                }
+                envelopeDragDirty_ = true;
+            }
+            selectedEnvelopePoint_ = dragEnvelopePoint_;
+            dragMode_ = DragMode::MoveEnvelopePoint;
+            shownData_ = workingData_;
+            if (onNotesEdited) onNotesEdited(workingData_, false);
+            update();
+            return;
+        }
 
         // 3. Hit-test existing notes
         bool hitRightEdge = false;
@@ -734,6 +960,11 @@ protected:
                 setCursor(Qt::PointingHandCursor);
                 return;
             }
+            if (envelopeEditActive_ && !envelopeTargetKey_.empty() && pos.x() >= keyW &&
+                pos.y() >= kRulerH && pos.y() < velTop) {
+                setCursor(envelopePointAt(pos) >= 0 ? Qt::OpenHandCursor : Qt::CrossCursor);
+                return;
+            }
             bool rightEdge = false;
             const int hit = (pos.x() >= keyW && pos.y() >= kRulerH && pos.y() < velTop)
                                 ? noteAtPoint(pos, rightEdge)
@@ -792,6 +1023,11 @@ protected:
         if (dragMode_ == DragMode::LaneRamp) {
             dragCurPos_ = pos;
             applyLaneRamp(dragStartPos_, dragCurPos_);
+            return;
+        }
+
+        if (dragMode_ == DragMode::MoveEnvelopePoint) {
+            updateEnvelopePointFromPos(pos, e->modifiers());
             return;
         }
 
@@ -887,6 +1123,18 @@ protected:
             update();
             return;
         }
+        if (dragMode_ == DragMode::MoveEnvelopePoint) {
+            if (envelopeDragDirty_ && onNotesEdited) onNotesEdited(workingData_, true);
+            dragMode_ = DragMode::None;
+            dragEnvelopePoint_ = -1;
+            envelopeDragDirty_ = false;
+            if (auditionPitch_ >= 0) {
+                if (onAudition) onAudition(auditionPitch_, 0.0f, false);
+                auditionPitch_ = -1;
+            }
+            update();
+            return;
+        }
         if (auditionPitch_ >= 0) {
             if (onAudition) onAudition(auditionPitch_, 0.0f, false);
             auditionPitch_ = -1;
@@ -957,6 +1205,44 @@ protected:
         // Space: Play / Stop MIDI Clip
         if (e->key() == Qt::Key_Space && !(mods & Qt::ControlModifier)) {
             if (onTogglePlayRequested) onTogglePlayRequested();
+            e->accept();
+            return;
+        }
+
+        // Envelope Synth Macros edit mode owns the keyboard while active so note shortcuts
+        // never modify notes by accident: Esc exits, Delete removes the selected keyframe.
+        if (envelopeEditActive_) {
+            if (e->key() == Qt::Key_Escape) {
+                if (onExitEnvelopeRequested) onExitEnvelopeRequested();
+                else {
+                    envelopeEditActive_ = false;
+                    update();
+                }
+                e->accept();
+                return;
+            }
+            if ((e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace) &&
+                selectedEnvelopePoint_ >= 0) {
+                core::MidiClipData next = shownData_;
+                if (core::MidiMacroEnvelope* env =
+                        core::findMidiMacroEnvelope(next, envelopeTargetKey_)) {
+                    if (selectedEnvelopePoint_ < static_cast<int>(env->keyframes.size()))
+                        env->keyframes.erase(env->keyframes.begin() + selectedEnvelopePoint_);
+                    if (env->keyframes.empty()) {
+                        next.synth_macro_envelopes.erase(
+                            std::remove_if(next.synth_macro_envelopes.begin(),
+                                           next.synth_macro_envelopes.end(),
+                                           [this](const core::MidiMacroEnvelope& en) {
+                                               return en.key == envelopeTargetKey_;
+                                           }),
+                            next.synth_macro_envelopes.end());
+                    }
+                }
+                selectedEnvelopePoint_ = -1;
+                if (onNotesEdited) onNotesEdited(next, true);
+                e->accept();
+                return;
+            }
             e->accept();
             return;
         }
@@ -1162,6 +1448,7 @@ private:
         ResizeNote,
         VelocitySweep,
         LaneRamp,
+        MoveEnvelopePoint,
         Marquee,
         DrumPaint,
         RulerScrub,
@@ -1244,6 +1531,94 @@ private:
                 }
             }
         }
+    }
+
+    int envelopeAreaTop() const { return kRulerH + 6; }
+    int envelopeAreaBottom() const {
+        const int velTop = std::max(kRulerH + 40, height() - kVelLaneH);
+        return std::max(envelopeAreaTop() + 1, velTop - 6);
+    }
+    int envelopeYForNorm(float norm) const {
+        const int top = envelopeAreaTop();
+        const int bottom = envelopeAreaBottom();
+        const float n = std::clamp(norm, 0.0f, 1.0f);
+        return bottom - static_cast<int>(std::lround(n * static_cast<float>(bottom - top)));
+    }
+    float envelopeNormAtY(int y) const {
+        const int top = envelopeAreaTop();
+        const int bottom = envelopeAreaBottom();
+        const float span = static_cast<float>(std::max(1, bottom - top));
+        return std::clamp(1.0f - static_cast<float>(y - top) / span, 0.0f, 1.0f);
+    }
+    QString envelopeValueText(float norm) const {
+        const float real = core::midiMacroNormToReal(envelopeBinding_, norm);
+        if (envelopeBinding_.integer)
+            return QString::number(static_cast<int>(std::lround(real)));
+        if (real >= 100.0f)
+            return QString::number(static_cast<int>(std::lround(real)));
+        return QString::number(real, 'f', 2);
+    }
+    int envelopePointAt(const QPoint& pos) const {
+        if (!envelopeEditActive_ || envelopeTargetKey_.empty()) return -1;
+        const core::MidiMacroEnvelope* env =
+            core::findMidiMacroEnvelope(shownData_, envelopeTargetKey_);
+        if (!env) return -1;
+        const int gridLeft = keyColumnWidth();
+        if (pos.x() < gridLeft || pos.y() < kRulerH) return -1;
+        const int velTop = std::max(kRulerH + 40, height() - kVelLaneH);
+        if (pos.y() >= velTop) return -1;
+        int best = -1;
+        int bestDist2 = 9 * 9;
+        for (size_t k = 0; k < env->keyframes.size(); ++k) {
+            const auto& kf = env->keyframes[k];
+            const int px = beatToX(kf.beat);
+            const int py = envelopeYForNorm(kf.value);
+            const int dx = pos.x() - px;
+            const int dy = pos.y() - py;
+            const int d2 = dx * dx + dy * dy;
+            if (d2 <= bestDist2) {
+                bestDist2 = d2;
+                best = static_cast<int>(k);
+            }
+        }
+        return best;
+    }
+    void updateEnvelopePointFromPos(const QPoint& pos, Qt::KeyboardModifiers mods) {
+        if (dragEnvelopePoint_ < 0 || envelopeTargetKey_.empty()) return;
+        core::MidiMacroEnvelope* env =
+            core::findMidiMacroEnvelope(workingData_, envelopeTargetKey_);
+        if (!env || dragEnvelopePoint_ >= static_cast<int>(env->keyframes.size())) return;
+        double beat = beatAtX(pos.x());
+        if (!(mods & Qt::AltModifier)) {
+            const double step = gridStepBeats();
+            beat = std::round(beat / step) * step;
+        }
+        beat = std::clamp(beat, 0.0, static_cast<double>(workingData_.length_beats));
+        const float value = envelopeNormAtY(pos.y());
+        core::MidiMacroKeyframe moved;
+        moved.beat = beat;
+        moved.value = value;
+        std::vector<core::MidiMacroKeyframe> pts;
+        pts.reserve(env->keyframes.size());
+        for (int k = 0; k < static_cast<int>(env->keyframes.size()); ++k) {
+            if (k == dragEnvelopePoint_) continue;
+            if (std::fabs(env->keyframes[k].beat - beat) < 1e-4) continue;
+            pts.push_back(env->keyframes[k]);
+        }
+        pts.push_back(moved);
+        env->keyframes = std::move(pts);
+        core::normalizeMidiMacroEnvelope(*env, workingData_.length_beats);
+        for (size_t k = 0; k < env->keyframes.size(); ++k) {
+            if (std::fabs(env->keyframes[k].beat - moved.beat) < 1e-4) {
+                dragEnvelopePoint_ = static_cast<int>(k);
+                break;
+            }
+        }
+        selectedEnvelopePoint_ = dragEnvelopePoint_;
+        envelopeDragDirty_ = true;
+        shownData_ = workingData_;
+        if (onNotesEdited) onNotesEdited(workingData_, false);
+        update();
     }
 
     void placeNewNoteAtPoint(const QPoint& pos, Qt::KeyboardModifiers mods, bool commitImmediately) {
@@ -1570,6 +1945,15 @@ private:
     bool playheadActive_ = false;
     bool previewActive_ = false;
 
+    bool envelopeEditActive_ = false;
+    std::string envelopeTargetKey_;
+    QString envelopeTargetLabel_;
+    core::MidiMacroBinding envelopeBinding_{};
+    float envelopeBaseNorm_ = 0.5f;
+    int selectedEnvelopePoint_ = -1;
+    int dragEnvelopePoint_ = -1;
+    bool envelopeDragDirty_ = false;
+
     DragMode dragMode_ = DragMode::None;
     int dragNoteIdx_ = -1;
     double dragAnchorBeat_ = 0.0;
@@ -1827,6 +2211,28 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
         QStringLiteral("color:#80FFD2;font-size:9px;font-weight:700;border:none;"));
     macroLay->addWidget(macroTitle);
 
+    envMenuBtn_ = new QPushButton(QStringLiteral("Envelope Synth Macros \u25be"), macroBar_);
+    envMenuBtn_->setCheckable(true);
+    envMenuBtn_->setToolTip(QStringLiteral(
+        "Envelope Synth Macros: automate the Synth Macro sliders with timeline keyframes "
+        "drawn in the piano roll area. Each clip stores its own envelope so clips on the same "
+        "instrument can sound different."));
+    ui::applyStoredStyle(envMenuBtn_, QStringLiteral(
+        "QPushButton{background:#1A2028;border:1px solid #4A5260;border-radius:3px;"
+        "padding:2px 6px;color:#FFCE6B;font-size:9px;font-weight:700;}"
+        "QPushButton:hover{background:#242C36;}"
+        "QPushButton:checked{background:#3A2E16;border:1px solid #FFCE6B;color:#FFE0A3;}"));
+    macroLay->addWidget(envMenuBtn_);
+    envStatusLbl_ = new QLabel(macroBar_);
+    ui::applyStoredStyle(envStatusLbl_,
+        QStringLiteral("color:#FFCE6B;font-size:9px;font-weight:700;border:none;"));
+    envStatusLbl_->setVisible(false);
+    macroLay->addWidget(envStatusLbl_);
+    connect(envMenuBtn_, &QPushButton::clicked, this, [this] {
+        showMacroEnvelopeMenu();
+        envMenuBtn_->setChecked(!activeEnvelopeKey_.empty());
+    });
+
     for (size_t m = 0; m < macroSlots_.size(); ++m) {
         auto& slot = macroSlots_[m];
         slot.wrap = new QWidget(macroBar_);
@@ -1849,6 +2255,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
 
         connect(slot.slider, &QSlider::valueChanged, this, [this, m](int v) {
             if (syncingUi_ || ctx_.layerIndex < 0 || !onLayerInstrumentChanged) return;
+            if (macroSlots_[m].automated) return;
             const auto& b = macroSlots_[m].binding;
             if (!b.key || !*b.key) return;
             const float norm = std::clamp(v / 1000.0f, 0.0f, 1.0f);
@@ -2312,6 +2719,7 @@ MidiClipPanel::MidiClipPanel(QWidget* parent) : QWidget(parent) {
                                       : QStringLiteral("Scope: %1 selected notes").arg(sel.size()));
         }
     };
+    canvas_->onExitEnvelopeRequested = [this] { setEnvelopeTarget(std::string()); };
 
     // Tools Rail connections
     connect(genTabBtn_, &QPushButton::clicked, this, [this] {
@@ -2636,6 +3044,8 @@ void MidiClipPanel::setContext(const Context& nextCtx) {
         if (clipChanged && ctx_.hasClip) {
             canvas_->centerOnNotes();
         }
+        if (clipChanged || midiChanged || instrumentChanged)
+            updateAutomatedMacroSliders(macroDisplayBeat_, false);
     }
 }
 
@@ -2647,6 +3057,7 @@ void MidiClipPanel::setPlayheadBeat(double beat, bool playing) {
         playStopBtn_->setText(playing ? QStringLiteral("■") : QStringLiteral("▶"));
     }
     canvas_->setPlayhead(beat, playing);
+    updateAutomatedMacroSliders(beat, false);
 }
 
 bool MidiClipPanel::activePreview(uint64_t& outClipId, core::MidiClipData& outPreviewData) const {
@@ -2671,77 +3082,20 @@ void MidiClipPanel::cancelPreview(bool notify) {
 
 void MidiClipPanel::syncMacroStrip() {
     const std::string& kind = ctx_.layerInstrument.kind;
-    std::array<MacroBinding, 5> defs{};
-    bool show = true;
-
-    if (kind == "poly_synth") {
-        defs = {{
-            {"cutoff", "Cutoff", 80.0f, 12000.0f, 2200.0f, true, false},
-            {"resonance", "Reso", 0.0f, 0.92f, 0.35f, false, false},
-            {"env_mod", "Env Mod", 0.0f, 1.0f, 0.55f, false, false},
-            {"release", "Release", 0.01f, 2.0f, 0.18f, false, false},
-            {"drive", "Drive", 0.0f, 1.0f, 0.20f, false, false},
-        }};
-    } else if (kind == "model_d") {
-        defs = {{
-            {"cutoff", "Cutoff", 60.0f, 12000.0f, 1600.0f, true, false},
-            {"resonance", "Reso", 0.0f, 0.94f, 0.35f, false, false},
-            {"filter_env", "Filt Env", 0.0f, 1.0f, 0.60f, false, false},
-            {"release", "Release", 0.01f, 2.0f, 0.20f, false, false},
-            {"filter_drive", "Drive", 0.0f, 1.0f, 0.25f, false, false},
-        }};
-    } else if (kind == "wavetable") {
-        defs = {{
-            {"wave_pos", "Wave Pos", 0.0f, 1.0f, 0.35f, false, false},
-            {"cutoff", "Cutoff", 80.0f, 12000.0f, 2800.0f, true, false},
-            {"resonance", "Reso", 0.0f, 0.92f, 0.30f, false, false},
-            {"warp", "Warp", -1.0f, 1.0f, 0.0f, false, false},
-            {"release", "Release", 0.01f, 2.0f, 0.22f, false, false},
-        }};
-    } else if (kind == "drum_player") {
-        defs = {{
-            {"speed", "Pitch/Spd", 0.4f, 2.0f, 1.0f, false, false},
-            {"widen", "Widen", -150.0f, 150.0f, 0.0f, false, true},
-            {"start", "Trim", 0.0f, 0.6f, 0.0f, false, false},
-            {"kit_seed", "Kit Seed", 0.0f, 64.0f, 0.0f, false, true},
-            {"vol", "Level", 0.0f, 1.8f, 1.0f, false, false},
-        }};
-    } else if (kind == "drum_synth") {
-        defs = {{
-            {"tune", "Tune (st)", -12.0f, 12.0f, 0.0f, false, false},
-            {"kick_punch", "Punch", 0.0f, 1.0f, 0.70f, false, false},
-            {"snare_snap", "Snap", 0.0f, 1.0f, 0.65f, false, false},
-            {"decay", "Decay", 0.2f, 2.4f, 1.0f, false, false},
-            {"drive", "Drive", 0.0f, 1.0f, 0.25f, false, false},
-        }};
-    } else if (kind == "karplus_strong") {
-        defs = {{
-            {"feedback", "Sustain", 0.82f, 0.999f, 0.985f, false, false},
-            {"filter", "Tone", 0.08f, 3.0f, 1.0f, false, false},
-            {"exciter_freq", "Body Hz", 40.0f, 800.0f, 140.0f, true, false},
-            {"excitation", "Bow/Drone", 0.0f, 0.25f, 0.0f, false, false},
-            {"pitch_tone", "Key Track", -2.0f, 2.0f, 0.0f, false, false},
-        }};
-    } else if (kind == "metallic") {
-        defs = {{
-            {"decay", "Decay (s)", 0.15f, 5.0f, 1.6f, false, false},
-            {"inharmonicity", "Inharm", 0.0f, 1.0f, 0.45f, false, false},
-            {"strike_hardness", "Hardness", 0.0f, 1.0f, 0.65f, false, false},
-            {"damping", "Damping", 0.0f, 1.0f, 0.35f, false, false},
-            {"detune", "Shimmer", 0.0f, 1.0f, 0.18f, false, false},
-        }};
-    } else {
-        show = false;
-    }
-
+    const core::MidiMacroBindingTable* table = core::midiMacroBindings(kind);
+    const bool show = table != nullptr;
     if (macroScroll_) macroScroll_->setVisible(show);
-    if (!show) return;
+    if (!show) {
+        if (!activeEnvelopeKey_.empty()) setEnvelopeTarget(std::string());
+        macroScroll_->setVisible(false);
+        return;
+    }
 
     syncingUi_ = true;
     const core::json& pj = ctx_.layerInstrument.params;
     for (size_t m = 0; m < macroSlots_.size(); ++m) {
         auto& slot = macroSlots_[m];
-        const MacroBinding& b = defs[m];
+        const MacroBinding& b = (*table)[m];
         slot.binding = b;
         slot.nameLbl->setText(QLatin1String(b.label));
         float cur = b.defVal;
@@ -2749,20 +3103,203 @@ void MidiClipPanel::syncMacroStrip() {
             cur = pj[b.key].get<float>();
         }
         cur = std::clamp(cur, b.minVal, b.maxVal);
-        float norm = 0.0f;
-        if (b.logarithmic && b.minVal > 0.0f) {
-            norm = std::log(cur / b.minVal) / std::log(b.maxVal / b.minVal);
-        } else {
-            norm = (cur - b.minVal) / std::max(1e-6f, b.maxVal - b.minVal);
-        }
+        const float norm = core::midiMacroRealToNorm(b, cur);
         const QSignalBlocker sb(slot.slider);
+        slot.slider->setEnabled(true);
         slot.slider->setValue(std::clamp(static_cast<int>(std::lround(norm * 1000.0f)), 0, 1000));
         slot.valLbl->setText(
             b.integer ? QString::number(static_cast<int>(std::lround(cur)))
                       : (cur >= 100.0f ? QString::number(static_cast<int>(std::lround(cur)))
                                        : QString::number(cur, 'f', 2)));
+        slot.automated = false;
     }
     syncingUi_ = false;
+
+    // Keep the envelope editing target valid if the instrument kind changed.
+    if (!activeEnvelopeKey_.empty() &&
+        core::midiMacroSlotIndex(kind, activeEnvelopeKey_) < 0) {
+        activeEnvelopeKey_.clear();
+    }
+    refreshEnvelopeCanvasState();
+    updateAutomatedMacroSliders(macroDisplayBeat_, false);
+}
+
+float MidiClipPanel::macroBaseNormForSlot(size_t slot) const {
+    if (slot >= macroSlots_.size()) return 0.5f;
+    const MacroBinding& b = macroSlots_[slot].binding;
+    if (!b.key || !*b.key) return 0.5f;
+    float cur = b.defVal;
+    const core::json& pj = ctx_.layerInstrument.params;
+    if (pj.is_object() && pj.contains(b.key) && pj[b.key].is_number())
+        cur = pj[b.key].get<float>();
+    return core::midiMacroRealToNorm(b, cur);
+}
+
+void MidiClipPanel::refreshEnvelopeCanvasState() {
+    const core::MidiMacroBindingTable* table =
+        core::midiMacroBindings(ctx_.layerInstrument.kind);
+    int slot = -1;
+    if (table && !activeEnvelopeKey_.empty())
+        slot = core::midiMacroSlotIndex(ctx_.layerInstrument.kind, activeEnvelopeKey_);
+    if (!table || slot < 0) {
+        if (envMenuBtn_) envMenuBtn_->setChecked(false);
+        if (envStatusLbl_) envStatusLbl_->setVisible(false);
+        if (canvas_)
+            canvas_->setEnvelopeEditing(false, std::string(), QString(),
+                                        core::MidiMacroBinding{}, 0.5f);
+        return;
+    }
+    const MacroBinding& b = (*table)[static_cast<size_t>(slot)];
+    const QString label = QString::fromLatin1(b.label);
+    if (canvas_)
+        canvas_->setEnvelopeEditing(true, activeEnvelopeKey_, label, b,
+                                    macroBaseNormForSlot(static_cast<size_t>(slot)));
+    if (envMenuBtn_) envMenuBtn_->setChecked(true);
+    if (envStatusLbl_) {
+        envStatusLbl_->setText(
+            QStringLiteral("ENV: %1").arg(label.toUpper()));
+        envStatusLbl_->setToolTip(QStringLiteral(
+            "Editing the per-clip %1 envelope in the piano roll. Click adds keyframes, drag "
+            "moves, right-click deletes, Esc returns to note editing.")
+                                      .arg(label));
+        envStatusLbl_->setVisible(true);
+    }
+}
+
+void MidiClipPanel::setEnvelopeTarget(const std::string& key) {
+    std::string next = key;
+    if (next.empty() ||
+        core::midiMacroSlotIndex(ctx_.layerInstrument.kind, next) < 0) {
+        next.clear();
+    }
+    activeEnvelopeKey_ = next;
+    refreshEnvelopeCanvasState();
+    updateAutomatedMacroSliders(macroDisplayBeat_, false);
+    if (!activeEnvelopeKey_.empty() && canvas_) canvas_->setFocus();
+}
+
+void MidiClipPanel::updateAutomatedMacroSliders(double beat, bool forceResetManual) {
+    macroDisplayBeat_ = beat;
+    const core::MidiMacroBindingTable* table =
+        core::midiMacroBindings(ctx_.layerInstrument.kind);
+    if (!table) return;
+    const bool prevSyncing = syncingUi_;
+    syncingUi_ = true;
+    for (size_t m = 0; m < macroSlots_.size(); ++m) {
+        auto& slot = macroSlots_[m];
+        const MacroBinding& b = (*table)[m];
+        if (!b.key || !*b.key) continue;
+        const core::MidiMacroEnvelope* env =
+            ctx_.hasClip ? core::findMidiMacroEnvelope(ctx_.midi, b.key) : nullptr;
+        const bool automated = env && !env->keyframes.empty();
+        if (automated) {
+            const float norm = core::midiMacroEnvelopeValue(*env, beat);
+            const float real = core::midiMacroNormToReal(b, norm);
+            const QSignalBlocker sb(slot.slider);
+            slot.slider->setValue(
+                std::clamp(static_cast<int>(std::lround(norm * 1000.0f)), 0, 1000));
+            slot.slider->setEnabled(false);
+            slot.valLbl->setText(
+                b.integer ? QString::number(static_cast<int>(std::lround(real)))
+                          : (real >= 100.0f
+                                 ? QString::number(static_cast<int>(std::lround(real)))
+                                 : QString::number(real, 'f', 2)));
+            if (!slot.automated) {
+                slot.automated = true;
+                slot.nameLbl->setText(QStringLiteral("\u25cf %1").arg(QLatin1String(b.label)));
+                ui::applyStoredStyle(slot.nameLbl,
+                    QStringLiteral("color:#FFCE6B;font-size:10px;border:none;"));
+            }
+            slot.slider->setToolTip(QStringLiteral(
+                "%1 is automated by this clip's Envelope Synth Macros curve at beat %2. "
+                "Drag keyframes in the piano roll; clear the envelope from the Envelope "
+                "Synth Macros menu to edit the shared layer value.")
+                                        .arg(QString::fromLatin1(b.label))
+                                        .arg(beat, 0, 'f', 2));
+        } else if (slot.automated || forceResetManual) {
+            const float baseNorm = macroBaseNormForSlot(m);
+            const float real = core::midiMacroNormToReal(b, baseNorm);
+            slot.automated = false;
+            slot.slider->setEnabled(true);
+            const QSignalBlocker sb(slot.slider);
+            slot.slider->setValue(
+                std::clamp(static_cast<int>(std::lround(baseNorm * 1000.0f)), 0, 1000));
+            slot.valLbl->setText(
+                b.integer ? QString::number(static_cast<int>(std::lround(real)))
+                          : (real >= 100.0f
+                                 ? QString::number(static_cast<int>(std::lround(real)))
+                                 : QString::number(real, 'f', 2)));
+            slot.nameLbl->setText(QLatin1String(b.label));
+            ui::applyStoredStyle(slot.nameLbl,
+                QStringLiteral("color:#9AA3B0;font-size:10px;border:none;"));
+            slot.slider->setToolTip(QString());
+        }
+    }
+    syncingUi_ = prevSyncing;
+}
+
+void MidiClipPanel::showMacroEnvelopeMenu() {
+    const core::MidiMacroBindingTable* table =
+        core::midiMacroBindings(ctx_.layerInstrument.kind);
+    if (!table || !envMenuBtn_) return;
+
+    QMenu menu(this);
+    QAction* header = menu.addAction(QStringLiteral("Envelope Synth Macros"));
+    header->setEnabled(false);
+    menu.addSeparator();
+    for (size_t m = 0; m < table->size(); ++m) {
+        const MacroBinding& b = (*table)[m];
+        const QString key = QString::fromLatin1(b.key);
+        const core::MidiMacroEnvelope* env =
+            ctx_.hasClip ? core::findMidiMacroEnvelope(ctx_.midi, b.key) : nullptr;
+        const int points = env ? static_cast<int>(env->keyframes.size()) : 0;
+        QString text = QString::fromLatin1(b.label);
+        text += points > 0
+                    ? QStringLiteral("  \u00b7  %1 keyframe%2")
+                          .arg(points)
+                          .arg(points == 1 ? QString() : QStringLiteral("s"))
+                    : QStringLiteral("  \u00b7  (empty)");
+        if (activeEnvelopeKey_ == b.key) text = QStringLiteral("\u25cf ") + text;
+        QAction* act = menu.addAction(text);
+        act->setCheckable(true);
+        act->setChecked(activeEnvelopeKey_ == b.key);
+        act->setEnabled(ctx_.hasClip);
+        const std::string macroKey = b.key;
+        connect(act, &QAction::triggered, this, [this, macroKey] {
+            setEnvelopeTarget(macroKey);
+        });
+    }
+    menu.addSeparator();
+
+    QAction* clearActive = menu.addAction(QStringLiteral("Clear Active Macro Envelope"));
+    clearActive->setEnabled(ctx_.hasClip && !activeEnvelopeKey_.empty());
+    connect(clearActive, &QAction::triggered, this, [this] {
+        if (!ctx_.hasClip || activeEnvelopeKey_.empty()) return;
+        core::MidiClipData next = ctx_.midi;
+        const std::string key = activeEnvelopeKey_;
+        next.synth_macro_envelopes.erase(
+            std::remove_if(next.synth_macro_envelopes.begin(),
+                           next.synth_macro_envelopes.end(),
+                           [&key](const core::MidiMacroEnvelope& e) { return e.key == key; }),
+            next.synth_macro_envelopes.end());
+        commitDirectEdit(next, true);
+    });
+    QAction* clearAll = menu.addAction(QStringLiteral("Clear All Synth Macro Envelopes"));
+    clearAll->setEnabled(ctx_.hasClip && !ctx_.midi.synth_macro_envelopes.empty());
+    connect(clearAll, &QAction::triggered, this, [this] {
+        if (!ctx_.hasClip) return;
+        core::MidiClipData next = ctx_.midi;
+        next.synth_macro_envelopes.clear();
+        commitDirectEdit(next, true);
+    });
+    QAction* notesMode = menu.addAction(QStringLiteral("Notes Mode (Close Envelope Editor)"));
+    notesMode->setEnabled(!activeEnvelopeKey_.empty());
+    connect(notesMode, &QAction::triggered, this, [this] {
+        setEnvelopeTarget(std::string());
+    });
+
+    menu.exec(envMenuBtn_->mapToGlobal(QPoint(0, envMenuBtn_->height())));
+    envMenuBtn_->setChecked(!activeEnvelopeKey_.empty());
 }
 
 void MidiClipPanel::syncControlsFromData() {
@@ -2947,6 +3484,7 @@ void MidiClipPanel::commitDirectEdit(const core::MidiClipData& edited, bool push
         ctx_.midi = edited;
         syncControlsFromData();
         canvas_->setClipState(ctx_.hasClip, ctx_.midi, nullptr, ctx_.drumVoices);
+        updateAutomatedMacroSliders(macroDisplayBeat_, false);
     }
     // For live drags (pushUndo=false) the canvas already displays the working copy and the
     // model is updated through onCommitMidiClip. Skip the expensive full control/canvas

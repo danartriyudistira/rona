@@ -12,6 +12,7 @@
 
 #include "nodes/modules/midi/midi_clip_data.h"
 #include "nodes/modules/midi/midi_clip_tools.h"
+#include "nodes/modules/midi/midi_macro.h"
 
 class QCheckBox;
 class QComboBox;
@@ -33,6 +34,8 @@ class MidiRollCanvas;
 ///  - Dual-mode Bottom Stalk Lane (`VEL` Velocity & `CHC` Note Probability) with Ramp Line drawing
 ///  - Direct Clip `▶ / ■` Play/Stop, `● Rec` Real-Time Overdub (Hardware MIDI + `⌨ Keys` Computer MIDI Keyboard)
 ///  - Built-in Synth & Drum Quick Macro Strip (Cutoff, Reso, Env/Morph, Release/Decay, Drive) + External MIDI Out
+///  - Envelope Synth Macros menu: per-clip timeline keyframe envelopes drawn over the piano roll
+///    that automate the Synth Macro sliders so each clip can sound different on the same instrument
 ///  - Syntetika Nota Generative & Transform Tools Rail with Live Audible Preview & 1-step Undo.
 class MidiClipPanel : public QWidget {
     Q_OBJECT
@@ -108,20 +111,17 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    struct MacroBinding {
-        const char* key = "";
-        const char* label = "";
-        float minVal = 0.0f;
-        float maxVal = 1.0f;
-        float defVal = 0.5f;
-        bool logarithmic = false;
-        bool integer = false;
-    };
+    using MacroBinding = core::MidiMacroBinding;
 
     void rebuildInstrumentCombo();
     void rebuildMidiOutCombo();
     void syncControlsFromData();
     void syncMacroStrip();
+    void showMacroEnvelopeMenu();
+    void setEnvelopeTarget(const std::string& key);
+    void refreshEnvelopeCanvasState();
+    float macroBaseNormForSlot(size_t slot) const;
+    void updateAutomatedMacroSliders(double beat, bool forceResetManual);
     void commitDirectEdit(const core::MidiClipData& edited, bool pushUndo);
     void rebuildToolParamsUi();
     void runToolPreview();
@@ -188,12 +188,17 @@ private:
     // Built-in Synth / Drum Quick Macro Strip (DAW Track Sound Controls without Node Editor)
     QWidget* macroBar_ = nullptr;
     QScrollArea* macroScroll_ = nullptr;
+    QPushButton* envMenuBtn_ = nullptr;
+    QLabel* envStatusLbl_ = nullptr;
+    std::string activeEnvelopeKey_; ///< Synth Macro whose clip envelope is edited in piano roll
+    double macroDisplayBeat_ = 0.0; ///< last clip beat used to animate automated macro sliders
     struct MacroSlotUi {
         QWidget* wrap = nullptr;
         QLabel* nameLbl = nullptr;
         QSlider* slider = nullptr;
         QLabel* valLbl = nullptr;
         MacroBinding binding{};
+        bool automated = false;
     };
     std::array<MacroSlotUi, 5> macroSlots_{};
 

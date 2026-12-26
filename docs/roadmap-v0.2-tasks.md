@@ -354,3 +354,16 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   pembersihan hybrid legacy saat load/open editor, dan editor beralih ke graph sumber;
   (3) `fillMediaParams` tidak lagi mereset `muted` node `media.audio` saat sync mirror Clip
   Panel (edit mute dari Node Editor tidak hilang). Test 8039 assertions / 177 test cases.
+
+- **Envelope Synth Macros di MIDI editor (26 Des):** menu **Envelope Synth Macros** di strip
+  Synth Macros membuka editor envelope per-clip di area piano roll (keyframe beat/nilai
+  ternormalisasi 0..1, interpolasi linear, `Alt` bebas grid, klik tambah, drag pindah,
+  right-click/Delete hapus, Esc kembali ke Notes). Keyframe disimpan di
+  `MidiClipData.synth_macro_envelopes` (additive JSON, ikut ClipGraph `midi_clip` node dan
+  `duplicateMidiClipLoop`), dipetakan lewat katalog `midi_macro.h` untuk 7 instrumen built-in
+  (poly_synth, model_d, wavetable, drum_player, drum_synth, karplus_strong, metallic).
+  `LayerSynthEngine` mengevaluasi envelope pada sub-blok 32 sampel (cutoff/reso/env/release/
+  drive/wave_pos/warp dan macro drum) sehingga tiap clip pada layer/instrumen yang sama
+  memiliki suara berbeda; saat clip tanpa envelope aktif, config instrumen layer dikembalikan
+  ke nilai dasar. Slider macro yang ter-automasi menampilkan nilai berjalan dan di-lock selama
+  envelope aktif. Test 8337 assertions / 178 test cases.
