@@ -526,7 +526,9 @@ TEST_CASE("ClipGraph compiles multiple media.audio lanes into one cached plan") 
     ClipAudioEdit edit;
     edit.adsr.attack_beats = 0.5f;
     edit.adsr.sustain = 0.7f;
-    second.data = json{{"audio_edit", edit}, {"cue_points", json::array({1.0f})}};
+    second.data = json{{"audio_edit", edit},
+                       {"cue_points", json::array({1.0f})},
+                       {"media_secs", 3.5}};
     clip.clip_graph->graph.nodes.push_back(second);
 
     std::vector<ClipGraphAudioLane> lanes;
@@ -543,6 +545,8 @@ TEST_CASE("ClipGraph compiles multiple media.audio lanes into one cached plan") 
     REQUIRE(secondLane != nullptr);
     REQUIRE(firstLane->lane.asset.path == "C:/media/Beat 001.mov");
     REQUIRE(secondLane->lane.asset.path == "C:/media/second.wav");
+    REQUIRE(firstLane->lane.asset.durationSeconds == Catch::Approx(10.0));
+    REQUIRE(secondLane->lane.asset.durationSeconds == Catch::Approx(3.5));
     REQUIRE(secondLane->lane.volumeDb == Catch::Approx(-6.0f));
     REQUIRE(secondLane->lane.sampleGainDb == Catch::Approx(1.0f));
     REQUIRE(secondLane->lane.pan == Catch::Approx(-0.5f));

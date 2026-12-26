@@ -75,6 +75,8 @@ private:
     void notifyChanged();
     void importMidi(uint32_t nodeId);
     void chooseImage(uint32_t nodeId);
+    void chooseMediaAsset(uint32_t nodeId);
+    bool applyMediaAsset(uint32_t nodeId, const QString& path);
     void importSvg(uint32_t nodeId);
     void editSvg(uint32_t nodeId);
     void openNodeAnimation(uint32_t nodeId);

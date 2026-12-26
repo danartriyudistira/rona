@@ -8483,21 +8483,36 @@ void NodeEditorWindow::dragEnterEvent(QDragEnterEvent* event) {
 }
 
 namespace {
-bool mediaFileHasAudioStream(const QString& path) {
+struct MediaProbeInfo {
+    bool hasAudio = false;
+    bool hasVideo = false;
+    double durationSeconds = 0.0;
+};
+
+MediaProbeInfo probeMediaFile(const QString& path) {
+    MediaProbeInfo info;
 #if defined(RONA_HAVE_FFMPEG)
-    if (path.isEmpty()) return false;
+    if (path.isEmpty()) return info;
     AVFormatContext* format = nullptr;
     if (avformat_open_input(&format, path.toUtf8().constData(), nullptr, nullptr) != 0)
-        return false;
-    bool hasAudio = false;
-    if (avformat_find_stream_info(format, nullptr) >= 0)
-        hasAudio = av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0) >= 0;
+        return info;
+    if (avformat_find_stream_info(format, nullptr) >= 0) {
+        info.hasAudio =
+            av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0) >= 0;
+        info.hasVideo =
+            av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0) >= 0;
+        if (format->duration != AV_NOPTS_VALUE && format->duration > 0)
+            info.durationSeconds = static_cast<double>(format->duration) / AV_TIME_BASE;
+    }
     avformat_close_input(&format);
-    return hasAudio;
 #else
     (void)path;
-    return false;
 #endif
+    return info;
+}
+
+bool mediaFileHasAudioStream(const QString& path) {
+    return probeMediaFile(path).hasAudio;
 }
 } // namespace
 
@@ -9866,7 +9881,39 @@ void NodeEditorWindow::refreshNodePanel() {
                 params.value(param.key, param.default_text));
             const QString name =
                 QStringLiteral("param_%1").arg(QString::fromStdString(param.key));
-            if (param.key == "font") {
+            const bool mediaAssetParam =
+                param.key == "asset" &&
+                (node->type == "media.video" || node->type == "media.audio" ||
+                 node->type == "media_clip");
+            if (mediaAssetParam) {
+                // Clickable asset picker for media lanes: the Asset row opens a file dialog
+                // instead of asking the user to type/paste a path (drag-drop still works).
+                const bool audioOnly = node->type == "media.audio";
+                auto* pick = new QPushButton(this);
+                pick->setObjectName(name);
+                pick->setCursor(Qt::PointingHandCursor);
+                pick->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+                const QString fileName = value.isEmpty() ? QString() : QFileInfo(value).fileName();
+                if (fileName.isEmpty()) {
+                    pick->setText(audioOnly ? QStringLiteral("Click to pick audio...")
+                                            : (node->type == "media.video"
+                                                   ? QStringLiteral("Click to pick video...")
+                                                   : QStringLiteral("Click to pick media...")));
+                } else {
+                    pick->setText(QStringLiteral("%1  (click to change)").arg(fileName));
+                }
+                pick->setToolTip(
+                    value.isEmpty()
+                        ? QStringLiteral("Click to pick a media file")
+                        : QStringLiteral("%1\nClick to pick a different file").arg(value));
+                ui::applyStoredStyle(pick, QStringLiteral(
+                    "QPushButton{background:#18262B;color:#CFEFF3;border:1px solid #2F4E57;"
+                    "padding:3px 6px;font-size:10px;text-align:left;}"
+                    "QPushButton:hover{background:#1F3540;border-color:#5CE1FF;color:#FFFFFF;}"));
+                connect(pick, &QPushButton::clicked, this,
+                        [this, id = node->id] { chooseMediaAsset(id); });
+                paramForm_->addRow(label, pick);
+            } else if (param.key == "font") {
                 auto* fonts = new QFontComboBox(this);
                 fonts->setObjectName(name);
                 fonts->setCurrentFont(QFont(value));
@@ -10450,6 +10497,91 @@ void NodeEditorWindow::chooseImage(uint32_t nodeId) {
     node->data["path"] = path.toStdString();
     refreshNodePanel();
     canvas_->notify();
+}
+
+void NodeEditorWindow::chooseMediaAsset(uint32_t nodeId) {
+    if (!canvas_) return;
+    core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId);
+    if (!node) return;
+    const std::string type = node->type;
+    if (type != "media.video" && type != "media.audio" && type != "media_clip") return;
+    const bool audioOnly = type == "media.audio";
+    const QString current =
+        node->params.is_object() ? QString::fromStdString(node->params.value("asset", std::string()))
+                                 : QString();
+    QString startDir;
+    if (!current.isEmpty()) {
+        const QFileInfo info(current);
+        if (!info.absolutePath().isEmpty()) startDir = info.absolutePath();
+    }
+    QString filter;
+    if (audioOnly) {
+        filter = QStringLiteral(
+            "Audio (*.wav *.mp3 *.ogg *.aac *.flac *.m4a *.opus *.wma *.aiff *.aif);;"
+            "All files (*)");
+    } else if (type == "media.video") {
+        filter = QStringLiteral(
+            "Video (*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.ts *.mts *.mpg *.mpeg *.flv *.wmv "
+            "*.3gp);;All files (*)");
+    } else {
+        filter = QStringLiteral(
+            "Media (*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.ts *.mts *.mpg *.mpeg *.flv *.wmv "
+            "*.wav *.mp3 *.ogg *.aac *.flac *.m4a *.opus *.wma *.aiff *.aif);;All files (*)");
+    }
+    const QString picked = QFileDialog::getOpenFileName(
+        this,
+        audioOnly ? QStringLiteral("Pick audio asset")
+                  : (type == "media.video" ? QStringLiteral("Pick video asset")
+                                           : QStringLiteral("Pick media asset")),
+        startDir, filter);
+    if (picked.isEmpty()) return;
+    if (applyMediaAsset(nodeId, QDir::fromNativeSeparators(picked))) {
+        refreshNodePanel();
+        canvas_->notify();
+    }
+}
+
+bool NodeEditorWindow::applyMediaAsset(uint32_t nodeId, const QString& path) {
+    if (!canvas_ || path.isEmpty()) return false;
+    core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId);
+    if (!node) return false;
+    const bool audio = node->type == "media.audio";
+    if (node->type != "media.video" && !audio && node->type != "media_clip") return false;
+    const QString normalized = QDir::fromNativeSeparators(path);
+    const std::string newAsset = normalized.toStdString();
+    if (!node->params.is_object()) node->params = core::json::object();
+    const std::string oldAsset = node->params.value("asset", std::string());
+    if (oldAsset == newAsset) return false;
+    node->params["asset"] = newAsset;
+    if (audio) node->params["muted"] = false;
+    if (!node->data.is_object()) node->data = core::json::object();
+    // Keep the embedded OBS source settings in sync so the host can recreate/update the
+    // decoder, while retaining unrelated source fields (url, flags, etc.).
+    core::json source = node->data.contains("source") && node->data["source"].is_object()
+                            ? node->data["source"]
+                            : core::json::object();
+    if (!source.is_object()) source = core::json::object();
+    if (source.value("id", std::string()).empty()) {
+        source["type"] = "obs";
+        source["id"] = "ffmpeg_source";
+    }
+    if (!source.contains("settings") || !source["settings"].is_object())
+        source["settings"] = core::json::object();
+    source["settings"]["is_local_file"] = true;
+    source["settings"]["local_file"] = newAsset;
+    source["settings"]["looping"] = true;
+    source["settings"]["clear_on_media_end"] = false;
+    node->data["source"] = std::move(source);
+    // A replacement file invalidates edit metadata tied to the old media: warp markers,
+    // cue points and the cached duration all describe the previous file.
+    node->data["audio_edit"] = core::json::object();
+    node->data.erase("cue_points");
+    const MediaProbeInfo info = probeMediaFile(normalized);
+    if (info.durationSeconds > 0.0)
+        node->data["media_secs"] = info.durationSeconds;
+    else
+        node->data.erase("media_secs");
+    return true;
 }
 
 void NodeEditorWindow::importMidi(uint32_t nodeId) {

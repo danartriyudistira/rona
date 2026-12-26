@@ -655,7 +655,17 @@ bool clipGraphToLanes(const Clip& clip, float projectBpm,
         lane.kind = kind;
         lane.asset.id = node.id;
         lane.asset.path = assetPath;
-        lane.asset.durationSeconds = clip.media_secs.value_or(0.0);
+        // Each lane may carry its own probed duration (set when its asset is replaced from
+        // the Node Editor); fall back to the clip-level duration mirror otherwise.
+        double laneSeconds = clip.media_secs.value_or(0.0);
+        if (kind == syntetika::media::MediaLaneKind::Audio && node.data.is_object()) {
+            const auto secs = node.data.find("media_secs");
+            if (secs != node.data.end() && secs->is_number()) {
+                const double nodeSeconds = secs->get<double>();
+                if (nodeSeconds > 0.0) laneSeconds = nodeSeconds;
+            }
+        }
+        lane.asset.durationSeconds = laneSeconds;
         lane.asset.hasVideo = kind == syntetika::media::MediaLaneKind::Video;
         lane.asset.hasAudio = kind == syntetika::media::MediaLaneKind::Audio;
         lane.policy = policyFromNode(node, clip);

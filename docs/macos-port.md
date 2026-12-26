@@ -503,3 +503,18 @@ Verifikasi di macOS:
   kabel sehingga direct lane tanpa kabel berganti ke `ffmpeg_source` free-running dan
   visual chain memakai feed free-running.
 - Test: 7605 assertions / 156 test cases; `ctest` 2/2; smoke native lulus.
+
+### Pilih asset langsung dari node Media Video / Media Audio (26 Des 2026)
+
+- Baris **Asset** pada panel Properties node `media.video`, `media.audio`, dan `media_clip`
+  kini berupa tombol klik: klik untuk membuka file picker (filter video / audio / media),
+  tanpa perlu mengetik path manual. Drag-and-drop ke canvas tetap berfungsi.
+- Setelah file dipilih, editor memperbarui `params.asset`, `data.source.settings`
+  (`is_local_file`, `local_file`, `looping`, `clear_on_media_end`), mereset `audio_edit` /
+  `cue_points` milik file lama, dan mem-probe durasi baru ke `data.media_secs`.
+- `media.audio` yang dipilih ulang di-unmute; lane audio memakai `data.media_secs` sendiri
+  bila ada (fallback ke `clip.media_secs`), sehingga durasi lane berbeda dari video tetap
+  akurat.
+- Verifikasi runtime: ganti asset `media.video` + `media.audio` pada ClipGraph AV →
+  decoder `rona_media` dibuat ulang dengan file baru, video tetap berjalan, lane audio
+  memutar file baru; test **7607 assertions / 156 test cases**; `ctest` 2/2; smoke native.
