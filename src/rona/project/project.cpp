@@ -154,6 +154,24 @@ void rewriteSourcePaths(json& value, const std::map<std::string, std::string>& m
                     if (found != mapping.end()) *asset = found->second;
                 }
             }
+        } else if (nodeType == "gltf_mesh") {
+            const auto params = value.find("params");
+            if (params != value.end() && params->is_object()) {
+                const auto path = params->find("path");
+                if (path != params->end() && path->is_string()) {
+                    const auto found = mapping.find(path->get<std::string>());
+                    if (found != mapping.end()) *path = found->second;
+                }
+            }
+        } else if (nodeType == "image") {
+            const auto data = value.find("data");
+            if (data != value.end() && data->is_object()) {
+                const auto path = data->find("path");
+                if (path != data->end() && path->is_string()) {
+                    const auto found = mapping.find(path->get<std::string>());
+                    if (found != mapping.end()) *path = found->second;
+                }
+            }
         }
     }
 
@@ -333,6 +351,20 @@ std::vector<std::string> collectMediaPaths(const json& value) {
                     if (asset != params->end() && asset->is_string())
                         paths.push_back(asset->get<std::string>());
                 }
+            } else if (nodeType == "gltf_mesh") {
+                const auto params = node.find("params");
+                if (params != node.end() && params->is_object()) {
+                    const auto path = params->find("path");
+                    if (path != params->end() && path->is_string())
+                        paths.push_back(path->get<std::string>());
+                }
+            } else if (nodeType == "image") {
+                const auto data = node.find("data");
+                if (data != node.end() && data->is_object()) {
+                    const auto path = data->find("path");
+                    if (path != data->end() && path->is_string())
+                        paths.push_back(path->get<std::string>());
+                }
             }
         }
         if (auto source = node.find("source"); source != node.end() && source->is_object()) {
@@ -433,7 +465,7 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
         {"format", "syntetika-project"},
         {"formatVersion", 2},
         {"kind", "visual"},
-        {"createdBy", {{"app", "rona"}, {"version", "0.1.0"}}},
+        {"createdBy", {{"app", "rona"}, {"version", "0.2.0"}}},
         {"savedAt", isoNow()},
         {"ids", {{"visual", randomId()}}},
         {"compatibility", {{"minReader", 2}}},

@@ -47,7 +47,8 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
 3. Klik header kolom untuk trigger semua layer pada kolom itu.
 4. Tekan `1`–`9` untuk trigger kolom 1–9 lewat keyboard.
 5. Save project lewat `File > Save` menjadi file `.rona`.
-6. `File > Open...` untuk membuka project (mis. `Project\Rona Demo.rona`).
+6. `File > Open...` untuk membuka project (mis. `Project\Rona Demo V020.rona`, yang juga
+   otomatis dibuka sebagai project default saat instalasi baru).
 
 ## Live vs Studio
 

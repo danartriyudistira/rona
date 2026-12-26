@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(rona VERSION 0.1.0 LANGUAGES C CXX)
+project(rona VERSION 0.2.0 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -434,6 +434,10 @@ target_include_directories(rona-tests PRIVATE vendor/catch2 tests)
 add_executable(rona-bench benchmarks/rona_bench.cpp)
 target_link_libraries(rona-bench PRIVATE rona-core rona-audio)
 
+# Deterministic generator for the bundled showcase/benchmark project.
+add_executable(rona-demo-project EXCLUDE_FROM_ALL tools/demo_project.cpp)
+target_link_libraries(rona-demo-project PRIVATE rona-core)
+
 enable_testing()
 add_test(NAME core-tests COMMAND rona-tests)
 add_test(NAME framework-boundaries
@@ -524,4 +528,15 @@ if(APPLE AND NOT (RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/Frameworks/libobs.f
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_SOURCE_DIR}/resources" "$<TARGET_FILE_DIR:rona>/resources"
         COMMENT "Copying Rona resources next to the rona binary")
+endif()
+
+# Bundle the default showcase project next to the app resources so a fresh install can
+# open it automatically on first launch (also picked up by package-macos.sh).
+if(EXISTS "${CMAKE_SOURCE_DIR}/library/projects/Rona Demo V020.rona")
+    add_custom_command(TARGET rona POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:rona>/resources/projects"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_SOURCE_DIR}/library/projects/Rona Demo V020.rona"
+                "$<TARGET_FILE_DIR:rona>/resources/projects/Rona Demo V020.rona"
+        COMMENT "Copying default project (Rona Demo V020) into app resources")
 endif()

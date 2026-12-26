@@ -8,7 +8,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${1:-$(sed -n 's/^project(rona VERSION \([0-9][0-9.]*\).*/\1/p' "$ROOT/CMakeLists.txt" | head -1)}"
-if [ -z "$VERSION" ]; then VERSION="0.1.0"; fi
+if [ -z "$VERSION" ]; then VERSION="0.2.0"; fi
 
 OUT="$ROOT/dist"
 STAGE_NAME="Rona-v${VERSION}-macos-arm64"
@@ -59,10 +59,17 @@ for doc in user-guide.md release-checklist.md macos-port.md; do
     [ -f "$ROOT/docs/$doc" ] && cp "$ROOT/docs/$doc" "$STAGE/docs/$doc"
 done
 
-# Demo project from the tracked HEAD so local edits never leak into the archive.
-if git -C "$ROOT" cat-file -e "HEAD:Project/Rona Demo.rona" 2>/dev/null; then
+# Default showcase/benchmark project from tracked HEAD so local edits never leak into the
+# archive. It is also copied into the app bundle resources by package-macos.sh.
+DEMO_NAME="Rona Demo V020.rona"
+if git -C "$ROOT" cat-file -e "HEAD:library/projects/$DEMO_NAME" 2>/dev/null; then
     mkdir -p "$STAGE/Project"
-    git -C "$ROOT" show "HEAD:Project/Rona Demo.rona" > "$STAGE/Project/Rona Demo.rona"
+    git -C "$ROOT" show "HEAD:library/projects/$DEMO_NAME" > "$STAGE/Project/$DEMO_NAME"
+fi
+if [ -f "$ROOT/library/projects/$DEMO_NAME" ]; then
+    mkdir -p "$APP/Contents/Resources/resources/projects"
+    cp "$ROOT/library/projects/$DEMO_NAME" \
+        "$APP/Contents/Resources/resources/projects/$DEMO_NAME"
 fi
 
 # Library examples and media folder, without Finder metadata.
@@ -114,3 +121,14 @@ echo "Packaged $ZIP"
 echo "SHA-256: $(cut -d' ' -f1 "$SHA")"
 echo "Packaged $DMG"
 echo "SHA-256: $(cut -d' ' -f1 "$DMG_SHA")"
+
+# Standalone default project asset for direct upload/download from the release page.
+DEMO_ASSET="$OUT/Rona-Demo-V020.rona"
+DEMO_ASSET_SHA="$OUT/Rona-Demo-V020.rona.sha256"
+if [ -f "$ROOT/library/projects/$DEMO_NAME" ]; then
+    rm -f "$DEMO_ASSET" "$DEMO_ASSET_SHA"
+    cp "$ROOT/library/projects/$DEMO_NAME" "$DEMO_ASSET"
+    ( cd "$OUT" && shasum -a 256 "$(basename "$DEMO_ASSET")" > "$(basename "$DEMO_ASSET_SHA")" )
+    echo "Packaged $DEMO_ASSET"
+    echo "SHA-256: $(cut -d' ' -f1 "$DEMO_ASSET_SHA")"
+fi

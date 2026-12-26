@@ -76,7 +76,10 @@ $live = $null
 if (-not $SkipLive) {
     if (-not $Exe -or -not (Test-Path $Exe)) { throw "rona.exe not found: $Exe" }
     if (-not $Project) {
-        $candidate = Join-Path $repo 'Project\Rona Demo.rona'
+        $candidate = Join-Path $repo 'library\projects\Rona Demo V020.rona'
+        if (-not (Test-Path $candidate)) {
+            $candidate = Join-Path $repo 'Project\Rona Demo.rona'
+        }
         if (-not (Test-Path $candidate)) {
             $candidate = Join-Path $repo 'library\projects\sparks-particles.rona'
         }
@@ -158,7 +161,7 @@ if (-not $SkipLive) {
         Start-Sleep -Milliseconds 600
         $before = Send-Mcp $port @{ method = 'video.status' }
         $framesBefore = [int]$before.frames
-        foreach ($layer in 0, 1, 2, 3) {
+        foreach ($layer in 0..10) {
             $tr = Send-Mcp $port @{ method = 'composition.trigger'; layer = $layer; column = 0 }
             if ($tr.triggered) { $assets += "layer$layer.col0" }
         }

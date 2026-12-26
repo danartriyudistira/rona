@@ -1,6 +1,6 @@
 ﻿# RONA Public Release Checklist
 
-Versi: 0.1.0 (Early Alpha) ? RONA Live VJ Mixer
+Versi: 0.2.0 (Early Alpha) ? RONA Live VJ Mixer
 
 ## Sudah diverifikasi otomatis / lokal
 
@@ -9,10 +9,10 @@ Versi: 0.1.0 (Early Alpha) ? RONA Live VJ Mixer
 - [x] `README.md`, `docs/user-guide.md`, dan `THIRD_PARTY_NOTICES.md` memuat
       requirements, quick start, known limitations, privacy, dan path cache/log.
 - [x] Path personal dan referensi repo private/token dihapus dari source/dokumen utama.
-- [x] `src/rona.rc` memuat version info (ProductName RONA, FileVersion 0.1.0).
+- [x] `src/rona.rc` memuat version info (ProductName RONA, FileVersion 0.2.0).
 - [x] `scripts/package-release.ps1` membuat ZIP bersih + SHA-256, menolak build dengan
       Steinberg ASIO SDK secara default, mendukung signing opsional.
-- [x] Paket `dist/Rona-v0.1.0-win64.zip` diuji: headless OBS smoke + open demo project +
+- [x] Paket `dist/Rona-v0.2.0-win64.zip` diuji: headless OBS smoke + open demo project +
       trigger + output frames advance.
 - [x] Keputusan bundling: OBS runtime dan FFmpeg CLI 9.1 (GPLv3, pinned SHA-256)
       disertakan langsung bersama lisensi/notices.
@@ -24,9 +24,9 @@ Versi: 0.1.0 (Early Alpha) ? RONA Live VJ Mixer
 ## Verifikasi manual sebelum upload / publish
 
 1. **Windows VM bersih** (Windows 11 x64 baru, tanpa MSVC/Qt/OBS/Python):
-   - Extract `Rona-v0.1.0-win64.zip`.
+   - Extract `Rona-v0.2.0-win64.zip`.
    - Jalankan `rona.exe`.
-   - Buka `Project\Rona Demo.rona`.
+   - Buka `Project\Rona Demo V020.rona`.
    - Trigger video clip dan column; cek output monitor/fullscreen.
    - Cek audio device di Preferences; test audio clip.
    - Buka `Convert to Node` → `Edit Nodes...`; drop video/audio; trigger ulang.
@@ -37,13 +37,13 @@ Versi: 0.1.0 (Early Alpha) ? RONA Live VJ Mixer
    requirement AVX2 di halaman rilis.
 3. **Code signing** (jika punya sertifikat):
    ```powershell
-   .\scripts\package-release.ps1 -BuildDir build-release -Version 0.1.0 `
+   .\scripts\package-release.ps1 -BuildDir build-release -Version 0.2.0 `
      -SignPfx C:\path\cert.pfx -SignPassword <secret>
    ```
    atau `-SignThumbprint <sha1>`.
 4. **Kanal distribusi**:
    - Upload ZIP + `.sha256.txt` ke GitHub Releases.
-   - Jangan upload `build/`, `build-release/`, `dist/Rona-v0.1.0-win64/` stage folder,
+   - Jangan upload `build/`, `build-release/`, `dist/Rona-v0.2.0-win64/` stage folder,
      atau binary test.
 5. **Repository GitHub**:
    - Pastikan repo/public release tidak berisi `vendor/` unduhan besar (sudah di-ignore,

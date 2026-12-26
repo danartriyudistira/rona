@@ -1,5 +1,33 @@
 # Rona examples
 
+## `Rona Demo V020.rona` (default project & benchmark)
+
+Project showcase tunggal yang mendemokan seluruh modul RONA dalam 11 layer × 8 kolom:
+
+- **Layer 1–5 (visual):** semua source family (Solid/Gradient/Checker, Lines, Rings,
+  Spiral, Test Card, Strobe, Static, Text), generative (Parametric 3D, Particle Life,
+  Voronoi & Plexus, Metaballs, Reaction Diffusion, L-System, Hyper Cube + MIDI In),
+  8 template Hybrid AV (Drum Visual, Euclidean Percussion/Gamelan, Acid Model-D,
+  Wavetable Bass, Bassline Generator, Bouncing Plucks, Berlin Arp), engine **3D**
+  (torus PBR + environment, instancer grid, embedded glTF/GLB, blend + mask, animated
+  transform), **Media** MP4/WAV, **Website** inline code, **SVG**, **Image** PNG,
+  **Audio Analyzer**, **Container** dengan nested pinned params, dan graph modular
+  (semua VFX + utility + audio node + Container audio).
+- **Layer 6–11 (audio):** Poly Synth, Model-D, Drum Player, Wavetable, Metallic,
+  Karplus Strong — masing-masing dengan MIDI Clip + Synth Macro envelopes, layer audio
+  FX (reverb, multitap delay, pumper, transient shaper, stutter, granulator), audio bus,
+  dan master audio FX.
+- **Sistem:** clip/layer/composition effects, pre/post transform ordering, crossfade,
+  modulation (BPM sync, clip FFT, timeline, envelope, dashboard, external control),
+  layer groups, 3 audio bus, Dashboard panel (macro, matrix trigger, piano monitor),
+  dan Deck 1.
+
+Project ini dibundel ke aplikasi sebagai **project default** saat instalasi baru
+(dibuka otomatis sekali pada launch pertama) dan dipakai sebagai bahan benchmark:
+`scripts/benchmark-macos.sh` (macOS/Linux) atau `scripts/benchmark.ps1` (Windows).
+Regenerasi deterministik: `rona-demo-project --out "library/projects/Rona Demo V020.rona"`
+(aset kecil di `tools/demo_assets/`).
+
 ## `effect-scopes.rona`
 
 Satu clip Test Card dengan efek di tiga scope sekaligus:

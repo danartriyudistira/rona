@@ -81,7 +81,7 @@ try {
 
     if (-not $SkipApp) {
         if (-not $Project) {
-            $candidate = Join-Path $repo 'Project\Rona Demo.rona'
+            $candidate = Join-Path $repo 'library\projects\Rona Demo V020.rona'
             if (-not (Test-Path $candidate)) {
                 $candidate = Join-Path $repo 'library\projects\rona-complete-av-demo.rona'
             }

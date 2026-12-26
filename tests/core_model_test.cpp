@@ -213,6 +213,66 @@ TEST_CASE("project save/load round-trips composition and media") {
     fs::remove_all(dir, ec);
 }
 
+TEST_CASE("project packages glTF and image node assets and rewrites their paths") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-node-asset-pack-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    const fs::path glb = dir / "model-source.glb";
+    const fs::path png = dir / "badge-source.png";
+    {
+        std::ofstream file(glb, std::ios::binary);
+        file << "glTF-bytes";
+        std::ofstream image(png, std::ios::binary);
+        image << "png-bytes";
+    }
+    const fs::path project = dir / "assets.rona";
+
+    auto comp = Composition::create_default();
+    Clip clip;
+    clip.id = 1;
+    clip.name = "3D + Image";
+    NodeGraph graph;
+    NodeGraphNode gltf;
+    gltf.id = 1;
+    gltf.type = "gltf_mesh";
+    gltf.params = defaultParams(*findNodeType("gltf_mesh"));
+    gltf.params["path"] = glb.string();
+    NodeGraphNode image;
+    image.id = 2;
+    image.type = "image";
+    image.data = json{{"path", png.string()}};
+    NodeGraphNode out;
+    out.id = 3;
+    out.type = "output";
+    graph.nodes = {gltf, image, out};
+    clip.source = json{{"id", "rona_nodes"},
+                       {"type", "obs"},
+                       {"settings", json{{"graph", graph.toJson()}}}};
+    comp.layers[0].clips[0] = clip;
+    REQUIRE(saveProject(project.string(), comp).ok);
+
+    Composition loaded;
+    REQUIRE(loadProject(project.string(), loaded).ok);
+    const json& loadedGraph =
+        loaded.layers[0].clips[0]->source.at("settings").at("graph");
+    NodeGraph parsed = NodeGraph::fromJson(loadedGraph);
+    const NodeGraphNode* loadedGltf = parsed.findNode(1);
+    const NodeGraphNode* loadedImage = parsed.findNode(2);
+    REQUIRE(loadedGltf != nullptr);
+    REQUIRE(loadedImage != nullptr);
+    const std::string loadedGlbPath = loadedGltf->params.value("path", std::string());
+    const std::string loadedPngPath = loadedImage->data.value("path", std::string());
+    REQUIRE(fs::exists(loadedGlbPath));
+    REQUIRE(fs::exists(loadedPngPath));
+    REQUIRE(fs::path(loadedGlbPath).filename() == "model-source.glb");
+    REQUIRE(fs::path(loadedPngPath).filename() == "badge-source.png");
+
+    fs::remove_all(dir, ec);
+}
+
 TEST_CASE("clip thumbnails round-trip inside the project package") {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "rona-thumb-test";

@@ -25,6 +25,10 @@ struct Paths {
     /// Source presets saved from a clip. `RONA_PRESETS_DIR` overrides it (tests, portable
     /// runs) the same way `RONA_CACHE_DIR` overrides the cache.
     static QString presetsDir();
+    /// Bundled showcase/demo project used as the first-run default. Empty when unavailable.
+    /// `RONA_DEFAULT_PROJECT` overrides it. Checked beside the app resources, next to the
+    /// packaged release root and in the development repository.
+    static QString defaultProjectPath();
 
     /// Creates the directories if they do not exist. Returns false only if settings
     /// could not be created.

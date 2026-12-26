@@ -11,7 +11,7 @@ Framework terdiri dari tiga lapisan:
 |---|---|---|
 | Telemetry runtime | `src/rona/platform/perf_metrics.{h,cpp}` | Merekam waktu per operasi di UI, render video, node graph, dan audio engine. Aktif hanya jika `RONA_PERF`, `RONA_PERF_LOG`, atau `RONA_PERF_HUD` diset. |
 | Headless micro-benchmark | `benchmarks/rona_bench.cpp` (target CMake `rona-bench`) | Mengukur modul deterministik tanpa Qt/OBS: domain, node graph compile, MIDI sequencer, audio DSP (Bungee/FFT/peaks/tempo/warp), media transport, HAP args, model JSON. |
-| Live benchmark orchestrator | `scripts/benchmark.ps1` | Menjalankan `rona-bench.exe`, lalu menjalankan `rona.exe` dengan `RONA_PERF=1`, mentrigger clip lewat MCP lokal, menangkap log `rona-perf`, menghitung statistik (p50/p95/max), mengevaluasi budget, dan menyimpan JSON. |
+| Live benchmark orchestrator | `scripts/benchmark.ps1` (Windows) / `scripts/benchmark-macos.sh` (macOS/Linux) | Menjalankan `rona-bench`, lalu menjalankan aplikasi dengan `RONA_PERF=1`, mentrigger clip lewat MCP lokal, menangkap log `rona-perf`, menghitung statistik (p50/p95/max), mengevaluasi budget, dan menyimpan JSON. Default project keduanya adalah `library/projects/Rona Demo V020.rona`. |
 | Evaluasi baseline | dokumen ini | Daftar beban modul, budget, hasil pengukuran, dan temuan bottleneck. |
 
 Output JSON (`artifacts/benchmarks/benchmark-<timestamp>.json`, schema `rona-benchmark/1`):
@@ -376,3 +376,66 @@ Temuan & tindakan:
 - Idle app dengan project demo: ~1.5% total CPU (8 thread), working set ~160 MB.
 - Catatan: `comp`/`node`/`frame` masih FAIL budget di iGPU i5-10310U seperti baseline
   sebelumnya; bukan regresi dari ClipGraph (project benchmark memakai node graph visual).
+
+
+## 8. Benchmark project default `Rona Demo V020` (27 Des 2026)
+
+Project default baru (11 layer × 8 kolom, 52 graph node, media tertanam, Dashboard, audio
+bus, layer groups, dan 6 layer instrumen) dipakai sebagai bahan benchmark resmi. Script
+baru `scripts/benchmark-macos.sh` adalah padanan lintas-platform dari `benchmark.ps1`.
+
+```bash
+# Release build + benchmark lengkap (micro + live)
+cmake --build build-Release --target rona rona-bench
+./scripts/benchmark-macos.sh --exe build-Release/bin/rona \
+  --micro-exe build-Release/bin/rona-bench --duration 10 --layers 0-10
+# Skenario fokus G6 (layer 1: layer effect + clip effect + crossfade)
+./scripts/benchmark-macos.sh --exe build-Release/bin/rona --layers 0 --duration 8 --skip-micro
+```
+
+Lingkungan: Apple M1 (8 core, 8 GB RAM), macOS 27.2.1, build `Release` `0.2.0`
+(commit kode benchmark `cc07a00`; perubahan setelahnya hanya dokumentasi/demo).
+
+### Live runtime
+
+| Skenario | frames / fps | `ui` p50/p95 | `frame` p95 | `comp` p50/p95 | `node` p95 | `upload` p95 | `audio` p95 | `nodeaudio` p95 | `wake` p95 | xrun |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Layer 1 saja (G6: source + clip effect + layer effect), 8 s | 485 / 60.1 | 0.08 / 0.43 | 16.84 | 0.53 / 0.67 | 5.87 | 2.63 | 0.11 | 0.00 | 2.41 | 0 |
+| Semua 11 layer kolom 1 (stress showcase), 10 s | 469 / 46.5 | 0.09 / 0.37 | 22.96 | 13.02 / 14.11 | 5.07 | 0.45 | 2.12 | 0.07 | 2.01 | 0 |
+
+Nilai milidetik. Skenario layer 1 **PASS** semua budget (G6.4: layer effect + clip
+effect lewat jalur isolasi/merge tidak menambah regresi; 60.1 fps). Skenario stress semua
+layer **FAIL** di `comp` p95 14.11 ms (budget 8 ms) dan **WARN** di `frame` p95 22.96 ms
+(46.5 fps) — bottleneck utama adalah 5 layer visual 1080p aktif bersamaan (masing-masing
+dengan clip effect + blend Screen/Add dan `render3d` p95 4.45 ms), sedangkan audio tetap
+sehat (`audio` p95 2.12 ms, `nodeaudio` 0.07 ms, `wake` 2.01 ms, xrun 0). Ini menjadi
+baseline stress untuk optimasi compositor berikutnya; `Findings`: layer effect removal
+pada 4 layer visual lain tidak menurunkan `comp` secara signifikan, jadi biaya berasal dari
+pass clip-effect per layar penuh + compositing 5 layer, bukan dari layer effect saja.
+
+### Headless micro (`rona-bench`, 20 kasus)
+
+| Case | Median | p95 |
+|---|---:|---:|
+| domain.modulation_eval (100k) | 0.972 ms | 1.060 ms |
+| domain.transform_rect (100k) | 0.620 ms | 0.643 ms |
+| nodes.compile_graph (2000x) | 5.165 ms | 5.504 ms |
+| nodes.spec_lookup (100k) | 1.267 ms | 1.285 ms |
+| midi.sequencer_eval (20k) | 1.122 ms | 1.122 ms |
+| audio.fft_5s | 3.553 ms | 3.661 ms |
+| audio.bungee_0.5x / 1.0x / 2.0x | 40.20 / 31.96 / 40.23 ms | 40.21 / 32.22 / 40.32 ms |
+| audio.peaks_30s | 3.405 ms | 3.405 ms |
+| audio.tempo_analysis_30s | 3.269 ms | 3.269 ms |
+| audio.warp_cache_4s | 67.707 ms | 67.707 ms |
+| media.clip_runtime_10s | 0.004 ms | 0.004 ms |
+| media.hap_args_builder (100k) | 22.070 ms | 22.237 ms |
+| core.model_json_roundtrip (20x) | 5.463 ms | 5.492 ms |
+| core.clipgraph_v3_json_roundtrip | 8.868 ms | 9.101 ms |
+| core.clipgraph_v3_snapshot40 | 41.904 ms | 43.116 ms |
+| core.undo_shared_edit40 | 9.966 ms | 10.090 ms |
+| core.clipgraph_v3_sync_8x16 | 0.886 ms | 0.889 ms |
+| core.clipgraph_v3_save_load | 46.903 ms | 46.903 ms |
+
+Semua micro case jauh di bawah budget; project `.rona` berisi 11 layer/53 clip plus 4
+media tertanam hanya 0,77 MB. Output JSON tersimpan di `artifacts/benchmarks/`.
+

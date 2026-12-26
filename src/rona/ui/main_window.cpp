@@ -8743,6 +8743,7 @@ void MainWindow::updateNodeParamStream() {
     struct Target {
         uint64_t id = 0;
         const core::NodeGraph* graph = nullptr;
+        core::NodeGraph pinnedGraph;
         std::vector<std::pair<std::string, core::ModConfig>> mods;
         double activeSince = -1.0;
         int width = 1280;
@@ -8812,6 +8813,7 @@ void MainWindow::updateNodeParamStream() {
         Target target;
         target.id = clip.id;
         target.graph = &cache.graph;
+        collectPinnedGraph(cache.graph, target.pinnedGraph);
         target.activeSince = candidate.activeSince;
         // ClipGraph visual sources are created at the composition size and clip speed (the
         // clip source settings are the media source settings, which usually have no
@@ -8826,7 +8828,7 @@ void MainWindow::updateNodeParamStream() {
             target.height = settings.value("height", static_cast<int>(comp_.height));
             target.speedPercent = settings.value("speed_percent", 100);
         }
-        for (const core::NodeGraphExposed& entry : target.graph->exposed) {
+        for (const core::NodeGraphExposed& entry : target.pinnedGraph.exposed) {
             const std::string key = "param/" + std::to_string(entry.node) + ":" + entry.key;
             const auto it = clip.modulation.find(key);
             if (it == clip.modulation.end() || it->second.mode == core::ModMode::Basic)
@@ -8882,7 +8884,7 @@ void MainWindow::updateNodeParamStream() {
             float minimum = 0.0f;
             float maximum = 1.0f;
             bool haveRange = false;
-            if (const core::NodeGraphNode* node = target.graph->findNode(nodeId)) {
+            if (const core::NodeGraphNode* node = target.pinnedGraph.findNode(nodeId)) {
                 if (const core::NodeTypeSpec* spec = core::findNodeType(node->type)) {
                     for (const core::NodeParamSpec& param : spec->params) {
                         if (param.key == paramKey &&
@@ -12497,7 +12499,7 @@ void MainWindow::openProject() {
     openProjectPath(path);
 }
 
-void MainWindow::openProjectPath(const QString& path) {
+bool MainWindow::openProjectPath(const QString& path) {
     core::Composition loaded;
     core::ThumbnailMap loadedThumbs;
     const auto result = core::loadProject(path.toStdString(), loaded, &loadedThumbs);
@@ -12506,7 +12508,7 @@ void MainWindow::openProjectPath(const QString& path) {
         setStatusNotice(QStringLiteral("Open failed: %1")
                             .arg(QString::fromStdString(result.error)),
                         6.0);
-        return;
+        return false;
     }
     std::fprintf(stderr, "rona: opened %s (%zu layers)\n", path.toUtf8().constData(),
                  loaded.layers.size());
@@ -13222,6 +13224,7 @@ void MainWindow::openProjectPath(const QString& path) {
             std::filesystem::file_size(existing, ec) > 1024)
             render::setProxy(id, existing);
     }
+    return true;
 }
 
 void MainWindow::saveProject(bool saveAs) {

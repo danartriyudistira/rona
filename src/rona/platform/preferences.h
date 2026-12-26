@@ -60,6 +60,9 @@ public:
 
     int version = 2;
     std::string theme = "rona_monochrome";
+    /// Set after the bundled Rona Demo V020 project was opened automatically on first run,
+    /// so later launches start from a clean project instead of re-opening the demo.
+    bool defaultProjectOpened = false;
     AudioPreferences audio;
     VideoPreferences video;
     ResolumePreferences resolume;

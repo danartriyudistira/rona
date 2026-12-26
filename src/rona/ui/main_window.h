@@ -98,7 +98,7 @@ public:
 
     void addVideo(const QString& path);
     /// Opens a project file without the file dialog (command line, file association).
-    void openProjectPath(const QString& path);
+    bool openProjectPath(const QString& path);
     void addCuratedSource(const QString& id);
     /// Load a source straight into an explicit grid cell (menu / drag and drop).
     void addCuratedSourceAt(const QString& id, int layer, int column);

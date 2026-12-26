@@ -246,12 +246,39 @@ int main(int argc, char** argv) {
             splash->finishWhenReady();
             splash->raise();
         }
+        bool openedArgument = false;
         if (argc > 1) {
             const QString argument = QString::fromLocal8Bit(argv[1]);
-            if (argument.endsWith(QStringLiteral(".rona"), Qt::CaseInsensitive))
+            if (argument.endsWith(QStringLiteral(".rona"), Qt::CaseInsensitive)) {
+                openedArgument = true;
                 window.openProjectPath(argument);
-            else
+            } else {
                 window.addVideo(argument);
+            }
+        }
+        // Fresh installs start on the bundled showcase project once. A project passed on
+        // the command line, a recovered autosave or a second launch bypasses it.
+        auto& preferences = rona::Preferences::instance();
+        if (!openedArgument && !preferences.defaultProjectOpened &&
+            !qEnvironmentVariableIsSet("RONA_NO_DEFAULT_PROJECT")) {
+            const QString bundledProject = rona::Paths::defaultProjectPath();
+            if (!bundledProject.isEmpty()) {
+                // Work on a writable copy under Documents/Rona so File > Save never writes
+                // into the signed app bundle. An existing user copy is opened as-is.
+                const QString userCopy = rona::Paths::contentDir() +
+                                         QStringLiteral("/Rona Demo V020.rona");
+                QString openPath = userCopy;
+                if (!QFile::exists(userCopy)) {
+                    QDir().mkpath(rona::Paths::contentDir());
+                    if (!QFile::copy(bundledProject, userCopy)) openPath = bundledProject;
+                }
+                if (window.openProjectPath(openPath)) {
+                    preferences.defaultProjectOpened = true;
+                    preferences.save();
+                    std::fprintf(stderr, "rona: default project opened %s\n",
+                                 openPath.toUtf8().constData());
+                }
+            }
         }
         rc = app.exec();
         rona::platform::McpServer::instance().setMainWindow(nullptr);

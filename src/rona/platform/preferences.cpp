@@ -36,6 +36,7 @@ std::string Preferences::filePath() {
 
 void Preferences::load() {
     theme = "rona_monochrome";
+    defaultProjectOpened = false;
     audio = {};
     video = {};
     resolume = {};
@@ -52,6 +53,9 @@ void Preferences::load() {
             version = it->get<int>();
         if (const std::string savedTheme = jsonString(root, "theme"); !savedTheme.empty())
             theme = savedTheme;
+        if (const auto it = root.find("defaultProjectOpened");
+            it != root.end() && it->is_boolean())
+            defaultProjectOpened = it->get<bool>();
         if (const auto it = root.find("audio"); it != root.end() && it->is_object()) {
             const std::string savedBackend = jsonString(*it, "backend");
             if (savedBackend == "asio" || savedBackend == "obs") audio.backend = savedBackend;
@@ -143,6 +147,7 @@ bool Preferences::save() const {
     nlohmann::json root = nlohmann::json::object();
     root["version"] = kPreferencesVersion;
     root["theme"] = theme.empty() ? std::string("rona_monochrome") : theme;
+    root["defaultProjectOpened"] = defaultProjectOpened;
     root["audio"] = std::move(audioJson);
     nlohmann::json videoJson = nlohmann::json::object();
     videoJson["spoutEnabled"] = video.spoutEnabled;

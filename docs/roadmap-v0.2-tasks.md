@@ -425,3 +425,22 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   source kini rekursif ke `container.data["graph"]`, sehingga edit parameter skalar di
   dalam Container juga dikirim sebagai `param_patch` tanpa recreate source; perubahan
   topologi/data nested tetap recreate source. Test 8346 assertions / 179 test cases.
+
+
+- **Demo v2 + default project + benchmark (27 Des 2026):** `library/projects/Rona Demo V020.rona`
+  dibuat ulang lewat generator `tools/demo_project.cpp` (`rona-demo-project`, `EXCLUDE_FROM_ALL`):
+  11 layer × 8 kolom, 52 graph tervalidasi, semua source family, 8 template Hybrid AV, engine 3D
+  (mesh/instancer/glTF tertanam), Media MP4/WAV, Website inline code, SVG, Image, Audio Analyzer,
+  Container pinned params (modulasi nested), semua VFX/utility/audio/MIDI node, 6 layer instrumen
+  dengan MIDI Clip + Synth Macro envelopes, 6 layer audio FX, audio bus, groups, crossfade, Dashboard
+  panel, dan Deck. Project dibundel ke `resources/projects` dan dibuka otomatis sekali pada launch
+  pertama instalasi baru (disalin ke `Documents/Rona` agar Save tidak menulis ke bundle; flag
+  `defaultProjectOpened` di preferences; override `RONA_DEFAULT_PROJECT` / `RONA_NO_DEFAULT_PROJECT`).
+  Packaging macOS menyalin project ke `Project/Rona Demo V020.rona` + aset rilis
+  `Rona-Demo-V020.rona`. Script `scripts/benchmark-macos.sh` (micro + live MCP + budget JSON)
+  memakai project ini sebagai default; `benchmark.ps1` juga diarahkan ke project yang sama.
+  **G6.4** dijalankan: layer 1 (layer effect + clip effect) 60.1 fps PASS; stress 11 layer 46.5 fps
+  (`comp` p95 14.11 ms FAIL, `frame` p95 22.96 ms WARN, audio/xrun sehat) — baseline terdokumentasi
+  di `docs/performance.md` §8. Versi project/rilis dinaikkan ke **0.2.0**; test 8354 assertions /
+  180 test cases (termasuk packaging aset glTF/Image node).
+

@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = '0.1.0',
+    [string]$Version = '0.2.0',
     [string]$BuildDir = '',
     [string]$OutDir = '',
     [switch]$SkipSmoke,
@@ -108,10 +108,10 @@ Copy-Item (Join-Path $repo 'docs\user-guide.md') (Join-Path $stageDir 'docs\user
 if (Test-Path (Join-Path $repo 'docs\release-checklist.md')) {
     Copy-Item (Join-Path $repo 'docs\release-checklist.md') (Join-Path $stageDir 'docs\release-checklist.md') -Force
 }
-$demoSource = Join-Path $repo 'Project\Rona Demo.rona'
+$demoSource = Join-Path $repo 'library\projects\Rona Demo V020.rona'
 if (Test-Path $demoSource) {
     New-Item -ItemType Directory -Force -Path (Join-Path $stageDir 'Project') | Out-Null
-    $demoDest = Join-Path $stageDir 'Project\Rona Demo.rona'
+    $demoDest = Join-Path $stageDir 'Project\Rona Demo V020.rona'
     $demoStaged = $false
     # Prefer the committed demo project so local edits / converted media in the working
     # tree never leak into a release archive; fall back to the working tree outside git.
@@ -121,7 +121,7 @@ if (Test-Path $demoSource) {
         try {
             $psi = New-Object System.Diagnostics.ProcessStartInfo
             $psi.FileName = $gitCmd.Source
-            $psi.Arguments = 'show "HEAD:Project/Rona Demo.rona"'
+            $psi.Arguments = 'show "HEAD:library/projects/Rona Demo V020.rona"'
             $psi.WorkingDirectory = $repo
             $psi.UseShellExecute = $false
             $psi.RedirectStandardOutput = $true
@@ -134,7 +134,7 @@ if (Test-Path $demoSource) {
                 if ($proc.ExitCode -eq 0 -and (Test-Path $tempDemo) -and (Get-Item $tempDemo).Length -gt 0) {
                     Copy-Item $tempDemo $demoDest -Force
                     $demoStaged = $true
-                    Write-Host 'Staged demo project from tracked HEAD (Project/Rona Demo.rona)'
+                    Write-Host 'Staged demo project from tracked HEAD (library/projects/Rona Demo V020.rona)'
                 }
             } finally {
                 if (-not $proc.HasExited) { try { $proc.Kill() } catch { } }
@@ -147,7 +147,7 @@ if (Test-Path $demoSource) {
     }
     if (-not $demoStaged) {
         Copy-Item $demoSource $demoDest -Force
-        Write-Host 'Staged demo project from working tree (Project/Rona Demo.rona)'
+        Write-Host 'Staged demo project from working tree (library/projects/Rona Demo V020.rona)'
     }
 }
 foreach ($dir in 'library', 'media') {
@@ -184,7 +184,7 @@ if ($SignPfx -or $SignThumbprint) {
 
 if (-not $SkipSmoke) {
     Write-Host 'Running release smoke test against staged package...'
-    & (Join-Path $repo 'scripts\smoke-release.ps1') -Exe (Join-Path $stageDir 'rona.exe') -Project (Join-Path $stageDir 'Project\Rona Demo.rona')
+    & (Join-Path $repo 'scripts\smoke-release.ps1') -Exe (Join-Path $stageDir 'rona.exe') -Project (Join-Path $stageDir 'Project\Rona Demo V020.rona')
 }
 
 Write-Host "Creating $zipPath"

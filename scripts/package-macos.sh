@@ -24,6 +24,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/PlugIns
 cp "$ROOT/installer/macos/Rona.Info.plist" "$APP/Contents/Info.plist"
 cp "$BUILD/bin/rona" "$APP/Contents/MacOS/rona"
 cp -R "$BUILD/bin/resources" "$APP/Contents/Resources/resources"
+if [ -f "$ROOT/library/projects/Rona Demo V020.rona" ]; then
+    mkdir -p "$APP/Contents/Resources/resources/projects"
+    cp "$ROOT/library/projects/Rona Demo V020.rona" \
+        "$APP/Contents/Resources/resources/projects/Rona Demo V020.rona"
+fi
 
 # Node editor helpers: live SVG-Edit bridge launcher (Python stdlib server + host page).
 mkdir -p "$APP/Contents/Resources/scripts" "$APP/Contents/Resources/tools"

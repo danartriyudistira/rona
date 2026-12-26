@@ -8,7 +8,7 @@ RONA dikembangkan untuk kebutuhan personal saya dalam berkarya dan bereksperimen
 wilayah audio visual. Software ini dibuka untuk publik agar bisa dipelajari, dicoba, dan
 dikembangkan, tetapi tetap merupakan proyek eksperimen berstatus **Early Alpha**.
 
-> **Status:** v0.1.0 — Early Alpha. Fitur inti sudah bisa dipakai, tetapi format project
+> **Status:** v0.2.0 — Early Alpha. Fitur inti sudah bisa dipakai, tetapi format project
 > dan perilaku node/ClipGraph masih bisa berubah.
 
 ![RONA - Live VJ Mixer](docs/assets/rona-screenshot.png)
@@ -64,10 +64,11 @@ for uses outside its intended personal capacity.*
 
 ## Download & menjalankan
 
-1. Download ZIP rilis `Rona-v0.1.0-win64.zip` dari GitHub Releases.
+1. Download ZIP rilis `Rona-v0.2.0-win64.zip` dari GitHub Releases.
 2. Ekstrak ke folder mana pun (tidak perlu installer).
-3. Jalankan `rona.exe`.
-4. Buka contoh project: `Project\Rona Demo.rona`.
+3. Jalankan `rona.exe`; pada instalasi baru RONA otomatis membuka project default
+   `Project\Rona Demo V020.rona` (semua modul dalam satu project).
+4. Buka `Project\Rona Demo V020.rona` lewat `File > Open...` jika ingin membukanya lagi.
 5. Buka `Settings/Preferences` (`Ctrl+,`) untuk memilih device audio jika perlu.
 
 Paket rilis sudah menyertakan runtime OBS, Qt, FFmpeg CLI, demo project, sample drum 808,
@@ -76,10 +77,12 @@ belum ditandatangani secara digital.
 
 ### macOS (Apple Silicon)
 
-1. Download `Rona-v0.1.0-macos-arm64.zip` dari GitHub Releases.
+1. Download `Rona-v0.2.0-macos-arm64.zip` dari GitHub Releases.
 2. Ekstrak, lalu buka `Rona.app` (klik kanan → `Open` saat pertama kali karena build
-   ditandatangani ad-hoc/unsigned).
-3. Buka `Project/Rona Demo.rona`; output video memakai **Syphon** (bukan Spout2).
+   ditandatangani ad-hoc/unsigned). Pada instalasi baru RONA otomatis membuka project
+   default `Rona Demo V020.rona`; file project juga tersedia sebagai aset rilis
+   `Rona-Demo-V020.rona` dan di `Project/Rona Demo V020.rona`.
+3. Output video memakai **Syphon** (bukan Spout2).
 4. Node Editor 3D modules (mesh primitive, glTF/GLB, PBR lite) memakai backend Metal.
 5. Website/Browser source (obs-browser + CEF) dan VST3/VST2 instrument/audio FX tersedia
    di paket `Rona.app` (scan folder standar `~/Library/Audio/Plug-Ins/VST3` dan
@@ -136,10 +139,12 @@ Benchmark & analisa performa: [docs/performance.md](docs/performance.md).
 
 ## Rencana pengembangan
 
-- **v0.1.0** *(sekarang)* — pondasi: clip grid, Live/Studio, clip panel, Node Editor,
-  efek, proyek `.rona`.
-- **v0.2.0** — penyempurnaan + 3D: perbaikan UX/stabilitas, engine 3D + node glTF/GLB
-  PBR, dan gate fondasi teknis menuju timeline.
+- **v0.2.0** *(sekarang)* — penyempurnaan + 3D: compositor effect per clip/layer (G6),
+  Container pinned parameters + param patch nested, MIDI Synth Macros, engine 3D + node
+  glTF/GLB PBR, project default `Rona Demo V020` yang mendemokan seluruh modul sekaligus
+  menjadi bahan benchmark, dan perbaikan stabilitas/FFT/MIDI.
+- **v0.1.0** — pondasi: clip grid, Live/Studio, clip panel, Node Editor, efek, proyek
+  `.rona`.
 - **v0.3.0** — **Timeline / Arrange**: panel Timeline berdampingan dengan Session;
   clip dari grid Session di-drag ke Timeline untuk disusun sebagai sequence
   audio-visual dengan perilaku track DAW.
