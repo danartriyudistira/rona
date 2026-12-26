@@ -1,0 +1,105 @@
+# Proposed GitHub Actions workflow for Windows (Qt 6.11.1 + core tests + OBS-ON app smoke).
+# Copy/merge into .github/workflows/ci.yml with a token that has the `workflow` scope
+# (the local OAuth token only has `gist`, `read:org`, `repo`), or paste via GitHub UI.
+
+name: CI
+
+on:
+  push:
+    branches: [ main, macos ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows-core:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6.11.1
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.11.1'
+          arch: 'win64_msvc2022_64'
+          cache: true
+
+      - name: Enable MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Bootstrap DSP dependencies (Bungee/Eigen/PFFFT)
+        shell: pwsh
+        run: ./scripts/bootstrap-audio.ps1
+
+      - name: Configure (OBS runtime off for core job)
+        shell: pwsh
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRONA_WITH_OBS=OFF -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
+
+      - name: Build core tests
+        shell: pwsh
+        run: cmake --build build --target rona-tests
+
+      - name: Run unit tests
+        shell: pwsh
+        run: ./build/bin/64bit/rona-tests.exe
+
+      - name: Run CTest (core + framework boundaries)
+        shell: pwsh
+        run: ctest --test-dir build --output-on-failure
+
+  windows-app:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Qt 6.11.1
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.11.1'
+          arch: 'win64_msvc2022_64'
+          cache: true
+
+      - name: Enable MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Bootstrap DSP dependencies (Bungee/Eigen/PFFFT)
+        shell: pwsh
+        run: ./scripts/bootstrap-audio.ps1
+
+      - name: Bootstrap OBS runtime + headers
+        shell: pwsh
+        run: ./scripts/bootstrap-obs.ps1
+
+      - name: Configure and build Rona (OBS ON, Release)
+        shell: pwsh
+        run: ./scripts/build.ps1 -Config Release -QtDir "$env:QT_ROOT_DIR"
+
+      - name: Smoke run (OBS host + platform sources)
+        shell: pwsh
+        run: |
+          $env:RONA_SMOKE = '1'
+          $env:RONA_NO_SPLASH = '1'
+          $env:RONA_CACHE_DIR = "$env:RUNNER_TEMP\rona-cache"
+          $out = "$env:RUNNER_TEMP\smoke.log"
+          $err = "$env:RUNNER_TEMP\smoke.err.log"
+          $p = Start-Process -FilePath ".\build\bin\64bit\rona.exe" -PassThru -Wait -NoNewWindow `
+            -RedirectStandardOutput $out -RedirectStandardError $err
+          $text = if (Test-Path $out) { Get-Content $out -Raw } else { '' }
+          $errText = if (Test-Path $err) { Get-Content $err -Raw } else { '' }
+          Write-Host $text
+          if ($errText) { Write-Host $errText }
+          if ($p.ExitCode -ne 0 -or $text -notmatch 'rona: obs=1' -or $text -notmatch 'composition=1') {
+            throw "Windows smoke failed (exit=$($p.ExitCode))"
+          }
+
+      - name: Upload smoke log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-app-smoke-log
+          path: |
+            ${{ runner.temp }}/smoke.log
+            ${{ runner.temp }}/smoke.err.log

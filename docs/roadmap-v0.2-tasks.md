@@ -282,12 +282,17 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
 
 ## Status implementasi Sprint 1 (26 Des 2026)
 
-- **G1.2:** `scripts/bootstrap-qt.ps1` default + `.github/workflows/ci.yml` job
-  `windows-core` memakai Qt **6.11.1**; `scripts/test-macos.sh` memakai Qt tertinggi
-  (tail -1). Job `windows-app` OBS-ON + smoke ditambahkan di CI.
-- **G1.3/G1.4:** `windows-core` menjalankan `rona-tests` + `ctest`; workflow macOS siap di
-  `scripts/ci-macos-workflow.yml` (salin ke `.github/workflows/ci-macos.yml` butuh token
-  ber-scope `workflow` atau commit via UI).
+- **G1.2 (lokal siap, push workflow pending):** `scripts/bootstrap-qt.ps1` default dan
+  README memakai Qt **6.11.1**; `scripts/test-macos.sh` memakai Qt tertinggi (tail -1).
+  Workflow CI Windows yang sudah diperbarui (Qt 6.11.1, `windows-core` + `windows-app`
+  OBS-ON smoke) disimpan di `scripts/ci-windows-workflow.yml`; `.github/workflows/ci.yml`
+  belum bisa di-push karena token OAuth lokal tidak punya scope `workflow`
+  (`refusing to allow an OAuth App to create or update workflow`). Owner perlu menyalin
+  file via commit ber-scope `workflow`/GitHub UI.
+- **G1.3/G1.4/G1.5 (siap):** workflow macOS ada di `scripts/ci-macos-workflow.yml`;
+  workflow Windows lengkap di `scripts/ci-windows-workflow.yml`. Keduanya perlu disalin
+  ke `.github/workflows/` oleh owner/token ber-scope `workflow`, lalu diverifikasi di
+  runner (terutama bootstrap OBS/Qt Windows).
 - **G4.1/G2.1/G3.1:** kontrak dikunci di `docs/arrangement-mode.md`.
 - **G3.2:** `src/rona/domain/clip_index.{h,cpp}` (`ClipIndex`, `ClipRef`,
   `ensureLayerIds`; `Layer::id` additive) + test di `tests/foundation_test.cpp`.

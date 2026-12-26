@@ -168,10 +168,10 @@ perubahan pada `MainWindow::tick()`.
 
 ## Status Sprint 1 (26 Des 2026)
 
-- [x] G1.2 bootstrap Qt Windows + CI core Qt 6.11.1 + README
-- [x] G1.3 windows-core: target rona-tests + ctest (sudah ada; Qt diperbarui)
-- [ ] G1.4 macOS workflow di `.github/workflows/` — siap di `scripts/ci-macos-workflow.yml`; push butuh token scope `workflow`
-- [x] G1.5 windows-app OBS-ON + smoke ditambahkan di CI (verifikasi runner menyusul)
+- [x] G1.2 bootstrap Qt Windows 6.11.1 + README (lokal); workflow Windows siap di `scripts/ci-windows-workflow.yml`
+- [〜] G1.2/G1.3/G1.4/G1.5 push file `.github/workflows/*` **pending owner** — token OAuth lokal tidak punya scope `workflow` (file siap: `scripts/ci-windows-workflow.yml`, `scripts/ci-macos-workflow.yml`)
+- [x] G1.3 windows-core: target rona-tests + ctest (sudah ada; Qt diperbarui di workflow siap)
+- [x] G1.5 windows-app OBS-ON + smoke disiapkan di `scripts/ci-windows-workflow.yml` (verifikasi runner menyusul)
 - [x] G5.1 daftar kondisi idle (`docs/arrangement-mode.md` §5)
 - [x] G5.2 `shouldSkipAudioBlock` + test regresi `f6dfa05`
 - [x] G4.1 peta tanggung jawab `tick()` (`docs/arrangement-mode.md` §4)

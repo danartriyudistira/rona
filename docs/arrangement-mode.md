@@ -150,5 +150,6 @@ di-refresh (fallback audio native tidak trip). Unit test regresi ada di
 | G4.2/G4.4 kerangka `SessionController` + test | ✅ (belum di-wire ke `tick()`; itu G4.3 sprint 2) |
 | G5.1/G5.2 `shouldSkipAudioBlock` + test regresi | ✅ |
 | G4.6 boundary check `src/rona/domain` | ✅ CTest `framework-boundaries` |
+| G1.2-G1.5 workflow CI `.github/workflows/` | ⏳ file siap di `scripts/ci-windows-workflow.yml` + `scripts/ci-macos-workflow.yml`; push butuh token scope `workflow`/owner |
 | G4.3 pindahkan logika `tick()`, G2.3-G2.4 integrasi audio, G3.3-G3.4 instance key/hapus, G6, G7 | ⏳ sprint berikutnya |
 | M1 v0.3 Timeline model/panel | ⏳ setelah gate G2-G4 terintegrasi |
