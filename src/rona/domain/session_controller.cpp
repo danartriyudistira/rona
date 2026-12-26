@@ -59,6 +59,11 @@ const SessionLayerState& SessionController::layerState(int layer) const {
     return states_[static_cast<size_t>(layer)];
 }
 
+void SessionController::setLayerState(int layer, const SessionLayerState& state) {
+    if (layer < 0 || layer >= layerCount()) return;
+    states_[static_cast<size_t>(layer)] = state;
+}
+
 SessionCellInfo SessionController::cellAt(int layer, int column) const {
     if (layer < 0 || layer >= layerCount() || column < 0) return {};
     const auto& cells = layers_[static_cast<size_t>(layer)].cells;
@@ -91,7 +96,7 @@ void SessionController::updateQueuedColumnIndicator() {
 }
 
 void SessionController::activateLayer(int layer, int column, uint64_t clipId, double beat,
-                                      const std::string& detail) {
+                                      const std::string& detail, bool fromColumn) {
     if (layer < 0 || layer >= layerCount()) return;
     SessionLayerState& state = states_[static_cast<size_t>(layer)];
     state.activeColumn = column;
@@ -108,6 +113,7 @@ void SessionController::activateLayer(int layer, int column, uint64_t clipId, do
     ev.clipId = clipId;
     ev.beat = beat;
     ev.detail = detail;
+    ev.fromColumn = fromColumn;
     events_.push_back(std::move(ev));
 }
 
@@ -143,7 +149,7 @@ void SessionController::applyColumnImmediate(int column, double beat) {
         const SessionCellInfo cell = cellAt(l, column);
         if (cell.hasClip) {
             if (!columnTriggerApplies(layer.ignoreColumn, cell.ignoreColumn)) continue;
-            activateLayer(l, column, cell.clipId, beat);
+            activateLayer(l, column, cell.clipId, beat, {}, true);
         } else {
             if (state.activeColumn || state.activeClipId != 0) {
                 state.activeColumn.reset();
@@ -154,6 +160,7 @@ void SessionController::applyColumnImmediate(int column, double beat) {
                 ev.type = SessionEventType::Stopped;
                 ev.layer = l;
                 ev.beat = beat;
+                ev.fromColumn = true;
                 events_.push_back(std::move(ev));
             }
         }
@@ -213,6 +220,7 @@ void SessionController::launchColumn(int column, double nowBeat) {
         ev.column = cell.hasClip ? column : -1;
         ev.clipId = cell.hasClip ? cell.clipId : 0;
         ev.beat = boundary;
+        ev.fromColumn = true;
         events_.push_back(std::move(ev));
     }
     queuedColumn_ = column;
@@ -369,7 +377,7 @@ std::vector<SessionEvent> SessionController::advance(double nowBeat) {
                     if (state.queuedTrigger)
                         applyTriggerNow(l, column, state.queuedBeat);
                     else
-                        activateLayer(l, column, cell.clipId, state.queuedBeat);
+                        activateLayer(l, column, cell.clipId, state.queuedBeat, {}, true);
                 } else {
                     stopLayerInternal(l, state.queuedBeat, SessionEventType::Stopped);
                 }

@@ -919,6 +919,15 @@ private:
                 media::SpectrumTap::instance().pushSilence(frames);
                 if (lastConsumed_.load(std::memory_order_relaxed) > 0.0)
                     lastConsumed_.store(nowSecondsImpl(), std::memory_order_relaxed);
+                // G5.3: the master beat must keep moving even while the mix is skipped;
+                // otherwise a quantised launch/trigger queued from an idle transport would
+                // wait forever for a boundary that never arrives.
+                if (!transportPaused) {
+                    transportBeat_ =
+                        blockStartBeat +
+                        static_cast<double>(frames) * (transportBpm / 60.0) / kSampleRate;
+                }
+                transportBeatPublished_.store(transportBeat_, std::memory_order_release);
             } else {
             if (scene) {
                 renderScene(*scene, mixL.data(), mixR.data(), frames, voiceL.data(),

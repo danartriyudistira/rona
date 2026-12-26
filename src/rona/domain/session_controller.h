@@ -60,6 +60,8 @@ struct SessionEvent {
     uint64_t clipId = 0;
     double beat = 0.0;
     std::string detail;
+    /// True when the event came from a column launch (UI preview does not follow columns).
+    bool fromColumn = false;
 };
 
 enum class SessionCommandKind {
@@ -118,6 +120,9 @@ public:
     std::vector<SessionEvent> advance(double nowBeat);
 
     const SessionLayerState& layerState(int layer) const;
+    /// Imports host runtime state before a command/advance (used by the v0.2 bridge in
+    /// the application window while LayerRuntime stays the render-facing mirror).
+    void setLayerState(int layer, const SessionLayerState& state);
     int activeColumn() const { return activeColumn_; }
     int queuedColumn() const { return queuedColumn_; }
     size_t pendingScheduledCommands() const { return scheduled_.size(); }
@@ -126,7 +131,7 @@ private:
     SessionCellInfo cellAt(int layer, int column) const;
     bool hasCell(int layer, int column) const;
     void activateLayer(int layer, int column, uint64_t clipId, double beat,
-                       const std::string& detail = {});
+                       const std::string& detail = {}, bool fromColumn = false);
     void stopLayerInternal(int layer, double beat, SessionEventType type);
     void applyColumnImmediate(int column, double beat);
     void applyTriggerNow(int layer, int column, double beat);

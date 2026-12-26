@@ -23,6 +23,7 @@
 #include "rona/domain/tempo.h"
 #include "rona/domain/transform.h"
 #include "rona/engine/mix_state.h"
+#include "rona/domain/session_controller.h"
 
 class QCloseEvent;
 class QAction;
@@ -156,6 +157,11 @@ private:
     void showPanelDock(QDockWidget* dock);
     /// Rebuilds the Sources list from the built-in catalogue.
     void refreshSourceList();
+    /// G4.3 bridge: SessionController owns launch/trigger/quantise decisions; LayerRuntime
+    /// (mix_.layers) remains the render-facing mirror updated from controller events.
+    void syncSessionControllerLocked();
+    void applySessionControllerEventsLocked(double beat, bool& changed, bool& triggeredNow,
+                                            bool& anyLaunched);
     /// Where a dragged panel dock/tab will land: tab with a target panel, split one side of
     /// it (exact preview rectangle), dock to a window edge, or float outside the window.
     struct DockDropTarget {
@@ -454,6 +460,7 @@ private:
 
     core::Composition comp_;
     core::BeatClock clock_;
+    core::SessionController sessionController_;
     render::MixState mix_;
     PreviewDisplay* preview_ = nullptr;
     PreviewDisplay* clipPreview_ = nullptr;

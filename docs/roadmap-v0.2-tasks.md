@@ -305,6 +305,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   hook, `scheduleAt`.
 - **G5.1/G5.2:** `src/rona/domain/audio_idle.h` (`shouldSkipAudioBlock`) dipakai
   `audio_engine.cpp`; test regresi `layerSynthNeedsRender` (`f6dfa05`).
-- **Sisa sprint 2:** G4.3 wiring `tick()` ke `SessionController`, G2.3-G2.4 integrasi
-  scheduler ke audio callback, G3.3-G3.4 `InstanceKey` + delete guard, G5.3-G5.4, G6, G7
-  smoke playback CI, lalu M1 v0.3.
+- **G4.3 (sebagian, 26 Des):** `launchColumn`, `trigger`, dan eksekusi boundary antrean
+  di `tick()` sudah memakai `SessionController` via bridge `LayerRuntime` mirror; autopilot
+  walk + `handleEndedLocked` masih di host.
+- **G5.3 (temuan & fix):** fast-path audio idle kini tetap memajukan `transportBeat_`
+  (kecuali pause) sehingga launch ber-quantise dari idle mengenai boundary; diverifikasi
+  runtime (`launch_quantise=beat` dari idle → clip aktif).
+- **Sisa sprint 2:** G4.3 sisa (autopilot/ended penuh + pengurangan `main_window.cpp`),
+  G2.3-G2.4 integrasi scheduler ke audio callback sample-accurate, G3.3-G3.4 `InstanceKey`
+  + delete guard, G5.3/G5.4 harness formal, G6, G7 smoke playback CI, lalu M1 v0.3.

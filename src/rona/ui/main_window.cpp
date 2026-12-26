@@ -6973,6 +6973,119 @@ void MainWindow::updateEdgeIndicators() {
     place(bottomIndicator_, below, false);
 }
 
+void MainWindow::syncSessionControllerLocked() {
+    const int n = static_cast<int>(comp_.layers.size());
+    sessionController_.setLayerCount(n);
+    sessionController_.setLaunchQuantise(comp_.launch_quantise);
+    sessionController_.setTransportPaused(transportPaused_);
+    if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
+    for (int l = 0; l < n; ++l) {
+        const core::Layer& layer = comp_.layers[static_cast<size_t>(l)];
+        core::SessionLayerConfig cfg;
+        cfg.ignoreColumn = layer.ignore_column;
+        cfg.cells.resize(layer.clips.size());
+        for (size_t c = 0; c < layer.clips.size(); ++c) {
+            if (!layer.clips[c]) continue;
+            const core::Clip& clip = *layer.clips[c];
+            core::SessionCellInfo& cell = cfg.cells[c];
+            cell.hasClip = true;
+            cell.clipId = clip.id;
+            cell.beatSnap = clip.beat_snap;
+            cell.ignoreColumn = clip.ignore_column;
+            cell.trigger = clip.trigger;
+            cell.playMode = clip.play_mode;
+            cell.playModeAway = clip.play_mode_away;
+            cell.autopilot = clip.autopilot;
+        }
+        sessionController_.configureLayer(l, std::move(cfg));
+        core::SessionLayerState st;
+        if (l < static_cast<int>(mix_.layers.size())) {
+            const auto& rt = mix_.layers[static_cast<size_t>(l)];
+            if (rt.active)
+                st.activeColumn = static_cast<int>(*rt.active);
+            st.activeClipId = rt.clip_id;
+            st.generation = rt.generation;
+            if (rt.queued) st.queuedColumn = static_cast<int>(*rt.queued);
+            st.queuedBeat = rt.queued_beat;
+            st.queuedClear = rt.queuedClear;
+            const bool columnQueued =
+                mix_.queuedColumn >= 0 && rt.queued &&
+                static_cast<int>(*rt.queued) == mix_.queuedColumn;
+            st.queuedTrigger = (rt.queued || rt.queuedClear) && !columnQueued;
+            st.error = l < static_cast<int>(errorColumn_.size()) &&
+                       errorColumn_[static_cast<size_t>(l)].has_value();
+        }
+        sessionController_.setLayerState(l, st);
+    }
+}
+
+void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
+                                                    bool& triggeredNow, bool& anyLaunched) {
+    const auto events = sessionController_.advance(beat);
+    const int n = sessionController_.layerCount();
+    if (static_cast<int>(mix_.layers.size()) < n) mix_.layers.resize(static_cast<size_t>(n));
+    for (int l = 0; l < n; ++l) {
+        if (l >= static_cast<int>(mix_.layers.size())) break;
+        auto& rt = mix_.layers[static_cast<size_t>(l)];
+        const auto& st = sessionController_.layerState(l);
+        if (st.generation != rt.generation) {
+            const bool nowActive = st.activeColumn.has_value();
+            rt.active = nowActive ? std::optional<size_t>(static_cast<size_t>(*st.activeColumn))
+                                  : std::nullopt;
+            rt.active_deck = nowActive ? comp_.current_deck : render::kNoActiveDeck;
+            rt.clip_id = st.activeClipId;
+            rt.generation = st.generation;
+            rt.active_since = time_;
+            changed = true;
+            if (nowActive) triggeredNow = true;
+        }
+        rt.queued = st.queuedColumn
+                        ? std::optional<size_t>(static_cast<size_t>(*st.queuedColumn))
+                        : std::nullopt;
+        rt.queuedClear = st.queuedClear;
+        rt.queued_beat = st.queuedBeat;
+        if (l < static_cast<int>(errorColumn_.size()) && !st.error)
+            errorColumn_[static_cast<size_t>(l)].reset();
+    }
+    mix_.activeColumn = sessionController_.activeColumn();
+    mix_.queuedColumn = sessionController_.queuedColumn();
+    mix_.queuedColumnBeat = 0.0;
+    if (mix_.queuedColumn >= 0) {
+        for (int l = 0; l < n; ++l) {
+            const auto& st = sessionController_.layerState(l);
+            if ((st.queuedColumn && *st.queuedColumn == mix_.queuedColumn) || st.queuedClear) {
+                mix_.queuedColumnBeat = st.queuedBeat;
+                break;
+            }
+        }
+    }
+    for (const auto& ev : events) {
+        switch (ev.type) {
+            case core::SessionEventType::Launched:
+                if (ev.layer >= 0 && ev.layer < static_cast<int>(errorColumn_.size()))
+                    errorColumn_[static_cast<size_t>(ev.layer)].reset();
+                if (!ev.fromColumn && ev.column >= 0)
+                    setPreview(ev.layer, ev.column);
+                triggeredNow = true;
+                changed = true;
+                anyLaunched = true;
+                break;
+            case core::SessionEventType::Stopped:
+            case core::SessionEventType::ClearedLayer:
+                if (ev.layer >= 0 && ev.layer < static_cast<int>(errorColumn_.size()))
+                    errorColumn_[static_cast<size_t>(ev.layer)].reset();
+                triggeredNow = true;
+                changed = true;
+                break;
+            case core::SessionEventType::Queued:
+            case core::SessionEventType::Ended:
+            case core::SessionEventType::Error:
+                changed = true;
+                break;
+        }
+    }
+}
+
 void MainWindow::applyColumnLocked(int column) {
     if (column < 0) return;
     for (size_t l = 0; l < comp_.layers.size(); ++l) {
@@ -7201,6 +7314,7 @@ void MainWindow::tick() {
     int activeCount = 0;
     int queuedCount = 0;
     bool triggeredNow = false;
+    bool anyLaunched = false;
     bool previewActive = false;
     bool keepDisplaysAwake = false;
 
@@ -7236,30 +7350,12 @@ void MainWindow::tick() {
             }
         }
 
-        if (!transportPaused_ && mix_.queuedColumn >= 0 &&
-            clock_.beat() >= mix_.queuedColumnBeat) {
-            applyColumnLocked(mix_.queuedColumn);
-            changed = true;
-            triggeredNow = true;
-        }
-
+        // G4.3 bridge: SessionController owns launch/trigger/quantise/queue decisions and
+        // boundary execution; LayerRuntime is updated from its events below.
+        syncSessionControllerLocked();
+        applySessionControllerEventsLocked(clock_.beat(), changed, triggeredNow, anyLaunched);
         for (size_t l = 0; l < mix_.layers.size(); ++l) {
-            auto& rt = mix_.layers[l];
-            if (!transportPaused_ && rt.queuedClear && clock_.beat() >= rt.queued_beat) {
-                rt.active.reset();
-                rt.active_deck = render::kNoActiveDeck;
-                rt.clip_id = 0;
-                rt.generation++;
-                rt.queuedClear = false;
-                changed = true;
-                triggeredNow = true;
-            } else if (!transportPaused_ && rt.queued && clock_.beat() >= rt.queued_beat) {
-                const int column = static_cast<int>(*rt.queued);
-                applyTriggerLocked(static_cast<int>(l), column);
-                setPreview(static_cast<int>(l), column);
-                changed = true;
-                triggeredNow = true;
-            }
+            const auto& rt = mix_.layers[l];
             activeCount += rt.active ? 1 : 0;
             queuedCount += (rt.queued || rt.queuedClear) ? 1 : 0;
         }
@@ -20380,30 +20476,14 @@ void MainWindow::trigger(int layer, int column) {
         if (column < 0 || column >= static_cast<int>(clips.size())) return;
         lastLayerColumn_[static_cast<size_t>(layer)] = column;
 
-        cancelQueuesLocked();
-        mix_.activeColumn = -1;
-
-        if (!clips[column]) {
-            auto& rt = mix_.layers[layer];
-            rt.active.reset();
-            rt.active_deck = render::kNoActiveDeck;
-            rt.clip_id = 0;
-            rt.generation++;
-            rt.queued.reset();
-            rt.queuedClear = false;
-            errorColumn_[layer].reset();
-        } else if (clips[column]->beat_snap < 0 ||
-                   (comp_.launch_quantise == core::LaunchQuantise::Off &&
-                    clips[column]->beat_snap == 0)) {
-            applyTriggerLocked(layer, column);
-        } else {
-            queued = true;
-            auto& rt = mix_.layers[layer];
-            rt.queued = static_cast<size_t>(column);
-            rt.queued_beat = clips[column]->beat_snap > 0
-                                 ? clipSnapBoundary(clock_.beat(), clips[column]->beat_snap)
-                                 : core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
-        }
+        syncSessionControllerLocked();
+        sessionController_.triggerCell(layer, column, clock_.beat());
+        bool changed = false;
+        bool triggeredNow = false;
+        bool anyLaunched = false;
+        applySessionControllerEventsLocked(clock_.beat(), changed, triggeredNow, anyLaunched);
+        const auto& st = sessionController_.layerState(layer);
+        queued = st.queuedColumn.has_value() || st.queuedClear;
 
         // A trigger is a switch: the preview follows it immediately, and Studio applies the
         // result to the program right away. Only the separate preview hit target stays private.
@@ -20456,41 +20536,24 @@ void MainWindow::applyTriggerLocked(int layer, int column) {
     errorColumn_[layer].reset();
 }
 void MainWindow::launchColumn(int column) {
+    bool triggeredNow = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (column < 0 || column >= static_cast<int>(comp_.columns.size())) return;
         if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
         selectedColumn_ = column;
 
-        if (comp_.launch_quantise == core::LaunchQuantise::Off) {
-            applyColumnLocked(column);
-            if (!liveMode_) render::takeProgram(mix_);
-        } else {
-            const double boundary =
-                core::next_launch_beat(clock_.beat(), comp_.launch_quantise);
-            for (size_t l = 0; l < comp_.layers.size(); ++l) {
-                auto& rt = mix_.layers[l];
-                const auto& clips = comp_.layers[l].clips;
-                rt.queued.reset();
-                rt.queuedClear = false;
-                if (comp_.layers[l].ignore_column == 1) continue;
-                if (column < static_cast<int>(clips.size()) && clips[column]) {
-                    if (!core::columnTriggerApplies(comp_.layers[l].ignore_column,
-                                                    clips[column]->ignore_column))
-                        continue;
-                    rt.queued = static_cast<size_t>(column);
-                } else {
-                    rt.queuedClear = true;
-                }
-                rt.queued_beat = boundary;
-            }
-            mix_.queuedColumn = column;
-            mix_.queuedColumnBeat = boundary;
-        }
+        syncSessionControllerLocked();
+        sessionController_.launchColumn(column, clock_.beat());
+        bool changed = false;
+        bool anyLaunched = false;
+        applySessionControllerEventsLocked(clock_.beat(), changed, triggeredNow, anyLaunched);
+        if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
     }
     refreshGrid();
     syncResolumeLink();
 }
+
 void MainWindow::clearLayer(int layer) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);

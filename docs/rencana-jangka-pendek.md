@@ -181,4 +181,5 @@ perubahan pada `MainWindow::tick()`.
 - [x] G4.6 boundary check `src/rona/domain`
 - [x] G4.2/G4.4 kerangka `SessionController` + unit test
 - [x] G2.2 `TransportScheduler` murni + unit test
-- [ ] G4.3/G2.3-G2.4 wiring `tick()` dan scheduler audio (sprint 2)
+- [〜] G4.3 bridge launch/trigger/queue ke `SessionController` sudah aktif; sisa autopilot/ended + G2.3-G2.4 scheduler audio sample-accurate (sprint 2)
+- [x] G5.3 temuan idle beat: `transportBeat_` tetap maju di fast-path idle (kecuali pause); launch ber-quantise dari idle sudah terverifikasi

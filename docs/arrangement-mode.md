@@ -153,3 +153,24 @@ di-refresh (fallback audio native tidak trip). Unit test regresi ada di
 | G1.2-G1.5 workflow CI `.github/workflows/` | ⏳ file siap di `scripts/ci-windows-workflow.yml` + `scripts/ci-macos-workflow.yml`; push butuh token scope `workflow`/owner |
 | G4.3 pindahkan logika `tick()`, G2.3-G2.4 integrasi audio, G3.3-G3.4 instance key/hapus, G6, G7 | ⏳ sprint berikutnya |
 | M1 v0.3 Timeline model/panel | ⏳ setelah gate G2-G4 terintegrasi |
+
+
+## 7. Kemajuan Sprint 2 (G4.3 bridge & G5.3)
+
+- **G4.3 (sebagian):** jalur launch/trigger/queue Session di `MainWindow` kini didelegasikan
+  ke `SessionController` melalui bridge `syncSessionControllerLocked()` /
+  `applySessionControllerEventsLocked()`:
+  - `launchColumn`, `trigger`, dan eksekusi boundary antrean di `tick()` memakai
+    controller (flash quantise beat/bar, toggle, empty-column eject, preview/take tetap di
+    host); `LayerRuntime` (`mix_.layers`) tetap mirror render-facing dan disinkronkan dari
+    event/state controller. `applyColumnLocked`/`applyTriggerLocked` lama tetap ada sebagai
+    low-level helper untuk jalur lain (MIDI/autopilot/direct hooks).
+  - **Belum pindah:** walk autopilot dan `handleEndedLocked` masih di host (state
+    disinkronkan balik ke controller tiap tick); wiring penuh + pengurangan `main_window.cpp`
+    adalah sisa G4.3/G4.5.
+- **G5.3/G5.4 temuan runtime:** saat transport idle, fast-path `AudioEngine` melewati
+  update `transportBeat_`, sehingga launch/trigger ber-quantise dari kondisi idle tidak
+  pernah mencapai boundary. Diperbaiki: fast-path idle tetap memajukan `transportBeat_`
+  (kecuali `transportPaused`) dan mempublikasikannya. Diverifikasi runtime: project
+  `launch_quantise=beat` dari idle → clip aktif di boundary berikutnya (`out clip=1` di
+  audio.log). Pause tetap membekukan beat.
