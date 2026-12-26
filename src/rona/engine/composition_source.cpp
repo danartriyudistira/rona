@@ -1880,14 +1880,28 @@ void reorderLayers(CompositionStub* ctx) {
 /// the right cadence wiring.
 std::string effectiveSourceKey(const core::Clip& clip) {
     if (clipHasSplitMediaGraph(clip) && clipGraphUsesNodeVisuals(clip)) {
-        // The node-graph video source identity includes the derived visual graph, so any
-        // node/effect edit recreates the source with the new chain. Canonical Transform
-        // params and the pinned-parameter list are excluded: those are pushed as lightweight
-        // param patches, so dragging a transform slider never recreates the source/decoder.
+        // Source identity covers topology/types/cables/node-data only. Scalar node params,
+        // layout positions and the pinned list are pushed as lightweight param patches, so
+        // dragging Transform / 3D light-camera-material / visual FX sliders never recreates
+        // the source (which would reload glTF assets and reset animation time). Non-scalar
+        // params stay in the signature as a safe fallback.
         core::NodeGraph g = clip.clip_graph->graph;
         g.exposed.clear();
+        g.view = {};
         for (core::NodeGraphNode& node : g.nodes) {
-            if (core::clipGraphNodeIsClipTransform(node)) node.params = core::json::object();
+            node.x = 0.0f;
+            node.y = 0.0f;
+            node.width = 0.0f;
+            node.height = 0.0f;
+            core::json remaining = core::json::object();
+            if (node.params.is_object()) {
+                for (auto it = node.params.begin(); it != node.params.end(); ++it) {
+                    const core::json& value = it.value();
+                    if (!value.is_number() && !value.is_boolean() && !value.is_string())
+                        remaining[it.key()] = value;
+                }
+            }
+            node.params = std::move(remaining);
         }
         const std::string graph = g.toJson().dump();
         uint64_t hash = 1469598103934665603ull;

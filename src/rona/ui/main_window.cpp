@@ -357,6 +357,42 @@ void audioLog(const char* format, ...) {
     std::fflush(file);
 }
 
+/// Builds a NodeGraphSource `param_patch` JSON between two graph snapshots when only
+/// scalar node parameters changed. Returns empty when topology, node data, or a
+/// non-scalar parameter changed, letting the caller fall back to a source recreate.
+std::string nodeParamPatchBetween(const core::NodeGraph& before, const core::NodeGraph& after) {
+    if (before.cables != after.cables) return {};
+    if (before.nodes.size() != after.nodes.size()) return {};
+    for (const core::NodeGraphNode& oldNode : before.nodes) {
+        const core::NodeGraphNode* newNode = after.findNode(oldNode.id);
+        if (!newNode || newNode->type != oldNode.type || newNode->data != oldNode.data)
+            return {};
+    }
+    core::json patch = core::json::object();
+    for (const core::NodeGraphNode& newNode : after.nodes) {
+        const core::NodeGraphNode* oldNode = before.findNode(newNode.id);
+        if (!oldNode) return {};
+        const core::json& oldParams =
+            oldNode->params.is_object() ? oldNode->params : core::json::object();
+        const core::json& newParams =
+            newNode.params.is_object() ? newNode.params : core::json::object();
+        if (oldParams == newParams) continue;
+        core::json changed = core::json::object();
+        for (auto it = newParams.begin(); it != newParams.end(); ++it) {
+            if (!it.value().is_number() && !it.value().is_boolean() && !it.value().is_string())
+                return {};
+            if (!oldParams.contains(it.key()) || oldParams[it.key()] != it.value())
+                changed[it.key()] = it.value();
+        }
+        for (auto it = oldParams.begin(); it != oldParams.end(); ++it) {
+            if (!newParams.contains(it.key())) return {};
+        }
+        if (!changed.empty()) patch[std::to_string(newNode.id)] = std::move(changed);
+    }
+    if (patch.empty()) return {};
+    return patch.dump();
+}
+
 struct ClipBlendEntry {
     const char* label;
     core::BlendMode mode;
@@ -13964,8 +14000,8 @@ void MainWindow::openNodeEditor(int layer, int column) {
             bool transformEdited = false;
             bool pushMediaRange = false;
             bool pushSourceUpdate = false;
-            bool pushTransformPatch = false;
-            std::string transformPatchText;
+            bool pushParamPatch = false;
+            std::string paramPatchText;
             int patchWidth = comp_.width;
             int patchHeight = comp_.height;
             int patchSpeed = 100;
@@ -13999,15 +14035,15 @@ void MainWindow::openNodeEditor(int layer, int column) {
                             oldScaleX != slot->scale_x || oldScaleY != slot->scale_y ||
                             oldRotZ != slot->rotation_z || oldAnchorX != slot->anchor_x ||
                             oldAnchorY != slot->anchor_y;
-                        if (transformEdited && core::clipGraphUsesNodeVisuals(*slot)) {
-                            if (const core::NodeGraphNode* xf =
-                                    core::clipGraphClipTransformNode(
-                                        slot->clip_graph->graph)) {
-                                core::json patch = core::json::object();
-                                patch[std::to_string(xf->id)] =
-                                    xf->params.is_object() ? xf->params : core::json::object();
-                                transformPatchText = patch.dump();
-                                pushTransformPatch = true;
+                        if (core::clipGraphUsesNodeVisuals(*slot)) {
+                            // Any edited node parameter (Transform, 3D light/camera/material,
+                            // visual FX, etc.) travels as a lightweight param_patch; the
+                            // source is only recreated when topology or node data changed.
+                            const std::string patchText = nodeParamPatchBetween(
+                                previousGraph, slot->clip_graph->graph);
+                            if (!patchText.empty()) {
+                                paramPatchText = patchText;
+                                pushParamPatch = true;
                                 if (slot->source.contains("settings") &&
                                     slot->source["settings"].is_object()) {
                                     patchWidth = slot->source["settings"].value(
@@ -14076,9 +14112,9 @@ void MainWindow::openNodeEditor(int layer, int column) {
                 update.settings = std::move(mediaSettings);
                 render::sendSourceUpdate(mix_, std::move(update));
             }
-            if (pushTransformPatch) {
+            if (pushParamPatch) {
                 core::json settings = core::json::object();
-                settings["param_patch"] = transformPatchText;
+                settings["param_patch"] = paramPatchText;
                 settings["width"] = patchWidth;
                 settings["height"] = patchHeight;
                 settings["speed_percent"] = patchSpeed;
@@ -17672,17 +17708,16 @@ void MainWindow::rebuildInspector() {
                 clipId = target.id;
                 if (target.clip_graph && core::clipHasSplitMediaGraph(target) &&
                     target.clip_graph->kind == "clip_graph") {
+                    const core::NodeGraph beforeGraph = target.clip_graph->graph;
                     mutate(target.clip_graph->graph);
                     core::syncClipFromClipGraph(target);
                     if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
                         mix_.preview.clip = target;
                     if (core::clipGraphUsesNodeVisuals(target)) {
-                        if (const core::NodeGraphNode* xf =
-                                core::clipGraphClipTransformNode(target.clip_graph->graph)) {
-                            core::json patch = core::json::object();
-                            patch[std::to_string(xf->id)] =
-                                xf->params.is_object() ? xf->params : core::json::object();
-                            patchText = patch.dump();
+                        const std::string changed = nodeParamPatchBetween(
+                            beforeGraph, target.clip_graph->graph);
+                        if (!changed.empty()) {
+                            patchText = changed;
                             sendParamPatch = true;
                         }
                     }
@@ -17834,6 +17869,7 @@ void MainWindow::rebuildInspector() {
                                     static_cast<double>(combo->itemData(index).toInt())));
                             });
                             addRow(paramBody, QStringLiteral("Clip"), combo);
+                            ++pinned;
                             continue;
                         }
                     }
@@ -18044,6 +18080,34 @@ void MainWindow::rebuildInspector() {
     InspectorSection* paramSection = addSection(QStringLiteral("Parameters"), true);
     paramSection->setVisible(false);
     QVBoxLayout* paramBody = paramSection->body();
+
+    // Canonical graph for Clip > Parameters: a ClipGraph's graph wins for every clip whose
+    // visual chain renders through it (media clips are handled above), including pure MIDI
+    // clips with 3D/visual nodes. Native rona_nodes clips without visual ClipGraph still
+    // read their source.settings.graph.
+    core::NodeGraph pinnedGraph;
+    bool pinnedGraphReady = false;
+    if (clip.clip_graph && core::clipHasSplitMediaGraph(clip) &&
+        clip.clip_graph->kind == "clip_graph") {
+        const bool sourceGraphCanonical =
+            sourceId == QStringLiteral("rona_nodes") && settings.contains("graph") &&
+            !core::clipGraphUsesNodeVisuals(clip);
+        if (!sourceGraphCanonical) {
+            pinnedGraph = clip.clip_graph->graph;
+            pinnedGraphReady = true;
+        }
+    }
+    if (!pinnedGraphReady && sourceId == QStringLiteral("rona_nodes") &&
+        settings.contains("graph")) {
+        if (settings["graph"].is_object()) {
+            pinnedGraph = core::NodeGraph::fromJson(settings["graph"]);
+        } else if (settings["graph"].is_string()) {
+            const core::json parsed = core::json::parse(
+                settings["graph"].get<std::string>(), nullptr, false);
+            if (!parsed.is_discarded()) pinnedGraph = core::NodeGraph::fromJson(parsed);
+        }
+        pinnedGraphReady = true;
+    }
 
     // The Transform controls are built into the Transform card of the unified effect stack
     // below, so effects and Transform share one drag-reorderable pipeline.
@@ -18813,21 +18877,6 @@ void MainWindow::rebuildInspector() {
         src->addWidget(savePresetButton);
         addInt(src, QStringLiteral("Width"), "width", 1280, 16, 4096);
         addInt(src, QStringLiteral("Height"), "height", 720, 16, 4096);
-
-        core::NodeGraph graph;
-        if (settings.contains("graph")) {
-            if (settings["graph"].is_object()) {
-                graph = core::NodeGraph::fromJson(settings["graph"]);
-            } else if (settings["graph"].is_string()) {
-                const core::json parsed = core::json::parse(
-                    settings["graph"].get<std::string>(), nullptr, false);
-                if (!parsed.is_discarded()) graph = core::NodeGraph::fromJson(parsed);
-            }
-        }
-        if (!graph.exposed.empty()) {
-            const int pinned = buildPinnedParamControls(paramBody, clip, graph);
-            paramSection->setVisible(pinned > 0);
-        }
     } else if (platform_sources::isAudioInput(sourceId.toStdString())) {
         addText(src, QStringLiteral("Device ID"), "device_id", QString());
         const AudioPreferences& audio = Preferences::instance().audio;
@@ -18863,9 +18912,27 @@ void MainWindow::rebuildInspector() {
                      applySetting("local_file", file.toStdString());
                  });
         addText(src, QStringLiteral("File"), "local_file", QString());
+    } else if (clip.clip_graph && core::clipHasSplitMediaGraph(clip) &&
+               clip.clip_graph->kind == "clip_graph") {
+        addNote(src, QStringLiteral(
+            "Node-composition clip. Pin parameters with the checkbox in the Node Editor "
+            "to show their sliders in Parameters."));
+        auto* edit = new QPushButton(QStringLiteral("Edit Nodes..."), clipBody_);
+        ui::applyStoredStyle(edit, QStringLiteral(
+            "QPushButton{background:#132320;border:1px solid #80FFD2;border-radius:4px;"
+            "color:#80FFD2;font-weight:600;padding:5px;}"
+            "QPushButton:hover{background:#17302B;}"));
+        connect(edit, &QPushButton::clicked, this,
+                [this, layer, column] { openNodeEditor(layer, column); });
+        src->addWidget(edit);
     } else {
         addNote(src, QStringLiteral("No editor yet for %1")
                          .arg(sourceId.isEmpty() ? type : sourceId));
+    }
+
+    if (pinnedGraphReady && !pinnedGraph.exposed.empty()) {
+        const int pinned = buildPinnedParamControls(paramBody, clip, pinnedGraph);
+        paramSection->setVisible(pinned > 0);
     }
 
     // Non-media sources (node generators, Test Card, MIDI, text, browser, solid, ...) have

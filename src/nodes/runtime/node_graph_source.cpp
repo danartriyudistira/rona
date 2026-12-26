@@ -4734,6 +4734,12 @@ void applyParamPatch(NodeGraphSource* data, const std::string& text) {
                 } else if (value.is_boolean()) {
                     node->params[paramIt.key()] = value.get<bool>();
                     anyChanged = true;
+                } else if (value.is_string()) {
+                    // Choice/text/color params (e.g. 3D tone-map, clear color, glTF path)
+                    // are evaluated from node.params at render time, so a string patch
+                    // applies without recreating the source.
+                    node->params[paramIt.key()] = value.get<std::string>();
+                    anyChanged = true;
                 }
             }
         }

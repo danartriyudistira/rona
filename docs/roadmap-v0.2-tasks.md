@@ -381,3 +381,17 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   diserialisasi untuk kompatibilitas); (6) `FftAnalyzer::analyzeWindow()` kini benar-benar
   unsmoothed dan komentar rentang band diperbaiki (Low 46.9–234.4 Hz, Mid 281–2484 Hz,
   High 2531–16500 Hz). Test 8341 assertions / 178 test cases.
+
+- **Audit pin parameter / slider Clip panel (26 Des):** (1) clip non-media dengan
+  `clip_graph` visual (mis. pure MIDI clip + 3D composite `gltf_mesh/geo3d/camera3d/light3d/
+  render3d/transform`) sebelumnya tidak pernah membangun `Clip > Parameters` karena panel
+  hanya membaca `source.settings.graph` untuk `rona_nodes` dan `clip_graph` hanya untuk media
+  clip; kini graph kanonik ClipGraph dipakai untuk semua tipe clip dan section Parameters
+  menampilkan slider yang di-pin, plus tombol **Edit Nodes...** di Source. (2) Pin pada
+  dropdown animasi `gltf_mesh` tidak menambah hitungan `pinned` sehingga section bisa
+  tersembunyi bila hanya parameter itu yang di-pin — diperbaiki. (3) Edit parameter node
+  visual/3D lewat slider Clip panel atau Node Editor kini memakai `param_patch` umum (angka,
+  bool, string/choice/color) tanpa recreate source; identitas source ClipGraph hanya
+  memperhitungkan topologi/tipe/data/cable (bukan params/layout/pan), sehingga drag slider
+  tidak me-reload glTF atau mereset waktu animasi. `applyParamPatch` menerima parameter string.
+  Test 8341 assertions / 178 test cases.
