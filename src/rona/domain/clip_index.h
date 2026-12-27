@@ -9,15 +9,18 @@
 
 namespace rona::core {
 
-/// One in-memory reference to a clip: a Session grid slot or a Deck slot.
+/// One in-memory reference to a clip: a Session grid slot, a Deck slot or a Timeline
+/// placement.
 struct ClipRef {
     uint64_t clipId = 0;
     uint64_t layerId = 0; ///< stable Layer::id when assigned; 0 for legacy/deck refs
     int layerIndex = -1;  ///< Session layer row; -1 for deck refs
     int slot = -1;        ///< column slot inside the layer row / deck row
     int deckIndex = -1;   ///< -1 for Session grid; >=0 for Deck::clips
+    uint64_t placementId = 0; ///< non-zero for a Timeline placement reference
 
     bool inDeck() const { return deckIndex >= 0; }
+    bool inTimeline() const { return placementId != 0; }
     bool operator==(const ClipRef&) const = default;
 };
 

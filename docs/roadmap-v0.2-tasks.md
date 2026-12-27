@@ -462,3 +462,10 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   memprioritaskan graph baru bila teks graph berubah (compile + reset `lastParamPatch`),
   baru fallback ke patch bila graph sama/tidak ada. Test 8477 assertions / 186 test cases.
 
+- **Audit bug M1/pool (27 Des):** (1) `ClipIndex` kini menghitung referensi placement
+  Timeline (grid + dek + timeline) sehingga delete guard G3.4 tidak membiarkan clip yang
+  masih dipakai Timeline terhapus; `findClipById`/`uniqueClipId` juga mengenal clip pool
+  (`Composition::clips`) walau tidak ada di grid/dek. (2) Loader proyek memeriksa
+  `formatVersion`/`compatibility.minReader` secara aman (angka/string) dan menolak format
+  > 3 tanpa exception. Test **8494 assertions / 187 test cases**, `ctest` 2/2.
+

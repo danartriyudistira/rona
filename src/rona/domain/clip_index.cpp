@@ -21,7 +21,10 @@ ClipIndex::ClipIndex(const Composition& composition) : composition_(&composition
 
 const Clip* ClipIndex::findClipById(uint64_t id) const {
     const auto it = clips_.find(id);
-    return it == clips_.end() ? nullptr : it->second;
+    if (it != clips_.end()) return it->second;
+    if (!composition_) return nullptr;
+    const auto pooled = composition_->clips.find(id);
+    return pooled == composition_->clips.end() ? nullptr : &pooled->second;
 }
 
 const Layer* ClipIndex::findLayerById(uint64_t id) const {
@@ -68,6 +71,19 @@ std::vector<ClipRef> ClipIndex::collectClipRefs() const {
             }
         }
     }
+    // Timeline placements also hold references: deleting/replacing a Session clip that is
+    // still placed on the Timeline must be blocked/confirmed by the G3.4 delete guard.
+    for (const Placement& placement : composition_->timeline.placements) {
+        if (placement.clipId == 0) continue;
+        ClipRef ref;
+        ref.clipId = placement.clipId;
+        ref.layerId = placement.layerId;
+        ref.layerIndex = findLayerIndexById(placement.layerId);
+        ref.slot = -1;
+        ref.deckIndex = -1;
+        ref.placementId = placement.id;
+        refs.push_back(ref);
+    }
     return refs;
 }
 
@@ -79,7 +95,11 @@ std::vector<ClipRef> ClipIndex::referencesTo(uint64_t clipId) const {
 }
 
 bool ClipIndex::isReferenced(uint64_t clipId) const {
-    return clips_.find(clipId) != clips_.end();
+    if (clips_.find(clipId) != clips_.end()) return true;
+    if (!composition_) return false;
+    for (const Placement& placement : composition_->timeline.placements)
+        if (placement.clipId == clipId) return true;
+    return false;
 }
 
 int ClipIndex::referenceCount(uint64_t clipId) const {
@@ -104,10 +124,14 @@ bool ClipIndex::canDeleteReference(const ClipRef& leaving) const {
 }
 
 uint64_t ClipIndex::uniqueClipId(uint64_t preferred) const {
-    if (preferred != 0 && clips_.find(preferred) == clips_.end()) return preferred;
+    auto used = [&](uint64_t id) {
+        if (clips_.find(id) != clips_.end()) return true;
+        return composition_ && composition_->clips.find(id) != composition_->clips.end();
+    };
+    if (preferred != 0 && !used(preferred)) return preferred;
     uint64_t candidate = 1;
     if (composition_ && composition_->next_id > candidate) candidate = composition_->next_id;
-    while (clips_.find(candidate) != clips_.end()) ++candidate;
+    while (used(candidate)) ++candidate;
     return candidate;
 }
 

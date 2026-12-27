@@ -947,3 +947,55 @@ TEST_CASE("Dropped glTF becomes a valid 3D node composition clip") {
         if (exposed.node == transform->id && exposed.key == "pos_x") hasTransformPin = true;
     CHECK(hasTransformPin);
 }
+
+TEST_CASE("ClipIndex counts Timeline placement refs and pool clips for guards") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(1);
+    ensureLayerIds(comp);
+    Clip a;
+    a.id = 40;
+    a.name = "Timeline clip";
+    comp.layers[0].clips[0] = a;
+    comp.clips[40] = a; // pool definition not required to be in grid
+    Clip pooledOnly;
+    pooledOnly.id = 77;
+    pooledOnly.name = "Pool only";
+    comp.clips[77] = pooledOnly;
+    comp.timeline.placements.push_back(
+        Placement{9, 40, comp.layers[0].id, 0, 1920, 0, false, "A"});
+    comp.timeline.placements.push_back(
+        Placement{10, 40, comp.layers[0].id, 1920, 1920, 0, false, "B"});
+    comp.next_id = 100;
+
+    ClipIndex index(comp);
+    CHECK(index.findClipById(77) != nullptr);
+    CHECK(index.findClipById(77)->name == "Pool only");
+    CHECK(index.referenceCount(40) == 3); // grid slot + 2 timeline placements
+    CHECK(index.isReferenced(40));
+    const auto refs = index.collectClipRefs();
+    CHECK(refs.size() == 3);
+    int timelineRefs = 0;
+    for (const ClipRef& ref : refs)
+        if (ref.inTimeline()) {
+            ++timelineRefs;
+            CHECK(ref.layerId == comp.layers[0].id);
+            CHECK(ref.deckIndex == -1);
+            CHECK(ref.slot == -1);
+        }
+    CHECK(timelineRefs == 2);
+
+    ClipRef gridRef;
+    gridRef.clipId = 40;
+    gridRef.layerId = comp.layers[0].id;
+    gridRef.layerIndex = 0;
+    gridRef.slot = 0;
+    CHECK_FALSE(index.canDeleteReference(gridRef)); // still referenced by Timeline
+
+    // Clearing both Timeline placements releases the grid reference.
+    comp.timeline.placements.clear();
+    ClipIndex after = ClipIndex(comp);
+    CHECK(after.canDeleteReference(gridRef));
+    CHECK_FALSE(after.isReferenced(77)); // pool-only definition is not a placement ref
+    CHECK(after.uniqueClipId(77) != 77); // but its id is never reused
+    CHECK(after.uniqueClipId(40) == 100);
+}

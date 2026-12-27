@@ -562,10 +562,28 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
     {
         const json manifest = json::parse(manifestText, nullptr, false);
         if (!manifest.is_discarded() && manifest.is_object()) {
-            const int formatVersion = manifest.value("formatVersion", 2);
-            if (formatVersion > 3) {
+            auto readVersion = [](const json& object, const char* key, int fallback) {
+                const auto it = object.find(key);
+                if (it == object.end() || it->is_null()) return fallback;
+                if (it->is_number_integer()) return it->get<int>();
+                if (it->is_string()) {
+                    try {
+                        return std::stoi(it->get<std::string>());
+                    } catch (...) {
+                        return fallback;
+                    }
+                }
+                return fallback;
+            };
+            const int formatVersion = readVersion(manifest, "formatVersion", 2);
+            int minReader = 2;
+            if (const auto compat = manifest.find("compatibility");
+                compat != manifest.end() && compat->is_object())
+                minReader = readVersion(*compat, "minReader", 2);
+            if (formatVersion > 3 || minReader > 3) {
                 result.error = "project format version " + std::to_string(formatVersion) +
-                               " is newer than supported (max 3)";
+                               " (minReader " + std::to_string(minReader) +
+                               ") is newer than supported (max 3)";
                 mz_zip_reader_end(&zip);
                 return result;
             }
