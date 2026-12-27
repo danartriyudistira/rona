@@ -306,6 +306,138 @@ TEST_CASE("clip thumbnails round-trip inside the project package") {
     fs::remove_all(dir, ec);
 }
 
+TEST_CASE("project media defaults to reference with pack, unpack and cleanup") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-media-storage-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path mediaA = dir / "clip-a.bin";
+    const fs::path mediaB = dir / "clip-b.bin";
+    {
+        std::ofstream a(mediaA, std::ios::binary);
+        a << std::string(4096, 'A');
+        std::ofstream b(mediaB, std::ios::binary);
+        b << std::string(2048, 'B');
+    }
+
+    auto comp = Composition::create_default();
+    Clip clipA;
+    clipA.id = 1;
+    clipA.name = "A";
+    clipA.source = json{{"type", "obs"},
+                        {"id", "ffmpeg_source"},
+                        {"settings", {{"local_file", mediaA.string()}}}};
+    Clip clipB = clipA;
+    clipB.id = 2;
+    clipB.name = "B";
+    clipB.source["settings"]["local_file"] = mediaB.string();
+    comp.layers[0].clips[0] = clipA;
+    comp.layers[0].clips[1] = clipB;
+
+    const fs::path project = dir / "media.rona";
+    ProjectMediaInfo refMedia;
+    REQUIRE(saveProject(project.string(), comp, nullptr, nullptr, nullptr, &refMedia).ok);
+    REQUIRE(refMedia.resources.size() == 2);
+    REQUIRE_FALSE(refMedia.resources[0].packed);
+
+    std::vector<ProjectArchiveEntry> entries;
+    REQUIRE(listProjectArchive(project.string(), entries));
+    for (const ProjectArchiveEntry& entry : entries)
+        REQUIRE(entry.name.rfind("visuals/media/", 0) != 0);
+
+    Composition loadedRef;
+    ProjectMediaInfo loadedRefMedia;
+    REQUIRE(loadProject(project.string(), loadedRef, nullptr, &loadedRefMedia).ok);
+    REQUIRE(loadedRef.layers[0].clips[0]->source.at("settings").at("local_file").get<std::string>() ==
+            mediaA.string());
+    REQUIRE_FALSE(loadedRefMedia.resources[0].packed);
+
+    // Pack All embeds the referenced files; originals can then be deleted.
+    ProjectSaveOptions packAll;
+    packAll.autoPack = true;
+    ProjectMediaInfo packedMedia;
+    REQUIRE(saveProject(project.string(), comp, nullptr, &packAll, nullptr, &packedMedia).ok);
+    REQUIRE(packedMedia.resources.size() == 2);
+    REQUIRE(packedMedia.resources[0].packed);
+    entries.clear();
+    REQUIRE(listProjectArchive(project.string(), entries));
+    int mediaEntries = 0;
+    for (const ProjectArchiveEntry& entry : entries)
+        if (entry.name.rfind("visuals/media/", 0) == 0) ++mediaEntries;
+    REQUIRE(mediaEntries == 2);
+
+    fs::remove(mediaA);
+    fs::remove(mediaB);
+    // Saving again after originals are gone reuses the packed bytes in the archive.
+    ProjectMediaInfo repackedMedia;
+    REQUIRE(saveProject(project.string(), comp, nullptr, nullptr, &packedMedia, &repackedMedia)
+                .ok);
+    REQUIRE(repackedMedia.resources.size() == 2);
+    REQUIRE(repackedMedia.resources[0].packed);
+    Composition loadedPacked;
+    ProjectMediaInfo loadedPackedMedia;
+    REQUIRE(loadProject(project.string(), loadedPacked, nullptr, &loadedPackedMedia).ok);
+    REQUIRE(loadedPackedMedia.resources.size() == 2);
+    REQUIRE(loadedPackedMedia.resources[0].packed);
+    const std::string extractedA =
+        loadedPacked.layers[0].clips[0]->source.at("settings").at("local_file").get<std::string>();
+    REQUIRE(fs::exists(extractedA));
+    REQUIRE(fs::file_size(extractedA) == 4096);
+    REQUIRE(fs::path(extractedA).filename() == "clip-a.bin");
+
+    // Simulate Unpack: copy packed payloads out, rewrite paths, save as reference again.
+    const fs::path unpackedDir = dir / "unpacked";
+    fs::create_directories(unpackedDir, ec);
+    std::map<std::string, std::string> mapping;
+    for (MediaResourceInfo& res : loadedPackedMedia.resources) {
+        const fs::path dest = unpackedDir / fs::path(res.originalPath).filename();
+        fs::copy_file(res.resolvedPath, dest, fs::copy_options::overwrite_existing, ec);
+        REQUIRE_FALSE(ec);
+        mapping[res.resolvedPath] = dest.string();
+        res.originalPath = dest.string();
+        res.resolvedPath = dest.string();
+        res.packed = false;
+        res.packedEntry.clear();
+        res.missing = false;
+    }
+    rewriteCompositionMediaPaths(loadedPacked, mapping);
+    ProjectMediaInfo unpackedMedia;
+    REQUIRE(saveProject(project.string(), loadedPacked, nullptr, nullptr, &loadedPackedMedia,
+                        &unpackedMedia)
+                .ok);
+    REQUIRE_FALSE(unpackedMedia.resources[0].packed);
+    entries.clear();
+    REQUIRE(listProjectArchive(project.string(), entries));
+    for (const ProjectArchiveEntry& entry : entries)
+        REQUIRE(entry.name.rfind("visuals/media/", 0) != 0);
+
+    Composition reloaded;
+    ProjectMediaInfo reloadedMedia;
+    REQUIRE(loadProject(project.string(), reloaded, nullptr, &reloadedMedia).ok);
+    REQUIRE(reloaded.layers[0].clips[0]->source.at("settings").at("local_file").get<std::string>() ==
+            (unpackedDir / "clip-a.bin").string());
+    REQUIRE(fs::exists(unpackedDir / "clip-a.bin"));
+    REQUIRE(fs::exists(unpackedDir / "clip-b.bin"));
+
+    // Removing a clip and packing again drops the unreferenced media on save (cleanup).
+    reloaded.layers[0].clips[1].reset();
+    ProjectMediaInfo cleanedMedia;
+    REQUIRE(saveProject(project.string(), reloaded, nullptr, &packAll, nullptr, &cleanedMedia).ok);
+    REQUIRE(cleanedMedia.resources.size() == 1);
+    entries.clear();
+    REQUIRE(listProjectArchive(project.string(), entries));
+    bool hasA = false, hasB = false;
+    for (const ProjectArchiveEntry& entry : entries) {
+        if (entry.name.find("clip-a.bin") != std::string::npos) hasA = true;
+        if (entry.name.find("clip-b.bin") != std::string::npos) hasB = true;
+    }
+    REQUIRE(hasA);
+    REQUIRE_FALSE(hasB);
+
+    fs::remove_all(dir, ec);
+}
+
 TEST_CASE("loaded clips get unique ids and normalised OBS sources") {
     const json doc = {
         {"next_id", 1},
@@ -1070,7 +1202,9 @@ TEST_CASE("project packaging carries an HTML page with its assets") {
     comp.layers[0].clips[0] = clip;
 
     const fs::path project = dir / "page.rona";
-    const auto saved = saveProject(project.string(), comp);
+    ProjectSaveOptions packOptions;
+    packOptions.autoPack = true;
+    const auto saved = saveProject(project.string(), comp, nullptr, &packOptions);
     REQUIRE(saved.ok);
 
     Composition loaded;

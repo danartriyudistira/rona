@@ -245,6 +245,30 @@ satu node `particle_life` menjalankan simulasi stateful + renderer sekaligus, la
   Engine dan tetap aktif walau 3D Engine dinonaktifkan. Backend GPU compute (D3D11/Metal)
   direncanakan sebagai tahap berikutnya dengan parameter/port yang sama.
 
+## Penyimpanan project & manajemen media
+
+Sejak versi ini project `.rona` memakai mode **reference** secara default: file video/audio/
+image/glTF tidak disalin ke dalam arsip saat **Save**, jadi ukuran `.rona` tetap kecil dan
+media tetap memakai path aslinya.
+
+- **File > Project Media...** menampilkan daftar resource: status `External`, `Packed`,
+  atau `Missing`, beserta ukuran dan path/entry. Dari dialog ini tersedia:
+  - **Pack Selected / Pack All** ? menyalin media terpilih/semua ke dalam `.rona`
+    (`visuals/media/...`), sehingga project tetap utuh walau file asli dipindah/dihapus.
+  - **Unpack Selected / Unpack All...** ? mengekstrak media packed ke lokasi asli atau
+    folder pilihan, lalu path project dikembalikan ke file eksternal.
+  - **Cleanup Unused** ? membangun ulang arsip tanpa entry media/thumbnail yang tidak
+    direferensikan lagi dan melaporkan ukuran yang dibebaskan.
+  - **Automatically pack resources on save** ? opsional (default OFF) untuk berperilaku
+    seperti versi lama (semua media ikut di-pack saat Save).
+- Menu **File** juga menyediakan akses cepat: **Pack All Media**, **Unpack All Media...**,
+  dan **Cleanup Unused Media**.
+- File yang hilang ditandai `Missing` di dialog Project Media dan muncul peringatan di
+  status bar saat project dibuka/disimpan. Project bisa disimpan dalam mode reference
+  meski ada media yang sedang hilang (path tetap dicatat).
+- Project `.rona` lama yang sudah berisi media embedded tetap dibaca sebagai resource
+  `Packed`; gunakan **Unpack All...** bila ingin mengubahnya menjadi referensi eksternal.
+
 ## MIDI Clip Editor: seleksi & pindah note
 
 - **Click-drag di area kosong piano roll** untuk membuat marquee selection (bekerja di mode

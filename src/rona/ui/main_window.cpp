@@ -11,6 +11,7 @@
 #include <QBuffer>
 #include <QColor>
 #include <QApplication>
+#include <set>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QColorDialog>
@@ -166,6 +167,8 @@ extern "C" {
 #endif
 
 namespace rona::ui {
+
+namespace fs = std::filesystem;
 
 /// Translucent top-level overlay that previews the exact dock rectangle a dragged panel
 /// will occupy. A top-level window is used (instead of a child QRubberBand) because native
@@ -2556,6 +2559,18 @@ void MainWindow::buildUi() {
     auto* saveAs = fileMenu->addAction(QStringLiteral("Save As..."));
     saveAs->setShortcut(QKeySequence::SaveAs);
     connect(saveAs, &QAction::triggered, this, [this] { saveProject(true); });
+    fileMenu->addSeparator();
+    auto* projectMediaAction = fileMenu->addAction(QStringLiteral("Project Media..."));
+    connect(projectMediaAction, &QAction::triggered, this,
+            [this] { showProjectMediaDialog(); });
+    auto* packAllAction = fileMenu->addAction(QStringLiteral("Pack All Media"));
+    connect(packAllAction, &QAction::triggered, this, [this] { packAllProjectMedia(); });
+    auto* unpackAllAction = fileMenu->addAction(QStringLiteral("Unpack All Media..."));
+    connect(unpackAllAction, &QAction::triggered, this,
+            [this] { unpackAllProjectMediaInteractive(); });
+    auto* cleanupMediaAction = fileMenu->addAction(QStringLiteral("Cleanup Unused Media"));
+    connect(cleanupMediaAction, &QAction::triggered, this,
+            [this] { cleanupUnusedProjectMedia(); });
     fileMenu->addSeparator();
     recoverAutosaveAction_ = fileMenu->addAction(QStringLiteral("Recover Autosave"));
     recoverAutosaveAction_->setObjectName(QStringLiteral("recoverAutosaveAction"));
@@ -12359,6 +12374,7 @@ void MainWindow::resetProject() {
         selectedLayer_ = -1;
         selectedColumn_ = -1;
         projectPath_.clear();
+    projectMedia_ = core::ProjectMediaInfo{};
         ++proxyToken_;
         transportRuntime_.clear();
         clipboard_.reset();
@@ -12512,7 +12528,8 @@ void MainWindow::openProject() {
 bool MainWindow::openProjectPath(const QString& path) {
     core::Composition loaded;
     core::ThumbnailMap loadedThumbs;
-    const auto result = core::loadProject(path.toStdString(), loaded, &loadedThumbs);
+    core::ProjectMediaInfo loadedMedia;
+    const auto result = core::loadProject(path.toStdString(), loaded, &loadedThumbs, &loadedMedia);
     if (!result.ok) {
         std::fprintf(stderr, "rona: open failed: %s\n", result.error.c_str());
         setStatusNotice(QStringLiteral("Open failed: %1")
@@ -12646,6 +12663,25 @@ bool MainWindow::openProjectPath(const QString& path) {
     audioStatusAt_ = -1.0;
                 render::clearExternalPlayheads();
     projectPath_ = path.toStdString();
+    projectMedia_ = std::move(loadedMedia);
+    {
+        int missingCount = 0;
+        int packedCount = 0;
+        for (const core::MediaResourceInfo& res : projectMedia_.resources) {
+            if (res.missing) ++missingCount;
+            if (res.packed) ++packedCount;
+        }
+        if (missingCount > 0) {
+            setStatusNotice(QStringLiteral("Opened %1 — %2 missing media file(s)")
+                                .arg(QFileInfo(path).fileName())
+                                .arg(missingCount),
+                            8.0);
+        } else if (!projectMedia_.resources.empty()) {
+            std::fprintf(stderr, "rona: project media resources=%zu packed=%d mode=%s\n",
+                         projectMedia_.resources.size(), packedCount,
+                         projectMedia_.mediaMode.c_str());
+        }
+    }
     // The toolbar master fader writes comp_.master every tick, so a loaded project value
     // must be pushed into the slider or the next tick would replace it with the old one.
     if (masterSlider_)
@@ -13324,21 +13360,479 @@ void MainWindow::saveProject(bool saveAs) {
         const auto* bytes = reinterpret_cast<const uint8_t*>(png.constData());
         thumbnails[clipId] = std::vector<uint8_t>(bytes, bytes + png.size());
     }
+    core::ProjectSaveOptions saveOptions;
+    saveOptions.autoPack = projectAutoPack_;
+    core::ProjectMediaInfo newMedia;
     const auto result = core::saveProject(path.toStdString(), snapshot,
-                                          thumbnails.empty() ? nullptr : &thumbnails);
+                                          thumbnails.empty() ? nullptr : &thumbnails,
+                                          &saveOptions, &projectMedia_, &newMedia);
     if (!result.ok) {
         setStatusNotice(QStringLiteral("Save failed: %1")
                             .arg(QString::fromStdString(result.error)),
                         6.0);
         return;
     }
-
+    projectMedia_ = std::move(newMedia);
     projectPath_ = path.toStdString();
     setWindowTitle(QStringLiteral("Rona  -  %1").arg(QFileInfo(path).fileName()));
-    setStatusNotice(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
+    {
+        int packed = 0, external = 0, missing = 0;
+        for (const core::MediaResourceInfo& res : projectMedia_.resources) {
+            if (res.packed) ++packed;
+            else ++external;
+            if (res.missing) ++missing;
+        }
+        QString detail = QStringLiteral("Saved %1").arg(QFileInfo(path).fileName());
+        if (!projectMedia_.resources.empty())
+            detail += QStringLiteral(" (%1 packed, %2 external)").arg(packed).arg(external);
+        if (missing > 0) detail += QStringLiteral(" — %1 missing").arg(missing);
+        setStatusNotice(detail, 4.0);
+    }
     clearAutosaveFiles();
     autosaveBaseline_ = snapshot;
     autosaveBaselineValid_ = true;
+}
+
+std::vector<core::MediaResourceInfo> MainWindow::snapshotProjectMedia() {
+    core::Composition snapshot;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        snapshot = comp_;
+    }
+    return core::scanCompositionMedia(snapshot, &projectMedia_);
+}
+
+void MainWindow::packAllProjectMedia() {
+    std::vector<core::MediaResourceInfo> resources = snapshotProjectMedia();
+    if (resources.empty()) {
+        setStatusNotice(QStringLiteral("No referenced media to pack"), 3.0);
+        return;
+    }
+    for (core::MediaResourceInfo& res : resources) res.packed = true;
+    projectMedia_.resources = std::move(resources);
+    saveProject(projectPath_.empty());
+}
+
+void MainWindow::unpackProjectMedia(const std::vector<std::string>& keys, bool all,
+                                    bool restoreOriginal, const QString& customDir) {
+    std::vector<core::MediaResourceInfo> resources = snapshotProjectMedia();
+    auto relativeEntry = [](const std::string& entry) {
+        const std::string prefix("visuals/media/");
+        return entry.rfind(prefix, 0) == 0 ? entry.substr(prefix.size()) : entry;
+    };
+    std::set<std::string> selectedKeys(keys.begin(), keys.end());
+    std::set<std::string> selectedEntries;
+    for (const core::MediaResourceInfo& res : resources) {
+        if (!res.packed || res.packedEntry.empty()) continue;
+        const bool selected = all || selectedKeys.count(res.packedEntry) > 0;
+        if (!selected) continue;
+        selectedEntries.insert(res.packedEntry);
+        // HTML pages live in a folder with their assets: unpack the whole folder.
+        const std::string relative = relativeEntry(res.packedEntry);
+        const size_t slash = relative.find('/');
+        if (slash != std::string::npos) {
+            const std::string folderPrefix =
+                std::string("visuals/media/") + relative.substr(0, slash + 1);
+            for (const core::MediaResourceInfo& peer : resources) {
+                if (peer.packed && peer.packedEntry.rfind(folderPrefix, 0) == 0)
+                    selectedEntries.insert(peer.packedEntry);
+            }
+        }
+    }
+    if (selectedEntries.empty()) {
+        setStatusNotice(QStringLiteral("No packed media selected for unpack"), 3.0);
+        return;
+    }
+    const QString projectDir =
+        projectPath_.empty()
+            ? QDir::currentPath()
+            : QFileInfo(QString::fromStdString(projectPath_)).absolutePath();
+    std::map<std::string, std::string> mapping;
+    std::map<std::string, core::MediaResourceInfo> updatedByEntry;
+    int copied = 0;
+    int failed = 0;
+    for (core::MediaResourceInfo res : resources) {
+        if (!selectedEntries.count(res.packedEntry)) continue;
+        std::error_code ec;
+        const std::string oldEntry = res.packedEntry;
+        const fs::path source(res.resolvedPath);
+        if (!fs::is_regular_file(source, ec)) {
+            ++failed;
+            continue;
+        }
+        fs::path dest;
+        if (restoreOriginal) {
+            if (res.originalPath.empty()) {
+                dest = fs::path(projectDir.toStdString()) / relativeEntry(oldEntry);
+            } else {
+                const fs::path original(res.originalPath);
+                dest = original.is_absolute() ? original
+                                              : fs::path(projectDir.toStdString()) / original;
+            }
+        } else if (!customDir.isEmpty()) {
+            dest = fs::path(customDir.toStdString()) / relativeEntry(oldEntry);
+        } else {
+            ++failed;
+            continue;
+        }
+        fs::create_directories(dest.parent_path(), ec);
+        if (fs::exists(dest, ec)) fs::remove(dest, ec);
+        fs::copy_file(source, dest, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            ++failed;
+            continue;
+        }
+        ++copied;
+        const std::string destString = dest.lexically_normal().string();
+        if (!res.resolvedPath.empty()) mapping[res.resolvedPath] = destString;
+        if (!res.originalPath.empty()) mapping[res.originalPath] = destString;
+        res.originalPath = destString;
+        res.resolvedPath = destString;
+        res.packed = false;
+        res.packedEntry.clear();
+        res.missing = false;
+        res.size = static_cast<uint64_t>(fs::file_size(dest, ec));
+        updatedByEntry[oldEntry] = std::move(res);
+    }
+    if (copied == 0) {
+        setStatusNotice(QStringLiteral("Unpack failed: no packed files could be written"), 4.0);
+        return;
+    }
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        core::rewriteCompositionMediaPaths(comp_, mapping);
+    }
+    for (core::MediaResourceInfo& res : projectMedia_.resources) {
+        const auto it = updatedByEntry.find(res.packedEntry);
+        if (it != updatedByEntry.end()) res = it->second;
+    }
+    refreshGrid();
+    rebuildInspector();
+    applyPreviewSource();
+    if (!projectPath_.empty()) {
+        const bool autoPack = projectAutoPack_;
+        projectAutoPack_ = false; // unpacked files must stay external on this save
+        saveProject(false);
+        projectAutoPack_ = autoPack;
+    }
+    setStatusNotice(QStringLiteral("Unpacked %1 media file(s)%2")
+                        .arg(copied)
+                        .arg(failed > 0 ? QStringLiteral("; %1 failed").arg(failed)
+                                        : QString()),
+                    5.0);
+}
+
+void MainWindow::unpackAllProjectMediaInteractive() {
+    std::vector<core::MediaResourceInfo> resources = snapshotProjectMedia();
+    int packedCount = 0;
+    for (const core::MediaResourceInfo& res : resources)
+        if (res.packed && !res.packedEntry.empty()) ++packedCount;
+    if (packedCount == 0) {
+        setStatusNotice(QStringLiteral("Project has no packed media to unpack"), 3.0);
+        return;
+    }
+    QMessageBox box(this);
+    box.setWindowTitle(QStringLiteral("Unpack All Media"));
+    box.setText(QStringLiteral("Unpack %1 packed media file(s) to:").arg(packedCount));
+    QPushButton* origButton = box.addButton(QStringLiteral("Original Locations"),
+                                            QMessageBox::AcceptRole);
+    QPushButton* folderButton = box.addButton(QStringLiteral("Choose Folder..."),
+                                              QMessageBox::ActionRole);
+    box.addButton(QMessageBox::Cancel);
+    box.exec();
+    if (box.clickedButton() == origButton) {
+        unpackProjectMedia({}, true, true, QString());
+    } else if (box.clickedButton() == folderButton) {
+        const QString dir = QFileDialog::getExistingDirectory(
+            this, QStringLiteral("Unpack media to"),
+            projectPath_.empty() ? QDir::currentPath()
+                                 : QFileInfo(QString::fromStdString(projectPath_)).absolutePath());
+        if (!dir.isEmpty()) unpackProjectMedia({}, true, false, dir);
+    }
+}
+
+void MainWindow::cleanupUnusedProjectMedia() {
+    if (projectPath_.empty()) {
+        setStatusNotice(QStringLiteral("Save the project first before cleanup"), 3.0);
+        return;
+    }
+    core::Composition snapshot;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        snapshot = comp_;
+    }
+    std::set<uint64_t> validClipIds;
+    auto addClips = [&](const std::vector<std::optional<core::Clip>>& clips) {
+        for (const auto& slot : clips)
+            if (slot) validClipIds.insert(slot->id);
+    };
+    for (const core::Layer& layer : snapshot.layers) addClips(layer.clips);
+    for (const core::Deck& deck : snapshot.decks)
+        for (const auto& column : deck.clips) addClips(column);
+    for (const auto& [id, clip] : snapshot.clips) {
+        (void)clip;
+        validClipIds.insert(id);
+    }
+    int removedThumbs = 0;
+    for (auto it = thumbPng_.begin(); it != thumbPng_.end();) {
+        if (!validClipIds.count(it->first)) {
+            it = thumbPng_.erase(it);
+            ++removedThumbs;
+        } else {
+            ++it;
+        }
+    }
+    core::ThumbnailMap thumbnails;
+    for (const auto& [clipId, png] : thumbPng_) {
+        if (png.isEmpty()) continue;
+        const auto* bytes = reinterpret_cast<const uint8_t*>(png.constData());
+        thumbnails[clipId] = std::vector<uint8_t>(bytes, bytes + png.size());
+    }
+    std::vector<core::ProjectArchiveEntry> beforeEntries;
+    core::listProjectArchive(projectPath_, beforeEntries);
+    uint64_t beforeBytes = 0;
+    for (const core::ProjectArchiveEntry& entry : beforeEntries) beforeBytes += entry.size;
+
+    core::ProjectSaveOptions saveOptions;
+    saveOptions.autoPack = projectAutoPack_;
+    core::ProjectMediaInfo newMedia;
+    const auto result = core::saveProject(
+        projectPath_, snapshot, thumbnails.empty() ? nullptr : &thumbnails, &saveOptions,
+        &projectMedia_, &newMedia);
+    if (!result.ok) {
+        setStatusNotice(QStringLiteral("Cleanup failed: %1")
+                            .arg(QString::fromStdString(result.error)),
+                        5.0);
+        return;
+    }
+    projectMedia_ = std::move(newMedia);
+    std::vector<core::ProjectArchiveEntry> afterEntries;
+    core::listProjectArchive(projectPath_, afterEntries);
+    uint64_t afterBytes = 0;
+    for (const core::ProjectArchiveEntry& entry : afterEntries) afterBytes += entry.size;
+    const int removedEntries =
+        std::max(0, static_cast<int>(beforeEntries.size()) -
+                        static_cast<int>(afterEntries.size()));
+    const qint64 freed = beforeBytes > afterBytes
+                             ? static_cast<qint64>(beforeBytes - afterBytes)
+                             : 0;
+    setStatusNotice(QStringLiteral("Cleanup: %1 archive entries removed, %2 thumbnails pruned, "
+                                   "%3 KB freed")
+                        .arg(removedEntries)
+                        .arg(removedThumbs)
+                        .arg((freed + 1023) / 1024),
+                    5.0);
+}
+
+void MainWindow::showProjectMediaDialog() {
+    {
+        QSettings settings(QString::fromStdString(
+                               (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
+                                "layout.ini")
+                                   .string()),
+                           QSettings::IniFormat);
+        projectAutoPack_ =
+            settings.value(QStringLiteral("project/autoPack"), false).toBool();
+    }
+    auto* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose, true);
+    dialog->setWindowTitle(QStringLiteral("Project Media"));
+    dialog->resize(900, 560);
+    ui::applyStoredStyle(dialog, QStringLiteral(
+        "QDialog{background:#141516;color:#D8D8D8;}"
+        "QTreeWidget{background:#101112;color:#D8D8D8;border:1px solid #2A2C2E;"
+        "alternate-background-color:#151617;}"
+        "QTreeWidget::item:selected{background:#23403C;color:#F5F5F5;}"
+        "QPushButton{background:#1F2122;color:#D8D8D8;border:1px solid #343638;"
+        "padding:4px 10px;}"
+        "QPushButton:hover{background:#262829;}"
+        "QCheckBox{color:#D8D8D8;spacing:6px;}"));
+    auto* root = new QVBoxLayout(dialog);
+    root->setContentsMargins(10, 10, 10, 10);
+    root->setSpacing(7);
+    auto* summary = new QLabel(dialog);
+    summary->setWordWrap(true);
+    ui::applyStoredStyle(summary, QStringLiteral("color:#9A9DA1;font-size:10px;"));
+    root->addWidget(summary);
+    auto* tree = new QTreeWidget(dialog);
+    tree->setObjectName(QStringLiteral("projectMediaTree"));
+    tree->setColumnCount(4);
+    tree->setHeaderLabels({QStringLiteral("File"), QStringLiteral("Status"),
+                           QStringLiteral("Size"), QStringLiteral("Path / Archive Entry")});
+    tree->setRootIsDecorated(false);
+    tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    tree->setColumnWidth(0, 220);
+    tree->setColumnWidth(1, 115);
+    tree->setColumnWidth(2, 85);
+    tree->setColumnWidth(3, 440);
+    root->addWidget(tree, 1);
+    auto* autoPackCheck = new QCheckBox(
+        QStringLiteral("Automatically pack resources on save"), dialog);
+    autoPackCheck->setChecked(projectAutoPack_);
+    connect(autoPackCheck, &QCheckBox::toggled, dialog, [this](bool on) {
+        projectAutoPack_ = on;
+        QSettings settings(QString::fromStdString(
+                               (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
+                                "layout.ini")
+                                   .string()),
+                           QSettings::IniFormat);
+        settings.setValue(QStringLiteral("project/autoPack"), on);
+    });
+    root->addWidget(autoPackCheck);
+    auto* buttons = new QHBoxLayout();
+    auto* packSelected = new QPushButton(QStringLiteral("Pack Selected"), dialog);
+    auto* packAll = new QPushButton(QStringLiteral("Pack All"), dialog);
+    auto* unpackSelected = new QPushButton(QStringLiteral("Unpack Selected..."), dialog);
+    auto* unpackAll = new QPushButton(QStringLiteral("Unpack All..."), dialog);
+    auto* cleanup = new QPushButton(QStringLiteral("Cleanup Unused"), dialog);
+    auto* close = new QPushButton(QStringLiteral("Close"), dialog);
+    buttons->addWidget(packSelected);
+    buttons->addWidget(packAll);
+    buttons->addWidget(unpackSelected);
+    buttons->addWidget(unpackAll);
+    buttons->addWidget(cleanup);
+    buttons->addStretch(1);
+    buttons->addWidget(close);
+    root->addLayout(buttons);
+    connect(close, &QPushButton::clicked, dialog, &QDialog::close);
+
+    auto formatSize = [](uint64_t bytes) {
+        if (bytes >= 1024ull * 1024ull * 1024ull)
+            return QStringLiteral("%1 GB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
+        if (bytes >= 1024ull * 1024ull)
+            return QStringLiteral("%1 MB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0), 0, 'f', 1);
+        if (bytes >= 1024ull)
+            return QStringLiteral("%1 KB").arg(static_cast<double>(bytes) / 1024.0, 0, 'f', 1);
+        return QStringLiteral("%1 B").arg(bytes);
+    };
+    auto refresh = [this, tree, summary, formatSize]() {
+        std::vector<core::MediaResourceInfo> resources = snapshotProjectMedia();
+        tree->clear();
+        int packedCount = 0, externalCount = 0, missingCount = 0;
+        uint64_t totalBytes = 0, packedBytes = 0;
+        for (const core::MediaResourceInfo& res : resources) {
+            const QString originalPath = QString::fromStdString(res.originalPath);
+            const QString resolvedPath = QString::fromStdString(res.resolvedPath);
+            QString name = QFileInfo(originalPath).fileName();
+            if (name.isEmpty()) name = QFileInfo(resolvedPath).fileName();
+            if (name.isEmpty()) name = QString::fromStdString(res.packedEntry);
+            QString status;
+            if (res.missing) {
+                status = res.packed ? QStringLiteral("Missing (packed)")
+                                    : QStringLiteral("Missing");
+            } else {
+                status = res.packed ? QStringLiteral("Packed") : QStringLiteral("External");
+            }
+            auto* item = new QTreeWidgetItem(tree);
+            item->setText(0, name);
+            item->setText(1, status);
+            item->setText(2, formatSize(res.size));
+            QString detail = res.packed
+                                 ? originalPath + QStringLiteral("  \u2192  ") +
+                                       QString::fromStdString(res.packedEntry)
+                                 : resolvedPath;
+            if (res.missing) detail += QStringLiteral("  [not found]");
+            item->setText(3, detail);
+            item->setData(0, Qt::UserRole, resolvedPath);
+            item->setData(0, Qt::UserRole + 1, QString::fromStdString(res.packedEntry));
+            if (res.missing) {
+                ++missingCount;
+            } else if (res.packed) {
+                ++packedCount;
+                packedBytes += res.size;
+            } else {
+                ++externalCount;
+            }
+            totalBytes += res.size;
+        }
+        const QString projectLabel =
+            projectPath_.empty() ? QStringLiteral("(unsaved project)")
+                                 : QFileInfo(QString::fromStdString(projectPath_)).fileName();
+        summary->setText(
+            QStringLiteral("Project: %1\n%2 resource(s): %3 packed (%4), %5 external, %6 missing "
+                           "\u2014 total %7. Save keeps external files by reference; use Pack "
+                           "to embed them.")
+                .arg(projectLabel)
+                .arg(resources.size())
+                .arg(packedCount)
+                .arg(formatSize(packedBytes))
+                .arg(externalCount)
+                .arg(missingCount)
+                .arg(formatSize(totalBytes)));
+    };
+
+    auto askUnpackDestination = [this, dialog](bool& restoreOriginal, QString& dir) {
+        QMessageBox box(dialog);
+        box.setWindowTitle(QStringLiteral("Unpack Media"));
+        box.setText(QStringLiteral("Extract packed media files to:"));
+        QPushButton* origButton = box.addButton(QStringLiteral("Original Locations"),
+                                                QMessageBox::AcceptRole);
+        QPushButton* folderButton = box.addButton(QStringLiteral("Choose Folder..."),
+                                                  QMessageBox::ActionRole);
+        box.addButton(QMessageBox::Cancel);
+        box.exec();
+        if (box.clickedButton() == origButton) {
+            restoreOriginal = true;
+            return true;
+        }
+        if (box.clickedButton() == folderButton) {
+            restoreOriginal = false;
+            dir = QFileDialog::getExistingDirectory(
+                dialog, QStringLiteral("Unpack media to"),
+                projectPath_.empty()
+                    ? QDir::currentPath()
+                    : QFileInfo(QString::fromStdString(projectPath_)).absolutePath());
+            return !dir.isEmpty();
+        }
+        return false;
+    };
+
+    connect(packSelected, &QPushButton::clicked, dialog, [this, tree, refresh] {
+        std::set<QString> keys;
+        for (QTreeWidgetItem* item : tree->selectedItems())
+            keys.insert(item->data(0, Qt::UserRole).toString());
+        if (keys.empty()) return;
+        std::vector<core::MediaResourceInfo> resources = snapshotProjectMedia();
+        for (core::MediaResourceInfo& res : resources) {
+            if (keys.count(QString::fromStdString(res.resolvedPath)) ||
+                keys.count(QString::fromStdString(res.originalPath)))
+                res.packed = true;
+        }
+        projectMedia_.resources = std::move(resources);
+        saveProject(projectPath_.empty());
+        refresh();
+    });
+    connect(packAll, &QPushButton::clicked, dialog, [this, refresh] {
+        packAllProjectMedia();
+        refresh();
+    });
+    connect(unpackSelected, &QPushButton::clicked, dialog,
+            [this, tree, askUnpackDestination, refresh] {
+        std::vector<std::string> keys;
+        for (QTreeWidgetItem* item : tree->selectedItems()) {
+            const QString entry = item->data(0, Qt::UserRole + 1).toString();
+            if (!entry.isEmpty()) keys.push_back(entry.toStdString());
+        }
+        if (keys.empty()) return;
+        bool restoreOriginal = false;
+        QString dir;
+        if (!askUnpackDestination(restoreOriginal, dir)) return;
+        unpackProjectMedia(keys, false, restoreOriginal, dir);
+        refresh();
+    });
+    connect(unpackAll, &QPushButton::clicked, dialog, [this, askUnpackDestination, refresh] {
+        bool restoreOriginal = false;
+        QString dir;
+        if (!askUnpackDestination(restoreOriginal, dir)) return;
+        unpackProjectMedia({}, true, restoreOriginal, dir);
+        refresh();
+    });
+    connect(cleanup, &QPushButton::clicked, dialog, [this, refresh] {
+        cleanupUnusedProjectMedia();
+        refresh();
+    });
+    refresh();
+    dialog->show();
 }
 
 void MainWindow::openPreferences() {

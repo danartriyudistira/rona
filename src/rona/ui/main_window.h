@@ -18,6 +18,7 @@
 #include "rona/ui/clip_cell.h"
 #include "nodes/modules/midi/midi_clip_tools.h"
 #include "rona/domain/model.h"
+#include "rona/project/project.h"
 #include "rona/domain/undo_snapshot.h"
 #include "nodes/core/node_graph.h"
 #include "rona/domain/tempo.h"
@@ -452,6 +453,16 @@ private:
     void openProject();
     void resetProject();
     void saveProject(bool saveAs);
+    /// Project media management (Blender-style reference / pack / unpack / cleanup).
+    void showProjectMediaDialog();
+    void packAllProjectMedia();
+    void unpackAllProjectMediaInteractive();
+    void cleanupUnusedProjectMedia();
+    void unpackProjectMedia(const std::vector<std::string>& keys, bool all, bool restoreOriginal,
+                            const QString& customDir);
+    std::vector<core::MediaResourceInfo> snapshotProjectMedia();
+    core::ProjectMediaInfo projectMedia_;
+    bool projectAutoPack_ = false;
     /// Periodic crash-recovery snapshot in the cache dir while a project has unsaved edits.
     void autosaveTick();
     void recoverAutosave();

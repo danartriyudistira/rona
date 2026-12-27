@@ -493,7 +493,9 @@ TEST_CASE("Project packaging rewrites ClipGraph media assets and keeps legacy cl
     comp.layers[0].clips[1] = legacy;
 
     const fs::path project = dir / "clipgraph.rona";
-    REQUIRE(saveProject(project.string(), comp).ok);
+    ProjectSaveOptions packOptions;
+    packOptions.autoPack = true;
+    REQUIRE(saveProject(project.string(), comp, nullptr, &packOptions).ok);
     Composition loaded;
     REQUIRE(loadProject(project.string(), loaded).ok);
     REQUIRE(loaded.layers[0].clips[0].has_value());

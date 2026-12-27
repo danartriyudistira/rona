@@ -10,6 +10,8 @@
 #include <functional>
 #include <map>
 #include <random>
+#include <set>
+#include <cctype>
 #include <string>
 #include <vector>
 
@@ -403,13 +405,123 @@ bool zipAdd(mz_zip_archive& zip, const std::string& name, const void* data, size
 
 } // namespace
 
+namespace {
+
+std::string pathKey(const std::string& path) {
+    if (path.empty()) return {};
+    std::error_code ec;
+    fs::path p(path);
+    fs::path abs = fs::absolute(p, ec);
+    if (ec) abs = p;
+    std::string key = abs.lexically_normal().generic_string();
+#if defined(_WIN32)
+    for (char& c : key)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+#endif
+    return key;
+}
+
+bool samePath(const std::string& a, const std::string& b) {
+    if (a.empty() || b.empty()) return false;
+    return pathKey(a) == pathKey(b);
+}
+
+std::string resolveProjectRelative(const std::string& projectPath, const std::string& value) {
+    if (value.empty()) return {};
+    std::error_code ec;
+    fs::path p(value);
+    if (p.is_relative()) p = fs::path(projectPath).parent_path() / p;
+    fs::path abs = fs::absolute(p, ec);
+    if (ec) abs = p;
+    return abs.lexically_normal().string();
+}
+
+const MediaResourceInfo* findPreviousResource(const ProjectMediaInfo* media,
+                                              const std::string& path) {
+    if (!media || path.empty()) return nullptr;
+    const std::string key = pathKey(path);
+    for (const MediaResourceInfo& resource : media->resources) {
+        if (!resource.resolvedPath.empty() && pathKey(resource.resolvedPath) == key)
+            return &resource;
+        if (!resource.originalPath.empty() && pathKey(resource.originalPath) == key)
+            return &resource;
+    }
+    return nullptr;
+}
+
+std::string packedRelative(const std::string& entry) {
+    const std::string prefix(kMediaPrefix);
+    if (entry.rfind(prefix, 0) == 0) return entry.substr(prefix.size());
+    return entry;
+}
+
+bool wantPack(const ProjectSaveOptions& options, const MediaResourceInfo* prev,
+              const std::string& current, const std::string& logical) {
+    if (options.autoPack) return true;
+    if (prev && prev->packed) return true;
+    for (const std::string& candidate : options.packPaths) {
+        if (samePath(candidate, current) || samePath(candidate, logical) ||
+            (prev && samePath(candidate, prev->originalPath)))
+            return true;
+    }
+    return false;
+}
+
+bool readArchiveEntryBytes(const std::string& archivePath, const std::string& entryName,
+                           std::vector<char>& out) {
+    if (archivePath.empty() || entryName.empty()) return false;
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_file(&zip, archivePath.c_str(), 0)) return false;
+    const int index = mz_zip_reader_locate_file(&zip, entryName.c_str(), nullptr, 0);
+    if (index < 0) {
+        mz_zip_reader_end(&zip);
+        return false;
+    }
+    size_t size = 0;
+    void* data = mz_zip_reader_extract_to_heap(&zip, static_cast<mz_uint>(index), &size, 0);
+    if (!data) {
+        mz_zip_reader_end(&zip);
+        return false;
+    }
+    out.assign(static_cast<char*>(data), static_cast<char*>(data) + size);
+    mz_free(data);
+    mz_zip_reader_end(&zip);
+    return true;
+}
+
+void rewriteClipMediaPaths(Clip& clip, const std::map<std::string, std::string>& mapping) {
+    // rewriteSourcePaths expects the wrapper shape used by composition JSON: sources live
+    // under a "source" key, and node media paths under node objects carrying "type".
+    json sourceWrapper = json::object();
+    sourceWrapper["source"] = clip.source;
+    rewriteSourcePaths(sourceWrapper, mapping);
+    clip.source = std::move(sourceWrapper["source"]);
+    if (clip.clip_graph) {
+        for (NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+            json nodeWrapper = json::object();
+            nodeWrapper["type"] = node.type;
+            nodeWrapper["params"] = node.params;
+            nodeWrapper["data"] = node.data;
+            rewriteSourcePaths(nodeWrapper, mapping);
+            if (nodeWrapper.contains("params")) node.params = std::move(nodeWrapper["params"]);
+            if (nodeWrapper.contains("data")) node.data = std::move(nodeWrapper["data"]);
+        }
+    }
+}
+
+} // namespace
+
 ProjectResult saveProject(const std::string& path, const Composition& comp,
-                          const ThumbnailMap* thumbnails) {
+                          const ThumbnailMap* thumbnails, const ProjectSaveOptions* options,
+                          const ProjectMediaInfo* previousMedia, ProjectMediaInfo* outMedia) {
     ProjectResult result;
     if (fs::path(path).extension() != ".rona") {
         result.error = "RONA projects must use the .rona extension";
         return result;
     }
+
+    ProjectSaveOptions opt;
+    if (options) opt = *options;
 
     const bool formatV3 = !comp.timeline.empty() || !comp.clips.empty();
     Composition serialized = comp;
@@ -419,61 +531,185 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
         repairTimeline(serialized.timeline, serialized, nullptr);
     }
     json composition = serialized;
-    std::map<std::string, std::string> rewrite;
-    std::vector<std::pair<std::string, std::string>> media; // entry name -> source path
 
     const std::vector<std::string> paths = collectMediaPaths(composition);
     const std::vector<std::string> pages = collectHtmlPages(composition);
-    int counter = 0;
-    for (const std::string& original : paths) {
-        if (original.empty() || rewrite.count(original)) continue;
-        // A browser page goes in with its assets, not flat on its own.
-        if (std::find(pages.begin(), pages.end(), original) != pages.end()) continue;
-        std::error_code ec;
-        if (!fs::is_regular_file(original, ec)) continue;
+    std::set<std::string> pageKeys;
+    for (const std::string& page : pages) pageKeys.insert(pathKey(page));
 
-        std::string name = baseName(original);
-        std::string entry = std::string(kMediaPrefix) + name;
-        while (std::any_of(media.begin(), media.end(),
-                           [&](const auto& m) { return m.first == entry; })) {
-            name = std::to_string(++counter) + "-" + baseName(original);
-            entry = std::string(kMediaPrefix) + name;
+    std::map<std::string, std::string> rewrite;
+    std::vector<std::pair<std::string, std::string>> media; // entry name -> source path
+    std::map<std::string, std::vector<char>> fallbackMediaBytes;
+    std::set<std::string> usedEntries;
+    std::vector<MediaResourceInfo> outResources;
+
+    auto entryPrefixUsed = [&](const std::string& prefix) {
+        for (const std::string& entry : usedEntries) {
+            if (entry.rfind(prefix, 0) == 0) return true;
         }
-        rewrite.emplace(original, name);
-        media.emplace_back(entry, original);
+        return false;
+    };
+
+    std::set<std::string> seenCurrent;
+    for (const std::string& currentPath : paths) {
+        if (currentPath.empty()) continue;
+        if (pageKeys.count(pathKey(currentPath))) continue;
+        if (!seenCurrent.insert(pathKey(currentPath)).second) continue;
+
+        const MediaResourceInfo* prev = findPreviousResource(previousMedia, currentPath);
+        std::string logical = currentPath;
+        if (prev && !prev->originalPath.empty()) logical = prev->originalPath;
+        std::error_code ec;
+        std::string sourcePath = currentPath;
+        if (prev && !prev->resolvedPath.empty() &&
+            fs::is_regular_file(prev->resolvedPath, ec))
+            sourcePath = prev->resolvedPath;
+        if (!fs::is_regular_file(sourcePath, ec) && fs::is_regular_file(logical, ec))
+            sourcePath = logical;
+        if (!fs::is_regular_file(sourcePath, ec) && fs::path(currentPath).is_relative()) {
+            const std::string viaProject = resolveProjectRelative(path, currentPath);
+            if (fs::is_regular_file(viaProject, ec)) sourcePath = viaProject;
+        }
+        const bool exists = fs::is_regular_file(sourcePath, ec);
+        const bool packed = wantPack(opt, prev, currentPath, logical);
+        MediaResourceInfo res;
+        res.originalPath = logical;
+        res.resolvedPath = currentPath;
+        res.packed = packed;
+        res.size = exists ? static_cast<uint64_t>(fs::file_size(sourcePath, ec))
+                          : (prev ? prev->size : 0);
+        res.missing = !exists;
+
+        if (packed) {
+            std::string entry;
+            if (prev && !prev->packedEntry.empty() && !usedEntries.count(prev->packedEntry))
+                entry = prev->packedEntry;
+            if (entry.empty()) {
+                const std::string name = baseName(!logical.empty() ? logical : sourcePath);
+                entry = std::string(kMediaPrefix) + name;
+                int suffix = 1;
+                while (usedEntries.count(entry))
+                    entry = std::string(kMediaPrefix) + std::to_string(suffix++) + "-" + name;
+            }
+            if (!exists) {
+                // The original file may have been moved/deleted after a previous Pack:
+                // reuse the already packed bytes from the existing archive if available.
+                std::vector<char> existingBytes;
+                if (readArchiveEntryBytes(path, entry, existingBytes)) {
+                    fallbackMediaBytes[entry] = std::move(existingBytes);
+                    res.missing = false;
+                    res.size = fallbackMediaBytes[entry].size();
+                } else {
+                    result.error = "could not read packed media " + logical;
+                    return result;
+                }
+            }
+            usedEntries.insert(entry);
+            res.packedEntry = entry;
+            const std::string relative = packedRelative(entry);
+            rewrite[currentPath] = relative;
+            if (!logical.empty() && logical != currentPath) rewrite[logical] = relative;
+            media.emplace_back(entry, sourcePath);
+        } else {
+            if (!logical.empty() && logical != currentPath) rewrite[currentPath] = logical;
+            res.packedEntry.clear();
+        }
+        outResources.push_back(std::move(res));
     }
 
-    // Pages: one folder per page, same relative layout inside, so its own references keep
-    // working after the project is unpacked somewhere else.
-    for (const std::string& page : pages) {
-        if (page.empty() || rewrite.count(page)) continue;
+    // Browser pages: when packed, carry the page + local assets in one folder; when
+    // external (default reference mode), keep the page path as-is.
+    std::set<std::string> seenPages;
+    for (const std::string& pagePath : pages) {
+        if (pagePath.empty()) continue;
+        const std::string key = pathKey(pagePath);
+        if (!seenPages.insert(key).second) continue;
+        const MediaResourceInfo* prev = findPreviousResource(previousMedia, pagePath);
+        std::string logical = pagePath;
+        if (prev && !prev->originalPath.empty()) logical = prev->originalPath;
         std::error_code ec;
-        const fs::path pagePath(page);
-        if (!fs::is_regular_file(pagePath, ec)) continue;
-        std::string folder = pagePath.stem().string();
-        if (folder.empty()) folder = "page";
-        std::string folderEntry = std::string(kMediaPrefix) + folder + "/";
-        int suffix = 0;
-        while (std::any_of(media.begin(), media.end(), [&](const auto& m) {
-            return m.first.rfind(folderEntry, 0) == 0;
-        })) {
-            folder = pagePath.stem().string() + "-" + std::to_string(++suffix);
-            folderEntry = std::string(kMediaPrefix) + folder + "/";
+        std::string sourcePath = pagePath;
+        if (prev && !prev->resolvedPath.empty() &&
+            fs::is_regular_file(prev->resolvedPath, ec))
+            sourcePath = prev->resolvedPath;
+        if (!fs::is_regular_file(sourcePath, ec) && fs::is_regular_file(logical, ec))
+            sourcePath = logical;
+        if (!fs::is_regular_file(sourcePath, ec) && fs::path(pagePath).is_relative()) {
+            const std::string viaProject = resolveProjectRelative(path, pagePath);
+            if (fs::is_regular_file(viaProject, ec)) sourcePath = viaProject;
         }
-        media.emplace_back(folderEntry + baseName(page), page);
-        rewrite.emplace(page, folder + "/" + baseName(page));
-        for (const std::string& asset : htmlBundle(page)) {
-            const fs::path file = pagePath.parent_path() / fs::path(asset);
-            if (!fs::is_regular_file(file, ec)) continue;
-            media.emplace_back(folderEntry + asset, file.string());
+        const bool exists = fs::is_regular_file(sourcePath, ec);
+        const bool packed = wantPack(opt, prev, pagePath, logical);
+        MediaResourceInfo pageRes;
+        pageRes.originalPath = logical;
+        pageRes.resolvedPath = pagePath;
+        pageRes.packed = packed;
+        pageRes.size = exists ? static_cast<uint64_t>(fs::file_size(sourcePath, ec))
+                              : (prev ? prev->size : 0);
+        pageRes.missing = !exists;
+
+        if (packed) {
+            if (!exists) {
+                result.error = "could not read packed page " + logical;
+                return result;
+            }
+            const fs::path pageFilePath = fs::path(sourcePath);
+            std::string folder = pageFilePath.stem().string();
+            if (folder.empty()) folder = "page";
+            std::string folderEntry = std::string(kMediaPrefix) + folder + "/";
+            int suffix = 0;
+            while (entryPrefixUsed(folderEntry)) {
+                folder = pageFilePath.stem().string() + "-" + std::to_string(++suffix);
+                folderEntry = std::string(kMediaPrefix) + folder + "/";
+            }
+            const std::string pageEntry = folderEntry + baseName(sourcePath);
+            usedEntries.insert(pageEntry);
+            const std::string relPage = folder + "/" + baseName(sourcePath);
+            rewrite[pagePath] = relPage;
+            if (!logical.empty() && logical != pagePath) rewrite[logical] = relPage;
+            media.emplace_back(pageEntry, sourcePath);
+            pageRes.packedEntry = pageEntry;
+            outResources.push_back(pageRes);
+
+            for (const std::string& asset : htmlBundle(sourcePath)) {
+                const fs::path file = pageFilePath.parent_path() / fs::path(asset);
+                if (!fs::is_regular_file(file, ec)) continue;
+                std::string entry = folderEntry + asset;
+                if (usedEntries.count(entry)) continue;
+                usedEntries.insert(entry);
+                media.emplace_back(entry, file.string());
+                MediaResourceInfo assetRes;
+                assetRes.originalPath = file.lexically_normal().string();
+                assetRes.resolvedPath = assetRes.originalPath;
+                assetRes.packedEntry = entry;
+                assetRes.packed = true;
+                assetRes.size = static_cast<uint64_t>(fs::file_size(file, ec));
+                assetRes.missing = false;
+                outResources.push_back(std::move(assetRes));
+            }
+        } else {
+            if (!logical.empty() && logical != pagePath) rewrite[pagePath] = logical;
+            outResources.push_back(pageRes);
         }
     }
+
     rewriteSourcePaths(composition, rewrite);
 
+    json resourcesJson = json::array();
+    for (const MediaResourceInfo& res : outResources) {
+        resourcesJson.push_back(json{{"originalPath", res.originalPath},
+                                     {"packedEntry", res.packedEntry},
+                                     {"size", res.size},
+                                     {"packed", res.packed},
+                                     {"missing", res.missing}});
+    }
+    const std::string mediaMode = opt.autoPack ? "packed" : "reference";
     const json manifest = {
         {"format", "syntetika-project"},
         {"formatVersion", formatV3 ? 3 : 2},
         {"kind", "visual"},
+        {"mediaMode", mediaMode},
+        {"resources", resourcesJson},
         {"createdBy", {{"app", "rona"}, {"version", "0.2.0"}}},
         {"savedAt", isoNow()},
         {"ids", {{"visual", randomId()}}},
@@ -497,7 +733,10 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
     for (const auto& [entry, source] : media) {
         if (!ok) break;
         std::vector<char> bytes;
-        if (!readFile(source, bytes)) {
+        const auto fallback = fallbackMediaBytes.find(entry);
+        if (fallback != fallbackMediaBytes.end()) {
+            bytes = fallback->second;
+        } else if (!readFile(source, bytes)) {
             ok = false;
             result.error = "could not read media " + source;
             break;
@@ -506,8 +745,6 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
         if (!ok) result.error = "could not add " + entry + " to the project";
     }
 
-    // Clip thumbnails are a still each, not media; PNG compresses far better than the raw
-    // pixels, so they go in with compression.
     if (thumbnails) {
         for (const auto& [clipId, png] : *thumbnails) {
             if (!ok) break;
@@ -524,12 +761,16 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
     }
     mz_zip_writer_end(&zip);
 
+    if (ok && outMedia) {
+        outMedia->mediaMode = mediaMode;
+        outMedia->resources = std::move(outResources);
+    }
     result.ok = ok;
     return result;
 }
 
 ProjectResult loadProject(const std::string& path, Composition& comp,
-                          ThumbnailMap* thumbnails) {
+                          ThumbnailMap* thumbnails, ProjectMediaInfo* outMedia) {
     ProjectResult result;
     if (fs::path(path).extension() != ".rona") {
         result.error = "RONA projects must use the .rona extension";
@@ -559,9 +800,11 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
         mz_zip_reader_end(&zip);
         return result;
     }
+    json manifest = json::object();
     {
-        const json manifest = json::parse(manifestText, nullptr, false);
-        if (!manifest.is_discarded() && manifest.is_object()) {
+        json parsed = json::parse(manifestText, nullptr, false);
+        if (!parsed.is_discarded() && parsed.is_object()) {
+            manifest = std::move(parsed);
             auto readVersion = [](const json& object, const char* key, int fallback) {
                 const auto it = object.find(key);
                 if (it == object.end() || it->is_null()) return fallback;
@@ -597,13 +840,15 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
         return result;
     }
 
-    // Extract media next to the cache folder so the clips can play from it.
+    // Extract only packed media entries (reference projects have none) to the cache folder.
     fs::path mediaDir = fs::path(cacheRoot()) / baseName(path);
     std::error_code ec;
     fs::remove_all(mediaDir, ec);
     fs::create_directories(mediaDir, ec);
 
-    std::map<std::string, std::string> extracted; // entry name (and basename) -> cache path
+    std::map<std::string, std::string> extracted; // entry name / relative / basename -> cache path
+    std::map<std::string, std::string> entryTargets;
+    std::map<std::string, uint64_t> entrySizes;
     const mz_uint count = mz_zip_reader_get_num_files(&zip);
     for (mz_uint i = 0; i < count; ++i) {
         char name[512]{};
@@ -633,9 +878,7 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
         if (!data) continue;
 
         const std::string file = baseName(entry);
-        // Entries below the prefix keep their relative folder, so a packaged HTML page and
-        // its assets stay side by side after extraction.
-        const std::string relative = entry.substr(std::string(kMediaPrefix).size());
+        const std::string relative = packedRelative(entry);
         const fs::path target = mediaDir / fs::path(relative.empty() ? file : relative);
         fs::create_directories(target.parent_path(), ec);
         std::ofstream out(target, std::ios::binary);
@@ -643,10 +886,73 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
         out.close();
         mz_free(data);
 
-        extracted[file] = target.string();
-        extracted[entry] = target.string();
-        if (!relative.empty()) extracted[relative] = target.string();
+        const std::string targetString = target.lexically_normal().string();
+        extracted[file] = targetString;
+        extracted[entry] = targetString;
+        if (!relative.empty()) extracted[relative] = targetString;
+        entryTargets[entry] = targetString;
+        entrySizes[entry] = static_cast<uint64_t>(size);
     }
+
+    ProjectMediaInfo media;
+    media.mediaMode = manifest.value("mediaMode", std::string("reference"));
+    if (manifest.contains("resources") && manifest["resources"].is_array()) {
+        for (const json& item : manifest["resources"]) {
+            if (!item.is_object()) continue;
+            MediaResourceInfo res;
+            res.originalPath = item.value("originalPath", std::string());
+            res.packedEntry = item.value("packedEntry", std::string());
+            res.size = item.value("size", uint64_t(0));
+            res.packed = item.value("packed", !res.packedEntry.empty());
+            if (res.packed) {
+                const auto it = entryTargets.find(res.packedEntry);
+                if (it != entryTargets.end()) {
+                    res.resolvedPath = it->second;
+                    res.missing = false;
+                    if (it->second.size()) {
+                        const auto sizeIt = entrySizes.find(res.packedEntry);
+                        if (sizeIt != entrySizes.end()) res.size = sizeIt->second;
+                    }
+                } else {
+                    res.resolvedPath =
+                        (mediaDir / fs::path(packedRelative(res.packedEntry))).lexically_normal().string();
+                    res.missing = true;
+                }
+            } else {
+                const std::string resolved =
+                    fs::path(res.originalPath).is_relative()
+                        ? resolveProjectRelative(path, res.originalPath)
+                        : res.originalPath;
+                res.resolvedPath = resolved.empty() ? res.originalPath : resolved;
+                res.missing = !fs::is_regular_file(res.resolvedPath, ec);
+                if (!res.missing) res.size = static_cast<uint64_t>(fs::file_size(res.resolvedPath, ec));
+                if (!res.originalPath.empty() && res.originalPath != res.resolvedPath)
+                    extracted[res.originalPath] = res.resolvedPath;
+            }
+            media.resources.push_back(std::move(res));
+        }
+    } else {
+        // Legacy archive with embedded media but no manifest resource table.
+        std::vector<std::string> entries;
+        entries.reserve(entryTargets.size());
+        for (const auto& [entry, target] : entryTargets) {
+            (void)target;
+            entries.push_back(entry);
+        }
+        std::sort(entries.begin(), entries.end());
+        for (const std::string& entry : entries) {
+            MediaResourceInfo res;
+            res.originalPath = packedRelative(entry);
+            res.resolvedPath = entryTargets[entry];
+            res.packedEntry = entry;
+            res.packed = true;
+            res.size = entrySizes[entry];
+            res.missing = false;
+            media.resources.push_back(std::move(res));
+        }
+        media.mediaMode = entryTargets.empty() ? "reference" : "packed";
+    }
+    if (outMedia) *outMedia = media;
 
     json composition = json::parse(compositionText, nullptr, false);
     if (composition.is_discarded()) {
@@ -667,6 +973,92 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
     mz_zip_reader_end(&zip);
     result.ok = true;
     return result;
+}
+
+std::vector<MediaResourceInfo> scanCompositionMedia(const Composition& comp,
+                                                    const ProjectMediaInfo* existing) {
+    json composition = comp;
+    const std::vector<std::string> paths = collectMediaPaths(composition);
+    const std::vector<std::string> pages = collectHtmlPages(composition);
+    std::vector<MediaResourceInfo> out;
+    std::set<std::string> seen;
+    auto addPath = [&](const std::string& path) {
+        if (path.empty()) return;
+        const std::string key = pathKey(path);
+        if (!seen.insert(key).second) return;
+        const MediaResourceInfo* prev = findPreviousResource(existing, path);
+        MediaResourceInfo res;
+        std::error_code ec;
+        if (prev) {
+            res = *prev;
+            res.resolvedPath = path;
+            if (res.packed) {
+                res.missing = !fs::is_regular_file(res.resolvedPath, ec);
+                if (!res.missing)
+                    res.size = static_cast<uint64_t>(fs::file_size(res.resolvedPath, ec));
+            } else {
+                res.missing = !fs::is_regular_file(path, ec);
+                if (!res.missing)
+                    res.size = static_cast<uint64_t>(fs::file_size(path, ec));
+            }
+        } else {
+            res.originalPath = path;
+            res.resolvedPath = path;
+            res.packed = false;
+            res.missing = !fs::is_regular_file(path, ec);
+            if (!res.missing) res.size = static_cast<uint64_t>(fs::file_size(path, ec));
+        }
+        out.push_back(std::move(res));
+    };
+    for (const std::string& path : paths) addPath(path);
+    for (const std::string& page : pages) addPath(page);
+    // Keep known packed sidecar resources (HTML bundle assets etc.) attached to the project.
+    if (existing) {
+        for (const MediaResourceInfo& res : existing->resources) {
+            if (!res.packed || res.resolvedPath.empty()) continue;
+            std::error_code ec;
+            if (!fs::is_regular_file(res.resolvedPath, ec)) continue;
+            const std::string key = pathKey(res.resolvedPath);
+            if (!seen.insert(key).second) continue;
+            out.push_back(res);
+        }
+    }
+    return out;
+}
+
+void rewriteCompositionMediaPaths(Composition& comp,
+                                  const std::map<std::string, std::string>& mapping) {
+    if (mapping.empty()) return;
+    auto rewriteClip = [&](Clip& clip) { rewriteClipMediaPaths(clip, mapping); };
+    for (Layer& layer : comp.layers)
+        for (auto& slot : layer.clips)
+            if (slot) rewriteClip(*slot);
+    for (Deck& deck : comp.decks)
+        for (auto& column : deck.clips)
+            for (auto& slot : column)
+                if (slot) rewriteClip(*slot);
+    for (auto& [id, clip] : comp.clips) {
+        (void)id;
+        rewriteClip(clip);
+    }
+}
+
+bool listProjectArchive(const std::string& path, std::vector<ProjectArchiveEntry>& entries) {
+    entries.clear();
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_file(&zip, path.c_str(), 0)) return false;
+    const mz_uint count = mz_zip_reader_get_num_files(&zip);
+    for (mz_uint i = 0; i < count; ++i) {
+        char name[512]{};
+        if (mz_zip_reader_get_filename(&zip, i, name, sizeof(name)) == 0) continue;
+        mz_zip_archive_file_stat stat{};
+        ProjectArchiveEntry entry;
+        entry.name = name;
+        if (mz_zip_reader_file_stat(&zip, i, &stat)) entry.size = stat.m_uncomp_size;
+        entries.push_back(std::move(entry));
+    }
+    mz_zip_reader_end(&zip);
+    return true;
 }
 
 } // namespace rona::core
