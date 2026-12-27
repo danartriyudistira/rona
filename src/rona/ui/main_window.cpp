@@ -91,6 +91,7 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -2444,6 +2445,16 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         layer.name = "Layer " + std::to_string(comp_.layers.size() + 1);
         layer.clips.resize(comp_.columns.size());
         comp_.layers.push_back(std::move(layer));
+    }
+
+    {
+        QSettings settings(QString::fromStdString(
+                               (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
+                                "layout.ini")
+                                   .string()),
+                           QSettings::IniFormat);
+        projectAutoPack_ =
+            settings.value(QStringLiteral("project/autoPack"), false).toBool();
     }
 
     mix_.comp = &comp_;
@@ -13447,6 +13458,43 @@ void MainWindow::unpackProjectMedia(const std::vector<std::string>& keys, bool a
         projectPath_.empty()
             ? QDir::currentPath()
             : QFileInfo(QString::fromStdString(projectPath_)).absolutePath();
+    // 0 = relative, 1 = POSIX absolute, 2 = Windows drive/UNC absolute.
+    auto pathStyle = [](const std::string& value) {
+        if (value.empty()) return 0;
+        const unsigned char first = static_cast<unsigned char>(value[0]);
+        if (value[0] == '/') {
+#if defined(_WIN32)
+            if (value.size() >= 2 && value[1] == '/') return 2; // UNC on Windows
+#endif
+            return 1;
+        }
+        if (value[0] == '\\') return 2;
+        if (value.size() >= 3 && std::isalpha(first) && value[1] == ':' &&
+            (value[2] == '/' || value[2] == '\\'))
+            return 2;
+        return 0;
+    };
+    auto safeRelativeEntry = [](const std::string& rel) {
+        if (rel.empty() || rel[0] == '/' || rel[0] == '\\') return false;
+        if (rel.size() >= 2 && std::isalpha(static_cast<unsigned char>(rel[0])) &&
+            rel[1] == ':')
+            return false;
+        size_t start = 0;
+        while (start <= rel.size()) {
+            const size_t end = rel.find_first_of("/\\", start);
+            const std::string part =
+                rel.substr(start, (end == std::string::npos ? rel.size() : end) - start);
+            if (part == "..") return false;
+            if (end == std::string::npos) break;
+            start = end + 1;
+        }
+        return true;
+    };
+#if defined(_WIN32)
+    const int nativeStyle = 2;
+#else
+    const int nativeStyle = 1;
+#endif
     std::map<std::string, std::string> mapping;
     std::map<std::string, core::MediaResourceInfo> updatedByEntry;
     int copied = 0;
@@ -13463,24 +13511,47 @@ void MainWindow::unpackProjectMedia(const std::vector<std::string>& keys, bool a
         fs::path dest;
         if (restoreOriginal) {
             if (res.originalPath.empty()) {
-                dest = fs::path(projectDir.toStdString()) / relativeEntry(oldEntry);
+                const std::string rel = relativeEntry(oldEntry);
+                if (!safeRelativeEntry(rel)) {
+                    ++failed;
+                    continue;
+                }
+                dest = fs::path(projectDir.toStdString()) / rel;
             } else {
-                const fs::path original(res.originalPath);
-                dest = original.is_absolute() ? original
-                                              : fs::path(projectDir.toStdString()) / original;
+                const int style = pathStyle(res.originalPath);
+                if (style == nativeStyle) {
+                    dest = fs::path(res.originalPath);
+                } else if (style != 0) {
+                    // Windows drive/UNC path on macOS (or POSIX path on Windows): the
+                    // original location does not exist here, so keep the file beside the
+                    // project instead of creating a bogus `C:` folder inside it.
+                    dest = fs::path(projectDir.toStdString()) /
+                           fs::path(res.originalPath).filename();
+                } else {
+                    dest = fs::path(projectDir.toStdString()) / fs::path(res.originalPath);
+                }
             }
         } else if (!customDir.isEmpty()) {
-            dest = fs::path(customDir.toStdString()) / relativeEntry(oldEntry);
+            const std::string rel = relativeEntry(oldEntry);
+            if (!safeRelativeEntry(rel)) {
+                ++failed;
+                continue;
+            }
+            dest = fs::path(customDir.toStdString()) / rel;
         } else {
             ++failed;
             continue;
         }
         fs::create_directories(dest.parent_path(), ec);
-        if (fs::exists(dest, ec)) fs::remove(dest, ec);
-        fs::copy_file(source, dest, fs::copy_options::overwrite_existing, ec);
-        if (ec) {
-            ++failed;
-            continue;
+        std::error_code eqEc;
+        const bool sameFile = fs::exists(dest, eqEc) && fs::equivalent(source, dest, eqEc);
+        if (!sameFile) {
+            if (fs::exists(dest, ec)) fs::remove(dest, ec);
+            fs::copy_file(source, dest, fs::copy_options::overwrite_existing, ec);
+            if (ec) {
+                ++failed;
+                continue;
+            }
         }
         ++copied;
         const std::string destString = dest.lexically_normal().string();

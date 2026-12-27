@@ -136,6 +136,45 @@ std::string pathToFileUrl(const std::string& path) {
     return out;
 }
 
+/// True for paths that are absolute on any supported platform, including Windows drive
+/// paths (`C:/...`, `C:\\...`) and UNC paths when a project travels to POSIX (where
+/// std::filesystem::path::is_relative() would wrongly treat `C:/...` as relative).
+bool isPortableAbsolutePath(const std::string& value) {
+    if (value.empty()) return false;
+    const unsigned char first = static_cast<unsigned char>(value[0]);
+    if (value[0] == '/' || value[0] == '\\') return true;
+    return value.size() >= 3 && std::isalpha(first) && value[1] == ':' &&
+           (value[2] == '/' || value[2] == '\\');
+}
+
+/// Forward-slash form used inside archives and for project-relative references, so a
+/// project authored on Windows keeps working when opened on macOS/Linux.
+std::string genericSlashes(std::string value) {
+    for (char& c : value)
+        if (c == '\\') c = '/';
+    return value;
+}
+
+/// Rejects archive entry paths that could escape the extraction directory when the zip is
+/// unpacked (absolute paths, drive letters, UNC paths or `..` components).
+bool isSafeArchiveRelative(const std::string& relative) {
+    if (relative.empty()) return false;
+    if (relative[0] == '/' || relative[0] == '\\') return false;
+    if (relative.size() >= 2 && std::isalpha(static_cast<unsigned char>(relative[0])) &&
+        relative[1] == ':')
+        return false;
+    size_t start = 0;
+    while (start <= relative.size()) {
+        const size_t end = relative.find_first_of("/\\", start);
+        const std::string part =
+            relative.substr(start, (end == std::string::npos ? relative.size() : end) - start);
+        if (part == "..") return false;
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return true;
+}
+
 void rewriteSourcePaths(json& value, const std::map<std::string, std::string>& mapping) {
     if (value.is_array()) {
         for (auto& item : value) rewriteSourcePaths(item, mapping);
@@ -200,14 +239,25 @@ void rewriteSourcePaths(json& value, const std::map<std::string, std::string>& m
                 const std::string current = url->get<std::string>();
                 if (isFileUrl(current)) {
                     const auto found = mapping.find(fileUrlToPath(current));
-                    if (found != mapping.end()) *url = pathToFileUrl(found->second);
+                    if (found != mapping.end()) {
+                        // Packaged / project-relative pages are stored as plain relative
+                        // URLs (`folder/index.html`); emitting `file:///folder/...` would
+                        // point at the filesystem root on load.
+                        *url = isPortableAbsolutePath(found->second)
+                                   ? pathToFileUrl(found->second)
+                                   : genericSlashes(found->second);
+                    }
                 } else if (!current.empty() &&
                            current.find("://") == std::string::npos &&
                            current.rfind("data:", 0) != 0) {
                     // Saved projects store a packaged page as a project-relative path
                     // (`folder/index.html`). Resolve it back to the extracted file.
-                    const auto found = mapping.find(current);
-                    if (found != mapping.end()) *url = pathToFileUrl(found->second);
+                    auto found = mapping.find(current);
+                    if (found == mapping.end()) found = mapping.find(genericSlashes(current));
+                    if (found != mapping.end())
+                        *url = isPortableAbsolutePath(found->second)
+                                   ? pathToFileUrl(found->second)
+                                   : genericSlashes(found->second);
                 }
             }
         }
@@ -426,22 +476,17 @@ bool samePath(const std::string& a, const std::string& b) {
     return pathKey(a) == pathKey(b);
 }
 
-/// True for paths that are absolute on any supported platform, including Windows drive
-/// paths (`C:/...`, `C:\\...`) and UNC paths when a project travels to POSIX (where
-/// std::filesystem::path::is_relative() would wrongly treat `C:/...` as relative).
-bool isPortableAbsolutePath(const std::string& value) {
-    if (value.empty()) return false;
-    const unsigned char first = static_cast<unsigned char>(value[0]);
-    if (value[0] == '/' || value[0] == '\\') return true;
-    return value.size() >= 3 && std::isalpha(first) && value[1] == ':' &&
-           (value[2] == '/' || value[2] == '\\');
-}
-
 std::string resolveProjectRelative(const std::string& projectPath, const std::string& value) {
     if (value.empty()) return {};
     if (isPortableAbsolutePath(value)) return fs::path(value).lexically_normal().string();
     std::error_code ec;
+#if !defined(_WIN32)
+    // Relative paths recorded on Windows may use backslashes; treat them as separators
+    // when the project is opened on POSIX.
+    fs::path p(genericSlashes(value));
+#else
     fs::path p(value);
+#endif
     if (p.is_relative()) p = fs::path(projectPath).parent_path() / p;
     fs::path abs = fs::absolute(p, ec);
     if (ec) abs = p;
@@ -467,14 +512,35 @@ std::string packedRelative(const std::string& entry) {
     return entry;
 }
 
-bool wantPack(const ProjectSaveOptions& options, const MediaResourceInfo* prev,
-              const std::string& current, const std::string& logical) {
+bool wantPack(const std::string& projectPath, const ProjectSaveOptions& options,
+              const MediaResourceInfo* prev, const std::string& current,
+              const std::string& logical) {
     if (options.autoPack) return true;
     if (prev && prev->packed) return true;
+    auto sameText = [](const std::string& a, const std::string& b) {
+        if (a.empty() || b.empty()) return false;
+        std::string left = genericSlashes(a);
+        std::string right = genericSlashes(b);
+#if defined(_WIN32)
+        for (char& c : left) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        for (char& c : right) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+#endif
+        return left == right;
+    };
+    auto sameCandidate = [&](const std::string& candidate) {
+        return samePath(candidate, current) || samePath(candidate, logical) ||
+               (prev && samePath(candidate, prev->originalPath)) ||
+               sameText(candidate, current) || sameText(candidate, logical) ||
+               (prev && sameText(candidate, prev->originalPath));
+    };
     for (const std::string& candidate : options.packPaths) {
-        if (samePath(candidate, current) || samePath(candidate, logical) ||
-            (prev && samePath(candidate, prev->originalPath)))
-            return true;
+        if (sameCandidate(candidate)) return true;
+        // Relative packPaths are project-relative, e.g. the originalPath recorded for a
+        // reference resource ("media/clip.mov"), not relative to the process CWD.
+        if (!candidate.empty() && !isPortableAbsolutePath(candidate)) {
+            const std::string resolved = resolveProjectRelative(projectPath, candidate);
+            if (resolved != candidate && sameCandidate(resolved)) return true;
+        }
     }
     return false;
 }
@@ -583,7 +649,7 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
             if (fs::is_regular_file(viaProject, ec)) sourcePath = viaProject;
         }
         const bool exists = fs::is_regular_file(sourcePath, ec);
-        const bool packed = wantPack(opt, prev, currentPath, logical);
+        const bool packed = wantPack(path, opt, prev, currentPath, logical);
         MediaResourceInfo res;
         res.originalPath = logical;
         res.resolvedPath = currentPath;
@@ -594,7 +660,8 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
 
         if (packed) {
             std::string entry;
-            if (prev && !prev->packedEntry.empty() && !usedEntries.count(prev->packedEntry))
+            if (prev && !prev->packedEntry.empty() && !usedEntries.count(prev->packedEntry) &&
+                isSafeArchiveRelative(packedRelative(prev->packedEntry)))
                 entry = prev->packedEntry;
             if (entry.empty()) {
                 const std::string name = baseName(!logical.empty() ? logical : sourcePath);
@@ -612,8 +679,14 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
                     res.missing = false;
                     res.size = fallbackMediaBytes[entry].size();
                 } else {
-                    result.error = "could not read packed media " + logical;
-                    return result;
+                    // Nothing to embed: keep the missing file as a reference instead of
+                    // failing the whole save (autoPack / Pack with an offline file).
+                    res.packed = false;
+                    res.missing = true;
+                    res.packedEntry.clear();
+                    if (!logical.empty() && logical != currentPath) rewrite[currentPath] = logical;
+                    outResources.push_back(std::move(res));
+                    continue;
                 }
             }
             usedEntries.insert(entry);
@@ -651,7 +724,7 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
             if (fs::is_regular_file(viaProject, ec)) sourcePath = viaProject;
         }
         const bool exists = fs::is_regular_file(sourcePath, ec);
-        const bool packed = wantPack(opt, prev, pagePath, logical);
+        const bool packed = wantPack(path, opt, prev, pagePath, logical);
         MediaResourceInfo pageRes;
         pageRes.originalPath = logical;
         pageRes.resolvedPath = pagePath;
@@ -662,8 +735,12 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
 
         if (packed) {
             if (!exists) {
-                result.error = "could not read packed page " + logical;
-                return result;
+                pageRes.packed = false;
+                pageRes.missing = true;
+                pageRes.packedEntry.clear();
+                if (!logical.empty() && logical != pagePath) rewrite[pagePath] = logical;
+                outResources.push_back(std::move(pageRes));
+                continue;
             }
             const fs::path pageFilePath = fs::path(sourcePath);
             std::string folder = pageFilePath.stem().string();
@@ -715,7 +792,11 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
                                      {"packed", res.packed},
                                      {"missing", res.missing}});
     }
-    const std::string mediaMode = opt.autoPack ? "packed" : "reference";
+    const bool allPacked =
+        !outResources.empty() &&
+        std::all_of(outResources.begin(), outResources.end(),
+                    [](const MediaResourceInfo& res) { return res.packed; });
+    const std::string mediaMode = allPacked ? "packed" : "reference";
     const json manifest = {
         {"format", "syntetika-project"},
         {"formatVersion", formatV3 ? 3 : 2},
@@ -731,8 +812,12 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
     const std::string manifestText = manifest.dump(2);
     const std::string compositionText = composition.dump(2);
 
+    // Write to a temporary archive next to the destination and replace the project only
+    // after the new archive has been finalized, so a failed save (disk full, unreadable
+    // media) never destroys the previously saved project.
+    const std::string tempPath = path + ".saving-" + randomId() + ".tmp";
     mz_zip_archive zip{};
-    if (!mz_zip_writer_init_file(&zip, path.c_str(), 0)) {
+    if (!mz_zip_writer_init_file(&zip, tempPath.c_str(), 0)) {
         result.error = "could not create " + path;
         return result;
     }
@@ -772,6 +857,24 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
         if (!ok) result.error = "could not finalize the project archive";
     }
     mz_zip_writer_end(&zip);
+
+    if (ok) {
+        std::error_code renameEc;
+#if defined(_WIN32)
+        // std::filesystem::rename does not replace an existing file on Windows.
+        fs::remove(path, renameEc);
+        renameEc.clear();
+#endif
+        fs::rename(tempPath, path, renameEc);
+        if (renameEc) {
+            ok = false;
+            result.error = "could not replace " + path + ": " + renameEc.message();
+        }
+    }
+    if (!ok) {
+        std::error_code cleanupEc;
+        fs::remove(tempPath, cleanupEc);
+    }
 
     if (ok && outMedia) {
         outMedia->mediaMode = mediaMode;
@@ -885,13 +988,19 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
         }
         if (entry.rfind(kMediaPrefix, 0) != 0) continue;
 
+        const std::string file = baseName(entry);
+        const std::string relative = packedRelative(entry);
+        // Untrusted archives must never write outside the per-project cache folder
+        // (zip-slip: `..` components, absolute paths, Windows drive / UNC entries).
+        if (relative.empty() || relative.back() == '/' || relative.back() == '\\' ||
+            !isSafeArchiveRelative(relative))
+            continue;
+
         size_t size = 0;
         void* data = mz_zip_reader_extract_to_heap(&zip, i, &size, 0);
         if (!data) continue;
 
-        const std::string file = baseName(entry);
-        const std::string relative = packedRelative(entry);
-        const fs::path target = mediaDir / fs::path(relative.empty() ? file : relative);
+        const fs::path target = mediaDir / fs::path(relative);
         fs::create_directories(target.parent_path(), ec);
         std::ofstream out(target, std::ios::binary);
         out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
@@ -917,6 +1026,7 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
             res.size = item.value("size", uint64_t(0));
             res.packed = item.value("packed", !res.packedEntry.empty());
             if (res.packed) {
+                const std::string packedRel = packedRelative(res.packedEntry);
                 const auto it = entryTargets.find(res.packedEntry);
                 if (it != entryTargets.end()) {
                     res.resolvedPath = it->second;
@@ -925,9 +1035,12 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
                         const auto sizeIt = entrySizes.find(res.packedEntry);
                         if (sizeIt != entrySizes.end()) res.size = sizeIt->second;
                     }
+                } else if (isSafeArchiveRelative(packedRel)) {
+                    res.resolvedPath = (mediaDir / fs::path(packedRel)).lexically_normal().string();
+                    res.missing = true;
                 } else {
-                    res.resolvedPath =
-                        (mediaDir / fs::path(packedRelative(res.packedEntry))).lexically_normal().string();
+                    // Never resolve an unsafe manifest entry outside the cache folder.
+                    res.resolvedPath = mediaDir.lexically_normal().string();
                     res.missing = true;
                 }
             } else {
@@ -938,8 +1051,10 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
                 res.resolvedPath = resolved.empty() ? res.originalPath : resolved;
                 res.missing = !fs::is_regular_file(res.resolvedPath, ec);
                 if (!res.missing) res.size = static_cast<uint64_t>(fs::file_size(res.resolvedPath, ec));
-                if (!res.originalPath.empty() && res.originalPath != res.resolvedPath)
+                if (!res.originalPath.empty() && res.originalPath != res.resolvedPath) {
                     extracted[res.originalPath] = res.resolvedPath;
+                    extracted[genericSlashes(res.originalPath)] = res.resolvedPath;
+                }
             }
             media.resources.push_back(std::move(res));
         }

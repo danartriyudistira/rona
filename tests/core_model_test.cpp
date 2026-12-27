@@ -5,6 +5,12 @@
 #include <fstream>
 #include <limits>
 #include <set>
+#include <cstdlib>
+#include <utility>
+#include <vector>
+
+#include <miniz.h>
+#include <nlohmann/json.hpp>
 
 #include "rona/domain/gain.h"
 #include "nodes/modules/audio/instrument/bassline_generator/bassline_generator.h"
@@ -6540,4 +6546,246 @@ TEST_CASE("container preview static detection follows nested child activity") {
     staticContainer.data["graph"] = dynamicChild.toJson();
     graph.nodes = {staticContainer};
     REQUIRE_FALSE(nodeGraphIsStatic(graph));
+}
+
+namespace {
+
+std::string readZipEntryTextForTest(const std::filesystem::path& archive,
+                                    const char* entryName) {
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_file(&zip, archive.string().c_str(), 0)) return {};
+    const int index = mz_zip_reader_locate_file(&zip, entryName, nullptr, 0);
+    if (index < 0) {
+        mz_zip_reader_end(&zip);
+        return {};
+    }
+    size_t size = 0;
+    void* data = mz_zip_reader_extract_to_heap(&zip, static_cast<mz_uint>(index), &size, 0);
+    std::string out;
+    if (data) {
+        out.assign(static_cast<const char*>(data), size);
+        mz_free(data);
+    }
+    mz_zip_reader_end(&zip);
+    return out;
+}
+
+void writeZipForTest(const std::filesystem::path& archive,
+                     const std::vector<std::pair<std::string, std::string>>& entries) {
+    mz_zip_archive zip{};
+    REQUIRE(mz_zip_writer_init_file(&zip, archive.string().c_str(), 0));
+    for (const auto& [name, data] : entries)
+        REQUIRE(mz_zip_writer_add_mem(&zip, name.c_str(), data.data(), data.size(),
+                                      MZ_NO_COMPRESSION));
+    REQUIRE(mz_zip_writer_finalize_archive(&zip));
+    mz_zip_writer_end(&zip);
+}
+
+} // namespace
+
+TEST_CASE("autoPack never fails the save when a referenced media file is missing") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-missing-pack-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path offline = dir / "offline.mov";
+
+    auto comp = Composition::create_default();
+    Clip clip;
+    clip.id = 1;
+    clip.name = "Offline";
+    clip.source = json{{"type", "obs"},
+                       {"id", "ffmpeg_source"},
+                       {"settings", {{"local_file", offline.string()}}}};
+    comp.layers[0].clips[0] = clip;
+
+    const fs::path project = dir / "missing.rona";
+    ProjectSaveOptions packAll;
+    packAll.autoPack = true;
+    ProjectMediaInfo media;
+    const auto saved = saveProject(project.string(), comp, nullptr, &packAll, nullptr, &media);
+    REQUIRE(saved.ok);
+    REQUIRE(media.resources.size() == 1);
+    CHECK_FALSE(media.resources[0].packed);
+    CHECK(media.resources[0].missing);
+    CHECK(media.resources[0].packedEntry.empty());
+    CHECK(media.resources[0].originalPath == offline.string());
+    CHECK_FALSE(fs::exists(project.string() + ".tmp"));
+
+    std::vector<ProjectArchiveEntry> entries;
+    REQUIRE(listProjectArchive(project.string(), entries));
+    for (const ProjectArchiveEntry& entry : entries)
+        CHECK(entry.name.rfind("visuals/media/", 0) != 0);
+
+    Composition loaded;
+    ProjectMediaInfo loadedMedia;
+    REQUIRE(loadProject(project.string(), loaded, nullptr, &loadedMedia).ok);
+    REQUIRE(loaded.layers[0].clips[0].has_value());
+    CHECK(loaded.layers[0].clips[0]->source.at("settings").at("local_file").get<std::string>() ==
+          offline.string());
+    REQUIRE(loadedMedia.resources.size() == 1);
+    CHECK_FALSE(loadedMedia.resources[0].packed);
+    CHECK(loadedMedia.resources[0].missing);
+
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("saveProject packs project-relative packPaths and resolves backslash paths") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-relative-pack-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "media", ec);
+    const fs::path media = dir / "media" / "clip.bin";
+    {
+        std::ofstream out(media, std::ios::binary);
+        out << std::string(321, 'C');
+    }
+
+    auto comp = Composition::create_default();
+    Clip clip;
+    clip.id = 1;
+    clip.name = "Relative";
+    clip.source = json{{"type", "obs"},
+                       {"id", "ffmpeg_source"},
+                       {"settings", {{"local_file", media.string()}}}};
+    comp.layers[0].clips[0] = clip;
+
+    const fs::path project = dir / "packed-by-relative.rona";
+    ProjectSaveOptions selected;
+    selected.packPaths.push_back("media/clip.bin"); // project-relative, not CWD-relative
+    ProjectMediaInfo mediaOut;
+    REQUIRE(saveProject(project.string(), comp, nullptr, &selected, nullptr, &mediaOut).ok);
+    REQUIRE(mediaOut.resources.size() == 1);
+    CHECK(mediaOut.resources[0].packed);
+
+    Composition unpackedBack;
+    ProjectMediaInfo loadedMedia;
+    REQUIRE(loadProject(project.string(), unpackedBack, nullptr, &loadedMedia).ok);
+    REQUIRE(loadedMedia.resources.size() == 1);
+    CHECK(loadedMedia.resources[0].packed);
+    const std::string extracted =
+        unpackedBack.layers[0].clips[0]->source.at("settings").at("local_file").get<std::string>();
+    CHECK(fs::file_size(extracted) == 321);
+
+    // A relative media path recorded with Windows separators resolves against the
+    // project directory on every platform.
+    const fs::path backslashProject = dir / "backslash.rona";
+    comp.layers[0].clips[0]->source["settings"]["local_file"] = "media\\clip.bin";
+    ProjectMediaInfo refMedia;
+    REQUIRE(saveProject(backslashProject.string(), comp, nullptr, nullptr, nullptr, &refMedia).ok);
+    REQUIRE(refMedia.resources.size() == 1);
+    CHECK_FALSE(refMedia.resources[0].missing);
+    CHECK(refMedia.resources[0].originalPath == "media\\clip.bin");
+    Composition reloaded;
+    REQUIRE(loadProject(backslashProject.string(), reloaded).ok);
+    CHECK(reloaded.layers[0].clips[0]->source.at("settings").at("local_file").get<std::string>() ==
+          media.lexically_normal().string());
+
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("loadProject ignores zip-slip media entries outside the cache folder") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-zipslip-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path cache = dir / "cache";
+    const fs::path archive = dir / "evil.rona";
+    const fs::path escapedRel = cache / "Projects" / "escaped.bin";
+    const fs::path escapedAbs = dir / "abs-escaped.bin";
+    fs::remove(escapedRel, ec);
+    fs::remove(escapedAbs, ec);
+
+    Composition base = Composition::create_default();
+    nlohmann::json doc = base;
+    const std::string absoluteEntry = "visuals/media/" + escapedAbs.generic_string();
+    writeZipForTest(archive,
+                    {{".package/manifest.json", R"({"formatVersion":2,"mediaMode":"packed"})"},
+                     {"visuals/composition.json", doc.dump()},
+                     {"visuals/media/../escaped.bin", "ESCAPED"},
+                     {absoluteEntry, "ESCAPED-ABS"},
+                     {"visuals/media/safe.bin", "SAFE"}});
+
+#if defined(_WIN32)
+    _putenv_s("RONA_CACHE_DIR", cache.string().c_str());
+#else
+    setenv("RONA_CACHE_DIR", cache.string().c_str(), 1);
+#endif
+    Composition loaded;
+    ProjectMediaInfo media;
+    const auto result = loadProject(archive.string(), loaded, nullptr, &media);
+#if defined(_WIN32)
+    _putenv_s("RONA_CACHE_DIR", "");
+#else
+    unsetenv("RONA_CACHE_DIR");
+#endif
+    REQUIRE(result.ok);
+    CHECK_FALSE(fs::exists(escapedRel));
+    CHECK_FALSE(fs::exists(escapedAbs));
+    REQUIRE(media.resources.size() == 1);
+    CHECK(fs::exists(media.resources[0].resolvedPath));
+    CHECK(fs::file_size(media.resources[0].resolvedPath) == 4);
+
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("packed browser pages store a relative URL and survive re-save") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-html-relative-url-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "site", ec);
+    {
+        std::ofstream page(dir / "site" / "page.html", std::ios::binary);
+        page << "<html><body style=\"background:url('bg.png')\">hi</body></html>";
+        std::ofstream bg(dir / "site" / "bg.png", std::ios::binary);
+        bg << "png";
+    }
+    std::string pageUrl = "file:///" + (dir / "site" / "page.html").generic_string();
+#if defined(_WIN32)
+    pageUrl.erase(7, 1);
+#endif
+    auto comp = Composition::create_default();
+    Clip clip;
+    clip.id = 9;
+    clip.name = "Page";
+    clip.source = json{{"type", "obs"},
+                       {"id", "browser_source"},
+                       {"settings", json{{"local_file", true}, {"url", pageUrl}}}};
+    comp.layers[0].clips[0] = clip;
+
+    const fs::path project = dir / "page.rona";
+    ProjectSaveOptions pack;
+    pack.autoPack = true;
+    ProjectMediaInfo media;
+    REQUIRE(saveProject(project.string(), comp, nullptr, &pack, nullptr, &media).ok);
+    const std::string composition = readZipEntryTextForTest(project, "visuals/composition.json");
+    REQUIRE_FALSE(composition.empty());
+    CHECK(composition.find("\"url\": \"page/page.html\"") != std::string::npos);
+    CHECK(composition.find("file:///page/page.html") == std::string::npos);
+
+    Composition loaded;
+    ProjectMediaInfo loadedMedia;
+    REQUIRE(loadProject(project.string(), loaded, nullptr, &loadedMedia).ok);
+    const std::string firstUrl =
+        loaded.layers[0].clips[0]->source.at("settings").at("url").get<std::string>();
+    REQUIRE(firstUrl.rfind("file:///", 0) == 0);
+    const fs::path firstFile(firstUrl.substr(8));
+    REQUIRE(fs::exists(firstFile));
+    REQUIRE(fs::exists(firstFile.parent_path() / "bg.png"));
+
+    // Saving the loaded project again keeps the packed page working.
+    ProjectMediaInfo secondMedia;
+    REQUIRE(saveProject(project.string(), loaded, nullptr, nullptr, &loadedMedia, &secondMedia).ok);
+    Composition reloaded;
+    REQUIRE(loadProject(project.string(), reloaded).ok);
+    const std::string secondUrl =
+        reloaded.layers[0].clips[0]->source.at("settings").at("url").get<std::string>();
+    REQUIRE(secondUrl.rfind("file:///", 0) == 0);
+    CHECK(fs::exists(fs::path(secondUrl.substr(8))));
+
+    fs::remove_all(dir, ec);
 }

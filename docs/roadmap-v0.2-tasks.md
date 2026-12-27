@@ -469,3 +469,17 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `formatVersion`/`compatibility.minReader` secara aman (angka/string) dan menolak format
   > 3 tanpa exception. Test **8494 assertions / 187 test cases**, `ctest` 2/2.
 
+- **Audit media storage (28 Des):** (1) `saveProject` menulis ke arsip sementara lalu
+  mengganti `.rona` hanya setelah finalize sukses (save gagal tidak lagi merusak project
+  lama). (2) `autoPack`/Pack dengan file media yang hilang tidak lagi menggagalkan seluruh
+  save: resource tetap disimpan sebagai referensi `missing` (halaman HTML juga). (3)
+  `loadProject` menolak entry zip-slip (`..`, path absolut, drive/UNC) dan tidak pernah
+  me-resolve `packedEntry` manifest di luar folder cache. (4) URL halaman browser packed
+  disimpan sebagai path relatif (`folder/index.html`), bukan `file:///folder/...`; path
+  relatif Windows (`\\`) dinormalisasi saat dibuka di POSIX. (5) `packPaths` relatif
+  di-resolve terhadap folder project. (6) Preferensi `project/autoPack` dibaca saat startup
+  (tidak hanya saat dialog Project Media dibuka). (7) Unpack "Original Locations" untuk path
+  absolut platform lain (mis. `C:/...` di macOS) tidak lagi membuat folder `C:` palsu; entry
+  unpack divalidasi dan copy ke file yang sama dilewati. Test **8587 assertions / 192 test
+  cases**, `ctest` 2/2.
+
