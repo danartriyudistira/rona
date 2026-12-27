@@ -368,7 +368,7 @@ private:
     /// Converts a media clip into the optional node-composition bridge. Legacy clips are
     /// untouched until the user explicitly chooses this. Returns false when not eligible.
     bool convertClipToNode(int layer, int column);
-    /// Right-click Convert to HAP: background MOV(HAP Q/HAP) transcode via ffmpeg.exe and
+    /// Right-click Convert to HAP: background MOV(HAP Q/HAP) transcode via ffmpeg and
     /// swap the clip's video asset while preserving trim/cue/warp/audio edit state.
     void convertClipToHap(int layer, int column);
     /// Convert-to-HAP entry point from the in-app file browser (converts the file only,

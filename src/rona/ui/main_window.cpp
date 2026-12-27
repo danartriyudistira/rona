@@ -14071,7 +14071,8 @@ void MainWindow::beginHapConversion(const QString& inputQ, double durationSecond
     const QString ffmpeg = media::HapConvertJob::ffmpegExecutable();
     if (ffmpeg.isEmpty() || !QFileInfo::exists(ffmpeg)) {
         QMessageBox::warning(this, QStringLiteral("Convert to HAP"),
-                             QStringLiteral("ffmpeg.exe tidak ditemukan di samping rona.exe."));
+                             QStringLiteral("ffmpeg tidak ditemukan di samping aplikasi Rona "
+                                            "(atau set RONA_FFMPEG_PATH)."));
         return;
     }
     if (media::HapConvertJob::isHapVideoFile(sourcePath)) {

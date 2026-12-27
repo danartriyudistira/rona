@@ -6,6 +6,8 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QStandardPaths>
+#include <QStringList>
 #include <QTimer>
 
 #include <algorithm>
@@ -47,9 +49,39 @@ HapConvertJob::~HapConvertJob() {
 }
 
 QString HapConvertJob::ffmpegExecutable() {
-    const QString override = qEnvironmentVariable("RONA_FFMPEG_PATH").trimmed();
-    if (!override.isEmpty()) return override;
-    return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("ffmpeg.exe"));
+    for (const char* envName : {"RONA_FFMPEG_PATH", "RONA_FFMPEG"}) {
+        const QString override = qEnvironmentVariable(envName).trimmed();
+        if (!override.isEmpty() && QFileInfo(override).exists()) return override;
+    }
+#if defined(_WIN32)
+    const QString bundledName = QStringLiteral("ffmpeg.exe");
+#else
+    const QString bundledName = QStringLiteral("ffmpeg");
+#endif
+    const QString appDir = QCoreApplication::applicationDirPath();
+    QStringList candidates;
+    candidates << QDir(appDir).filePath(bundledName);
+#if defined(__APPLE__)
+    // Rona.app/Contents/MacOS/rona + Contents/MacOS/ffmpeg; also Resources for manual bundles.
+    candidates << QDir(appDir).filePath(QStringLiteral("../Resources/") + bundledName);
+#endif
+    // Development build tree / portable folders: ffmpeg beside the exe or one/two levels up.
+    candidates << QDir(appDir).filePath(QStringLiteral("../") + bundledName)
+               << QDir(appDir).filePath(QStringLiteral("../../") + bundledName)
+               << QDir(appDir).filePath(QStringLiteral("../../../") + bundledName);
+    // Tolerate the other platform's binary name if the user copied it manually.
+    candidates << QDir(appDir).filePath(bundledName == QStringLiteral("ffmpeg")
+                                            ? QStringLiteral("ffmpeg.exe")
+                                            : QStringLiteral("ffmpeg"));
+    for (const QString& candidate : candidates) {
+        const QFileInfo info(candidate);
+        if (info.exists() && info.isFile()) return info.absoluteFilePath();
+    }
+    for (const QString& name : {bundledName, QStringLiteral("ffmpeg"), QStringLiteral("ffmpeg.exe")}) {
+        const QString onPath = QStandardPaths::findExecutable(name);
+        if (!onPath.isEmpty()) return onPath;
+    }
+    return {};
 }
 
 bool HapConvertJob::isHapVideoFile(const std::string& path) {
@@ -102,7 +134,7 @@ void HapConvertJob::start() {
     const QString ffmpeg = ffmpegExecutable();
     if (ffmpeg.isEmpty() || !QFileInfo::exists(ffmpeg)) {
         QTimer::singleShot(0, this, [this] {
-            finish(false, "ffmpeg.exe tidak ditemukan di samping rona.exe");
+            finish(false, "ffmpeg tidak ditemukan di samping aplikasi Rona (atau set RONA_FFMPEG_PATH).");
         });
         return;
     }
@@ -186,7 +218,7 @@ void HapConvertJob::handleFinished(int exitCode, int exitStatus) {
         return;
     }
     if (hadProcessError_) {
-        finish(false, "Gagal menjalankan ffmpeg.exe");
+        finish(false, "Gagal menjalankan ffmpeg");
         return;
     }
     if (!normal || exitCode != 0) {

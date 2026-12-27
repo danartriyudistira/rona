@@ -30,7 +30,8 @@ public:
     std::function<void(bool ok, const std::string& error, const std::string& outputPath)>
         onFinished;
 
-    /// Returns ffmpeg.exe path used by the job (override: RONA_FFMPEG_PATH).
+    /// Returns the ffmpeg executable path used by the job: override RONA_FFMPEG_PATH /
+    /// RONA_FFMPEG, bundled ffmpeg(.exe) beside the app/Resources, then PATH.
     static QString ffmpegExecutable();
 
     /// True when the QuickTime/MP4 sample description declares a HAP fourcc, so the app
