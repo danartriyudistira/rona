@@ -5,6 +5,7 @@
 
 #include "rona/domain/audio_idle.h"
 #include "rona/domain/clip_index.h"
+#include "rona/domain/gltf_clip.h"
 #include "rona/domain/instance_key.h"
 #include "rona/domain/session_controller.h"
 #include "rona/domain/timeline.h"
@@ -873,4 +874,76 @@ TEST_CASE("Projects stay format v2 until timeline/pool is used, then save/load r
     CHECK(restored.clips == v3Loaded.clips);
 
     fs::remove_all(dir, ec);
+}
+
+TEST_CASE("Dropped glTF becomes a valid 3D node composition clip") {
+    CHECK(isGltfAssetPath("model.glb"));
+    CHECK(isGltfAssetPath("C:/Assets/Hero.GLTF"));
+    CHECK_FALSE(isGltfAssetPath("video.mp4"));
+    CHECK_FALSE(isGltfAssetPath("glb"));
+
+    const Clip clip = makeGltf3DClip("C:/Assets/Hero.glb", 1920, 1080, 128.0f);
+    CHECK(clip.name == "Hero");
+    CHECK(clip.source.value("id", std::string()) == "rona_nodes");
+    CHECK(clip.source.value("label", std::string()) == "glTF 3D");
+    const json& settings = clip.source.at("settings");
+    CHECK(settings["width"] == 1920);
+    CHECK(settings["height"] == 1080);
+    CHECK(settings["bpm"] == 128.0f);
+    NodeGraph graph = NodeGraph::fromJson(settings.at("graph"));
+
+    auto hasNode = [&](const std::string& type) {
+        return std::any_of(graph.nodes.begin(), graph.nodes.end(),
+                           [&](const NodeGraphNode& n) { return n.type == type; });
+    };
+    CHECK(hasNode("gltf_mesh"));
+    CHECK(hasNode("geo3d"));
+    CHECK(hasNode("camera3d"));
+    CHECK(hasNode("light3d"));
+    CHECK(hasNode("render3d"));
+    CHECK(hasNode("transform"));
+    CHECK(hasNode("output"));
+    const NodeGraphNode* gltf = nullptr;
+    const NodeGraphNode* transform = nullptr;
+    for (const NodeGraphNode& node : graph.nodes) {
+        if (node.type == "gltf_mesh") gltf = &node;
+        if (node.type == "transform") transform = &node;
+    }
+    REQUIRE(gltf != nullptr);
+    REQUIRE(transform != nullptr);
+    CHECK(gltf->params.value("path", std::string()) == "C:/Assets/Hero.glb");
+    CHECK(transform->data.value("clip_transform", false));
+
+    auto connected = [&](const std::string& fromType, const char* fromPort,
+                         const std::string& toType, const char* toPort) {
+        const NodeGraphNode* from = nullptr;
+        const NodeGraphNode* to = nullptr;
+        for (const NodeGraphNode& node : graph.nodes) {
+            if (node.type == fromType) from = &node;
+            if (node.type == toType) to = &node;
+        }
+        if (!from || !to) return false;
+        for (const NodeGraphCable& cable : graph.cables)
+            if (cable.from == from->id && cable.from_port == fromPort && cable.to == to->id &&
+                cable.to_port == toPort)
+                return true;
+        return false;
+    };
+    CHECK(connected("gltf_mesh", "out", "geo3d", "mesh"));
+    CHECK(connected("gltf_mesh", "material", "geo3d", "material"));
+    CHECK(connected("geo3d", "out", "render3d", "geo1"));
+    CHECK(connected("camera3d", "out", "render3d", "camera"));
+    CHECK(connected("render3d", "out", "transform", "in"));
+    CHECK(connected("transform", "out", "output", "in"));
+
+    CompiledGraph compiled;
+    std::string error;
+    CHECK(compileNodeGraph(graph, compiled, &error));
+    CHECK(error.empty());
+
+    // Default transform pins are exposed for Clip > Parameters.
+    bool hasTransformPin = false;
+    for (const NodeGraphExposed& exposed : graph.exposed)
+        if (exposed.node == transform->id && exposed.key == "pos_x") hasTransformPin = true;
+    CHECK(hasTransformPin);
 }

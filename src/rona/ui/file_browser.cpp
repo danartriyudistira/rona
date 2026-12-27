@@ -49,7 +49,8 @@ bool isSupportedFile(const QString& path) {
         QStringLiteral("m4a"),  QStringLiteral("opus"), QStringLiteral("png"),
         QStringLiteral("jpg"),  QStringLiteral("jpeg"), QStringLiteral("gif"),
         QStringLiteral("webp"), QStringLiteral("bmp"),  QStringLiteral("html"),
-        QStringLiteral("htm"),  QStringLiteral("mid"),  QStringLiteral("midi")};
+        QStringLiteral("htm"),  QStringLiteral("mid"),  QStringLiteral("midi"),
+        QStringLiteral("glb"),  QStringLiteral("gltf")};
     const int dot = path.lastIndexOf(QLatin1Char('.'));
     if (dot < 0 || dot + 1 >= path.size()) return false;
     return suffixes.contains(path.mid(dot + 1).toLower());

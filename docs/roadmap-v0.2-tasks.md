@@ -444,3 +444,13 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   di `docs/performance.md` §8. Versi project/rilis dinaikkan ke **0.2.0**; test 8354 assertions /
   180 test cases (termasuk packaging aset glTF/Image node).
 
+- **Drag glTF/GLB ke cell → node composition 3D (27 Des):** `core::makeGltf3DClip()`
+  (`src/rona/domain/gltf_clip.{h,cpp}`) membangun clip `rona_nodes` 3D lengkap:
+  `gltf_mesh` → `geo3d` (mesh + material glTF), `camera3d`, 2 `light3d` (directional +
+  point), `color_field` environment gradien → `render3d` → `transform` kanonik → `output`,
+  dengan pin `animation`/`emission`/`exposure` dan pin Transform default. `addFilesAt()`
+  menerima `.glb/.gltf` (drag dari panel **Files** atau Finder/Explorer ke cell grid / Clip
+  panel), double-click file glTF di Files juga menambahkan clip; panel Files menampilkan
+  `.glb/.gltf`; path asset ikut dipaket saat Save (packaging glTF node). Test total
+  **8477 assertions / 186 test cases**.
+

@@ -119,6 +119,7 @@
 #include "rona/ui/dashboard_panel.h"
 #include "rona/platform/midi_output.h"
 #include "rona/platform/obs_host.h"
+#include "rona/domain/gltf_clip.h"
 #include "rona/platform/paths.h"
 #include "rona/platform/vst_host.h"
 #include "extensions/source/source_catalog.h"
@@ -976,6 +977,11 @@ bool isImageFile(const QString& path) {
 bool isHtmlFile(const QString& path) {
     static const QStringList suffixes = {"html", "htm"};
     return suffixes.contains(QFileInfo(path).suffix().toLower());
+}
+
+bool isGltfFile(const QString& path) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QStringLiteral("glb") || suffix == QStringLiteral("gltf");
 }
 
 /// Shared renderer for the Layer and Composition effect stacks: cards with bypass,
@@ -4437,6 +4443,10 @@ void MainWindow::buildUi() {
         else if (isHtmlFile(path))
             placeClip(makeBrowserClip(path, static_cast<int>(comp_.width),
                                       static_cast<int>(comp_.height)));
+        else if (isGltfFile(path))
+            placeClip(core::makeGltf3DClip(
+                QDir::fromNativeSeparators(QFileInfo(path).absoluteFilePath()).toStdString(),
+                comp_.width, comp_.height, comp_.bpm));
     });
     filesPage->setOnConvertToHap([this](const QString& path) { convertFileToHap(path); });
 
@@ -20214,7 +20224,8 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
         const bool midiFile = (suffix == QStringLiteral("mid") || suffix == QStringLiteral("midi"));
         const bool media = isMediaFile(path);
         const bool html = isHtmlFile(path);
-        if (!midiFile && !media && !isImageFile(path) && !html) continue;
+        const bool gltf = isGltfFile(path);
+        if (!midiFile && !media && !isImageFile(path) && !html && !gltf) continue;
 
         if (!firstFile) {
             // Extra files fill the next free cells; never overwrite other clips.
@@ -20300,12 +20311,26 @@ void MainWindow::addFilesAt(const QStringList& paths, int layer, int column) {
             continue;
         }
 
-        core::Clip clip = html
-                               ? makeBrowserClip(path, static_cast<int>(comp_.width),
-                                                 static_cast<int>(comp_.height))
-                               : media ? makeVideoClip(path) : makeImageClip(path);
+        core::Clip clip;
+        if (gltf) {
+            clip = core::makeGltf3DClip(
+                QDir::fromNativeSeparators(QFileInfo(path).absoluteFilePath()).toStdString(),
+                comp_.width, comp_.height, comp_.bpm);
+        } else if (html) {
+            clip = makeBrowserClip(path, static_cast<int>(comp_.width),
+                                   static_cast<int>(comp_.height));
+        } else if (media) {
+            clip = makeVideoClip(path);
+        } else {
+            clip = makeImageClip(path);
+        }
         if (!placeClipAt(layer, slot, std::move(clip), false)) break;
         if (media) ensureProxyForLastClip(path.toStdString());
+        if (gltf) {
+            setStatusNotice(QStringLiteral("3D node composition added: %1")
+                                .arg(QFileInfo(path).fileName()),
+                            2.5);
+        }
         firstFile = false;
         ++slot;
     }
