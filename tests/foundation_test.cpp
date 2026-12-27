@@ -7,8 +7,15 @@
 #include "rona/domain/clip_index.h"
 #include "rona/domain/instance_key.h"
 #include "rona/domain/session_controller.h"
+#include "rona/domain/timeline.h"
+#include "rona/domain/undo_snapshot.h"
 #include "rona/engine/mix_state.h"
+#include "rona/project/project.h"
 #include "syntetika/core/transport_scheduler.h"
+
+#include <filesystem>
+#include <fstream>
+#include <miniz.h>
 
 using namespace rona::core;
 using syntetika::core::DueTransportEvent;
@@ -575,4 +582,295 @@ TEST_CASE("SessionController owns autopilot walk, OnceClear and duration expiry"
     CHECK(autoAdvanced);
     CHECK(controller.layerState(0).activeColumn == 1);
     CHECK(controller.layerState(0).activeSinceBeat == Catch::Approx(4.0));
+}
+
+TEST_CASE("Timeline ticks use 1920 PPQ and JSON keeps integer ticks") {
+    CHECK(timelineTicksToBeat(1920) == Catch::Approx(1.0));
+    CHECK(timelineTicksToBeat(960) == Catch::Approx(0.5));
+    CHECK(timelineBeatToTicks(1.5) == 2880);
+    CHECK(timelineBeatToTicks(-0.25) == -480);
+
+    Timeline timeline;
+    timeline.loop = TimelineLoop{true, 480, 8160};
+    timeline.markers.push_back(TimelineMarker{91, 3840, "Drop", 2});
+    timeline.placements.push_back(Placement{101, 7, 1, 0, 7680, 480, true, "Intro"});
+
+    const json encoded = timeline;
+    CHECK(encoded["ppq"] == 1920);
+    CHECK(encoded["placements"][0]["start_tick"].is_number_integer());
+    CHECK(encoded["placements"][0]["length_ticks"] == 7680);
+    CHECK(encoded["placements"][0]["offset_tick"] == 480);
+    CHECK(encoded["placements"][0]["clip_id"] == 7);
+    CHECK(encoded["placements"][0]["layer_id"] == 1);
+
+    Timeline decoded = encoded.get<Timeline>();
+    CHECK(decoded == timeline);
+    CHECK(decoded.durationTicks() == 7680);
+}
+
+TEST_CASE("Timeline validation detects overlap, orphans and invalid ticks") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    ensureLayerIds(comp);
+    Clip clip;
+    clip.id = 50;
+    clip.name = "Source";
+    comp.layers[0].clips[0] = clip;
+    comp.clips[50] = clip;
+    const uint64_t layerA = comp.layers[0].id;
+    const uint64_t layerB = comp.layers[1].id;
+
+    Timeline timeline;
+    Placement p1{1, 50, layerA, 0, 1920, 0, false, "A"};
+    Placement p2{2, 50, layerA, 1920, 1920, 0, false, "B"};
+    Placement p3{3, 50, layerB, 0, 960, 0, false, "C"};
+    timeline.placements = {p1, p2, p3};
+    std::string error;
+    CHECK(validateTimeline(timeline, comp, &error));
+
+    // Half-open range: touching edges do not overlap.
+    Placement touching{4, 50, layerA, 3840, 960, 0, false, ""};
+    CHECK_FALSE(placementConflicts(timeline, touching));
+    Placement overlap{5, 50, layerA, 2880, 1920, 0, false, ""};
+    CHECK(placementConflicts(timeline, overlap));
+    CHECK_FALSE(placementConflicts(timeline, Placement{2, 50, layerA, 1920, 1920, 0, false, ""},
+                                   2));
+    CHECK_FALSE(placementConflicts(timeline, Placement{9, 50, layerB, 960, 1920, 0, false, ""}));
+
+    Timeline bad = timeline;
+    bad.placements.push_back(Placement{6, 50, layerA, 480, 960, 0, false, ""});
+    CHECK_FALSE(validateTimeline(bad, comp, &error));
+    CHECK(error.find("overlap") != std::string::npos);
+
+    bad = timeline;
+    bad.placements[0].clipId = 999;
+    CHECK_FALSE(validateTimeline(bad, comp, &error));
+    CHECK(error.find("missing clip") != std::string::npos);
+
+    bad = timeline;
+    bad.placements[0].layerId = 999;
+    CHECK_FALSE(validateTimeline(bad, comp, &error));
+    CHECK(error.find("missing layer") != std::string::npos);
+
+    bad = timeline;
+    bad.placements[0].lengthTicks = 0;
+    CHECK_FALSE(validateTimeline(bad, comp, &error));
+
+    bad = timeline;
+    bad.placements[1].id = bad.placements[0].id;
+    CHECK_FALSE(validateTimeline(bad, comp, &error));
+    CHECK(error.find("duplicate") != std::string::npos);
+
+    bad = timeline;
+    bad.ppq = 960;
+    CHECK_FALSE(validateTimeline(bad, comp, &error));
+    CHECK(error.find("ppq") != std::string::npos);
+}
+
+TEST_CASE("Timeline repair fills pool/layer ids, fixes ids and drops overlapping placements") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    Clip a;
+    a.id = 10;
+    a.name = "A";
+    Clip b;
+    b.id = 20;
+    b.name = "B";
+    comp.layers[0].clips[0] = a;
+    comp.layers[1].clips[0] = b;
+    ensureLayerIds(comp);
+    comp.next_id = 21;
+    const uint64_t layerA = comp.layers[0].id;
+    const uint64_t layerB = comp.layers[1].id;
+
+    Timeline timeline;
+    timeline.ppq = 480;
+    timeline.markers.push_back(TimelineMarker{0, -5, "Start", 0});
+    timeline.markers.push_back(TimelineMarker{50, 1920, "Drop", 0});
+    timeline.loop = TimelineLoop{true, 0, 0};
+    const uint64_t missingLayerId = 9999;
+    timeline.placements.push_back(Placement{0, 10, layerA, -10, 960, -4, false, "first"});
+    timeline.placements.push_back(Placement{50, 10, layerA, 0, 1920, 0, false, "overlap"});
+    timeline.placements.push_back(Placement{60, 20, missingLayerId, 0, 960, 0, false, "orphan"});
+    timeline.placements.push_back(Placement{61, 999, layerB, 0, 960, 0, false, "missing clip"});
+
+    std::vector<std::string> log;
+    repairTimeline(timeline, comp, &log);
+    CHECK(timeline.ppq == kTimelinePpq);
+    CHECK(comp.layers[0].id != 0);
+    CHECK(comp.layers[1].id != 0);
+    CHECK(comp.clips.count(10) == 1);
+    CHECK(comp.clips.count(20) == 1);
+    CHECK(timeline.loop.endTick > timeline.loop.startTick);
+    CHECK(timeline.markers.size() == 2);
+    CHECK(timeline.markers[0].tick == 0);
+    CHECK(timeline.markers[0].id != 0);
+    CHECK(timeline.markers[1].id == 50);
+
+    // First placement repaired; overlapping same-layer placement dropped; both orphans dropped.
+    REQUIRE(timeline.placements.size() == 1);
+    CHECK(timeline.placements[0].clipId == 10);
+    CHECK(timeline.placements[0].layerId == comp.layers[0].id);
+    CHECK(timeline.placements[0].startTick == 0);
+    CHECK(timeline.placements[0].offsetTick == 0);
+    CHECK(timeline.placements[0].id != 0);
+    CHECK(comp.next_id > timeline.placements[0].id);
+    std::string error;
+    CHECK(validateTimeline(timeline, comp, &error));
+    CHECK(log.size() >= 4);
+}
+
+TEST_CASE("Timeline snapshot returns active placements with local and clip ticks") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    ensureLayerIds(comp);
+    Clip clip;
+    clip.id = 7;
+    comp.clips[7] = clip;
+    comp.layers[0].clips[0] = clip;
+    const uint64_t layerA = comp.layers[0].id;
+    const uint64_t layerB = comp.layers[1].id;
+    comp.timeline.placements = {
+        Placement{1, 7, layerA, 0, 3840, 240, true, "A"},
+        Placement{2, 7, layerA, 3840, 1920, 0, false, "A2"},
+        Placement{3, 7, layerB, 1920, 3840, 0, false, "B"},
+    };
+
+    TimelineSnapshot at = timelineSnapshot(comp, 2400);
+    REQUIRE(at.active.size() == 2);
+    CHECK(at.songTick == 2400);
+    CHECK(at.active[0].placementId == 1);
+    CHECK(at.active[0].layerIndex == 0);
+    CHECK(at.active[0].localTick == 2400);
+    CHECK(at.active[0].clipTick == 2640);
+    CHECK(at.active[0].loop);
+    CHECK(at.active[1].placementId == 3);
+    CHECK(at.active[1].layerIndex == 1);
+    CHECK(at.active[1].localTick == 480);
+    CHECK(at.active[1].clipTick == 480);
+
+    // End is exclusive.
+    TimelineSnapshot boundary = timelineSnapshot(comp, 3840);
+    REQUIRE(boundary.active.size() == 2);
+    CHECK(boundary.active[0].placementId == 2);
+    CHECK(boundary.active[1].placementId == 3);
+    CHECK(timelineSnapshot(comp, 5760).active.empty());
+    CHECK(timelineSnapshot(comp, 0).active.size() == 1);
+}
+
+namespace {
+std::string readProjectEntry(const std::string& path, const char* entry) {
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_file(&zip, path.c_str(), 0)) return {};
+    const int index = mz_zip_reader_locate_file(&zip, entry, nullptr, 0);
+    if (index < 0) {
+        mz_zip_reader_end(&zip);
+        return {};
+    }
+    size_t size = 0;
+    void* data = mz_zip_reader_extract_to_heap(&zip, static_cast<mz_uint>(index), &size, 0);
+    std::string out;
+    if (data) {
+        out.assign(static_cast<char*>(data), size);
+        mz_free(data);
+    }
+    mz_zip_reader_end(&zip);
+    return out;
+}
+
+void writeProjectEntry(const std::string& path, const char* entry, const std::string& text) {
+    mz_zip_archive zip{};
+    mz_zip_writer_init_file(&zip, path.c_str(), 0);
+    mz_zip_writer_add_mem(&zip, entry, text.data(), text.size(), MZ_DEFAULT_COMPRESSION);
+    mz_zip_writer_finalize_archive(&zip);
+    mz_zip_writer_end(&zip);
+}
+} // namespace
+
+TEST_CASE("Projects stay format v2 until timeline/pool is used, then save/load round-trip v3") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-timeline-project-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    // --- Legacy v2: no clips pool, no timeline section, manifest 2/minReader 2.
+    Composition legacy = Composition::create_default();
+    Clip c;
+    c.id = 5;
+    c.name = "Legacy";
+    legacy.layers[0].clips[0] = c;
+    legacy.next_id = 6;
+    const fs::path v2Path = dir / "legacy.rona";
+    REQUIRE(saveProject(v2Path.string(), legacy).ok);
+    const json v2Manifest = json::parse(readProjectEntry(v2Path.string(), ".package/manifest.json"));
+    CHECK(v2Manifest["formatVersion"] == 2);
+    CHECK(v2Manifest["compatibility"]["minReader"] == 2);
+    const json v2Body = json::parse(readProjectEntry(v2Path.string(), "visuals/composition.json"));
+    CHECK_FALSE(v2Body.contains("clips"));
+    CHECK_FALSE(v2Body.contains("timeline"));
+    Composition legacyLoaded;
+    REQUIRE(loadProject(v2Path.string(), legacyLoaded).ok);
+    CHECK(legacyLoaded == legacy);
+
+    // --- v3: timeline placements + pool; manifest 3/minReader 3.
+    Composition v3 = legacy;
+    ensureLayerIds(v3);
+    v3.timeline.loop = TimelineLoop{true, 0, 7680};
+    v3.timeline.markers.push_back(TimelineMarker{0, 1920, "Drop", 1});
+    v3.timeline.placements.push_back(
+        Placement{0, 5, v3.layers[0].id, 0, 3840, 0, true, "Intro"});
+    v3.next_id = 6;
+    const fs::path v3Path = dir / "timeline.rona";
+    REQUIRE(saveProject(v3Path.string(), v3).ok);
+    const json v3Manifest = json::parse(readProjectEntry(v3Path.string(), ".package/manifest.json"));
+    CHECK(v3Manifest["formatVersion"] == 3);
+    CHECK(v3Manifest["compatibility"]["minReader"] == 3);
+    const json v3Body = json::parse(readProjectEntry(v3Path.string(), "visuals/composition.json"));
+    CHECK(v3Body.contains("clips"));
+    CHECK(v3Body.contains("timeline"));
+    CHECK(v3Body["clips"].contains("5"));
+    CHECK(v3Body["timeline"]["placements"][0]["start_tick"] == 0);
+    CHECK(v3Body["timeline"]["placements"][0]["length_ticks"] == 3840);
+    CHECK(v3Body["layers"][0].contains("id"));
+
+    Composition v3Loaded;
+    REQUIRE(loadProject(v3Path.string(), v3Loaded).ok);
+    CHECK(v3Loaded.timeline.placements.size() == 1);
+    CHECK(v3Loaded.timeline.placements[0].clipId == 5);
+    CHECK(v3Loaded.timeline.placements[0].layerId == v3.layers[0].id);
+    CHECK(v3Loaded.timeline.markers.size() == 1);
+    CHECK(v3Loaded.timeline.loop.enabled);
+    CHECK(v3Loaded.clips.count(5) == 1);
+    CHECK(v3Loaded.clips.at(5).name == "Legacy");
+    std::string error;
+    CHECK(validateTimeline(v3Loaded.timeline, v3Loaded, &error));
+
+    // --- Future format rejected without modifying the file.
+    const fs::path v4Path = dir / "future.rona";
+    {
+        mz_zip_archive zip{};
+        mz_zip_writer_init_file(&zip, v4Path.string().c_str(), 0);
+        const std::string manifest = R"({"format":"syntetika-project","formatVersion":4})";
+        const std::string body = v3Body.dump();
+        mz_zip_writer_add_mem(&zip, ".package/manifest.json", manifest.data(), manifest.size(),
+                              MZ_DEFAULT_COMPRESSION);
+        mz_zip_writer_add_mem(&zip, "visuals/composition.json", body.data(), body.size(),
+                              MZ_DEFAULT_COMPRESSION);
+        mz_zip_writer_finalize_archive(&zip);
+        mz_zip_writer_end(&zip);
+    }
+    Composition future;
+    const ProjectResult futureResult = loadProject(v4Path.string(), future);
+    CHECK_FALSE(futureResult.ok);
+    CHECK(futureResult.error.find("newer than supported") != std::string::npos);
+
+    // --- Undo snapshot preserves layer id, pool and timeline metadata.
+    UndoSnapshot snap = UndoSnapshot::capture(v3Loaded);
+    Composition restored = snap.materialize();
+    CHECK(restored.layers[0].id == v3Loaded.layers[0].id);
+    CHECK(restored.timeline == v3Loaded.timeline);
+    CHECK(restored.clips == v3Loaded.clips);
+
+    fs::remove_all(dir, ec);
 }

@@ -16,7 +16,9 @@
 #include <miniz.h>
 #include <nlohmann/json.hpp>
 
+#include "rona/domain/clip_index.h"
 #include "rona/domain/model.h"
+#include "rona/domain/timeline.h"
 
 namespace rona::core {
 namespace {
@@ -409,7 +411,14 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
         return result;
     }
 
-    json composition = comp;
+    const bool formatV3 = !comp.timeline.empty() || !comp.clips.empty();
+    Composition serialized = comp;
+    if (formatV3) {
+        ensureLayerIds(serialized);
+        buildClipPool(serialized);
+        repairTimeline(serialized.timeline, serialized, nullptr);
+    }
+    json composition = serialized;
     std::map<std::string, std::string> rewrite;
     std::vector<std::pair<std::string, std::string>> media; // entry name -> source path
 
@@ -463,12 +472,12 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
 
     const json manifest = {
         {"format", "syntetika-project"},
-        {"formatVersion", 2},
+        {"formatVersion", formatV3 ? 3 : 2},
         {"kind", "visual"},
         {"createdBy", {{"app", "rona"}, {"version", "0.2.0"}}},
         {"savedAt", isoNow()},
         {"ids", {{"visual", randomId()}}},
-        {"compatibility", {{"minReader", 2}}},
+        {"compatibility", {{"minReader", formatV3 ? 3 : 2}}},
     };
 
     const std::string manifestText = manifest.dump(2);
@@ -549,6 +558,18 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
         result.error = "the project has no .package/manifest.json";
         mz_zip_reader_end(&zip);
         return result;
+    }
+    {
+        const json manifest = json::parse(manifestText, nullptr, false);
+        if (!manifest.is_discarded() && manifest.is_object()) {
+            const int formatVersion = manifest.value("formatVersion", 2);
+            if (formatVersion > 3) {
+                result.error = "project format version " + std::to_string(formatVersion) +
+                               " is newer than supported (max 3)";
+                mz_zip_reader_end(&zip);
+                return result;
+            }
+        }
     }
 
     std::string compositionText;

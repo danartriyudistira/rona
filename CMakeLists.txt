@@ -394,6 +394,7 @@ add_library(rona-core STATIC
     src/nodes/modules/midi/midi_nodes.cpp
     src/rona/domain/playback.cpp
     src/rona/domain/clip_index.cpp
+    src/rona/domain/timeline.cpp
     src/rona/domain/session_controller.cpp
     src/rona/project/project.cpp
     src/rona/domain/transform.cpp

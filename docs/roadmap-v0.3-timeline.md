@@ -444,3 +444,32 @@ Semua butir di bawah adalah **default yang dipakai kecuali diubah eksplisit di
   `tests/syntetika_media_test.cpp`, `tests/audio_stretch_test.cpp`,
   `tests/engine3d_test.cpp`
 - `.github/workflows/ci.yml`
+
+---
+
+## Status M1 — Model & data (27 Des 2026)
+
+- **`src/rona/domain/timeline.{h,cpp}`:** `Placement` (`id`, `clipId`, `layerId`,
+  `startTick`, `lengthTicks`, `offsetTick`, `loop`, `label`), `TimelineMarker`,
+  `TimelineLoop`, `Timeline` (`version=1`, `ppq=1920`), helper ticks↔beat
+  (`timelineTicksToBeat` / `timelineBeatToTicks`), `placementConflicts`,
+  `validateTimeline`, `repairTimeline`, `buildClipPool`, `timelineSnapshot(songTick)`.
+- **Model additive:** `Composition::clips` (pool `id → Clip`) dan `Composition::timeline`;
+  `Layer::id` kini diserialisasi bila non-zero. Proyek lama **tetap format 2** dan JSON
+  `visuals/composition.json` tidak berubah (tanpa `clips`/`timeline`); proyek dengan pool
+  atau timeline ditulis dengan manifest `formatVersion: 3`, `minReader: 3` dan loader
+  menolak format > 3 tanpa menimpa file.
+- **Repair/validasi:** `from_json`/`repairTimeline` mengisi `Layer::id`, membentuk pool
+  dari grid/deck, memperbaiki id marker/placement, membuang placement yatim (clip/layer
+  hilang) dan placement yang overlap pada layer sama, serta membetulkan loop/tick.
+  `validateTimeline` memeriksa ppq/versi, id unik, referensi pool/layer, tick, dan overlap.
+- **Snapshot murni:** `timelineSnapshot(comp, songTick)` mengembalikan placement aktif
+  (`startTick <= tick < endTick`, end exclusive) dengan `layerIndex`, `localTick`, dan
+  `clipTick = offsetTick + localTick`, terurut baris/tick.
+- **UndoSnapshot:** metadata layer `id`, `timeline`, dan pool ikut tersimpan/dipulihkan.
+- **Test:** 5 test case M1 ditambahkan (ticks/JSON, validasi overlap/orphan/ticks, repair,
+  snapshot, project v2→v3 roundtrip + tolak format 4 + undo) — total **8447 assertions /
+  185 test cases**, `ctest` 2/2, `framework-boundaries` lulus.
+- **Catatan transisi:** Session masih menyimpan clip tertanam di grid/deck (format v2);
+  pemindahan referensi penuh ke pool dan runtime playback Timeline adalah M2/M3.
+

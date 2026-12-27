@@ -78,6 +78,7 @@ size_t graphBytes(const NodeGraph& graph) {
 
 Layer copyLayerMetadata(const Layer& src) {
     Layer out;
+    out.id = src.id;
     out.name = src.name;
     out.opacity = src.opacity;
     out.blend = src.blend;
@@ -139,6 +140,10 @@ Composition copyCompositionMetadata(const Composition& src) {
     out.dashboard = src.dashboard;
     out.dashboard_panel = src.dashboard_panel;
     out.next_id = src.next_id;
+    out.timeline = src.timeline;
+    // Pool clips are independent definitions; copying them keeps undo snapshots complete
+    // until v0.3 moves clip storage to shared pool references.
+    out.clips = src.clips;
     return out;
 }
 
@@ -210,6 +215,16 @@ size_t estimateSnapshotMetadataBytes(const Composition& meta) {
     total += meta.audio_effects.capacity() * sizeof(LayerAudioFxSpec);
     for (const LayerAudioFxSpec& fx : meta.audio_effects) total += audioFxBytes(fx);
     total += sizeof(DashboardConfig);
+    total += meta.timeline.placements.capacity() * sizeof(Placement);
+    total += meta.timeline.markers.capacity() * sizeof(TimelineMarker);
+    for (const Placement& placement : meta.timeline.placements)
+        total += placement.label.capacity() + 16;
+    for (const TimelineMarker& marker : meta.timeline.markers)
+        total += marker.name.capacity() + 16;
+    for (const auto& [id, clip] : meta.clips) {
+        (void)id;
+        total += estimateClipBytes(clip);
+    }
     return total;
 }
 

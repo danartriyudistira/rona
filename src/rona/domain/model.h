@@ -17,6 +17,7 @@
 #include "nodes/core/node_graph.h"
 #include "nodes/modules/midi/midi_clip_data.h"
 #include "rona/domain/modulation.h"
+#include "rona/domain/timeline.h"
 #include "rona/domain/types.h"
 #include "syntetika/media/clip_runtime.h"
 #include "syntetika/media/playback_policy.h"
@@ -666,6 +667,12 @@ struct Composition {
     size_t current_deck = 0;
     std::vector<LayerGroup> groups;
     Crossfader crossfader{};
+    /// Format v3 clip pool (keyed by clip id). Session grid/deck clips stay embedded while
+    /// v0.3 M1/M2 migrate references; Timeline placements reference pool clips.
+    std::map<uint64_t, Clip> clips;
+    /// Single composition-level Timeline (v0.3). Empty for legacy v2 projects and omitted
+    /// from legacy serialization so old project JSON stays unchanged.
+    Timeline timeline;
     /// Internal audio buses. Layers route to one with Layer::audio_output (1-based).
     std::vector<AudioBus> audio_buses;
     /// Composition Master Audio FX chain processing the summed master output.

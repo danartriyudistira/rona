@@ -263,3 +263,15 @@ di-refresh (fallback audio native tidak trip). Unit test regresi ada di
 - **Sisa yang belum selesai:** G6 (efek layer/crossfade per-layer di compositor OBS +
   `LayerGroup::effects`), smoke playback Windows/CI workflow (token scope `workflow`),
   dan benchmark G6.4.
+
+## 10. M1 v0.3 — model Timeline/pool (27 Des)
+
+`src/rona/domain/timeline.h/.cpp` mengimplementasikan `Timeline`/`Placement` ticks
+`int64` (PPQ 1920), marker/loop, `validateTimeline`, `repairTimeline`, `buildClipPool`,
+dan `timelineSnapshot(songTick)`. `Composition::clips` (pool) dan `Composition::timeline`
+bersifat additive: proyek v2 tetap ditulis tanpa key tersebut (manifest 2/minReader 2),
+sedangkan proyek yang memakai pool/timeline ditulis manifest 3/minReader 3 dan loader
+menolak format lebih baru. `Layer::id` additive diserialisasi bila non-zero; undo
+snapshot menyimpan layer id, timeline, dan pool. Session grid/deck masih embedded sampai
+migrasi referensi penuh di M2/M3. Test: 8447 assertions / 185 test cases.
+

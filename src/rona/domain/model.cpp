@@ -1,6 +1,9 @@
 #include "rona/domain/model.h"
 #include "rona/domain/platform_sources.h"
+#include "rona/domain/clip_index.h"
+#include "rona/domain/timeline.h"
 
+#include <cstdio>
 #include <unordered_set>
 #include <utility>
 
@@ -511,10 +514,12 @@ void to_json(json& j, const Layer& v) {
              {"instrument", v.instrument},
              {"audio_effects", v.audio_effects},
              {"clips", std::move(slots)}};
+    if (v.id != 0) j["id"] = v.id;
 }
 
 void from_json(const json& j, Layer& v) {
     v = Layer{};
+    v.id = value_or<uint64_t>(j, "id", 0);
     v.name = value_or<std::string>(j, "name", "");
     v.opacity = value_or<float>(j, "opacity", 1.0f);
     v.blend = blend_mode_from(value_or<std::string>(j, "blend", "normal"));
@@ -578,6 +583,12 @@ void to_json(json& j, const Composition& v) {
              {"dashboard", v.dashboard},
              {"dashboard_panel", dashboardConfigToJson(v.dashboard_panel)},
              {"next_id", v.next_id}};
+    if (!v.clips.empty()) {
+        json pool = json::object();
+        for (const auto& [id, clip] : v.clips) pool[std::to_string(id)] = clip;
+        j["clips"] = std::move(pool);
+    }
+    if (!v.timeline.empty()) j["timeline"] = v.timeline;
 }
 
 void from_json(const json& j, Composition& v) {
@@ -624,6 +635,30 @@ void from_json(const json& j, Composition& v) {
     normalizeDashboardConfig(v.dashboard_panel);
     v.next_id = value_or<uint64_t>(j, "next_id", 1);
 
+    bool hasPool = false;
+    if (const auto it = j.find("clips"); it != j.end() && it->is_object()) {
+        hasPool = true;
+        for (auto poolIt = it->begin(); poolIt != it->end(); ++poolIt) {
+            if (!poolIt.value().is_object()) continue;
+            Clip clip = poolIt.value().get<Clip>();
+            uint64_t id = 0;
+            try {
+                id = std::stoull(poolIt.key());
+            } catch (...) {
+                id = 0;
+            }
+            if (id == 0) id = clip.id;
+            if (id == 0) continue;
+            clip.id = id;
+            v.clips[id] = std::move(clip);
+        }
+    }
+    bool hasTimeline = false;
+    if (const auto it = j.find("timeline"); it != j.end() && it->is_object()) {
+        hasTimeline = true;
+        v.timeline = it->get<Timeline>();
+    }
+
     // Repair clip ids: must be unique and non-zero because the renderer keys its source
     // cache by clip id.
     uint64_t maxId = v.next_id > 0 ? v.next_id - 1 : 0;
@@ -650,7 +685,24 @@ void from_json(const json& j, Composition& v) {
         for (auto& row : deck.clips)
             for (auto& slot : row)
                 if (slot) repair(*slot);
+    for (auto& [id, clip] : v.clips) {
+        (void)clip;
+        if (id > maxId) maxId = id;
+    }
     v.next_id = maxId + 1;
+
+    // v3 additive sections. Legacy v2 projects (no clips/timeline keys) stay untouched so
+    // save/load roundtrip JSON and equality remain identical.
+    if (hasPool || hasTimeline) {
+        if (hasTimeline) {
+            std::vector<std::string> repairLog;
+            repairTimeline(v.timeline, v, &repairLog);
+            for (const std::string& line : repairLog)
+                std::fprintf(stderr, "rona: %s\n", line.c_str());
+        } else {
+            ensureLayerIds(v);
+        }
+    }
 }
 
 Composition Composition::create_default() {
