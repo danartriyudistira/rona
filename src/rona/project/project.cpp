@@ -426,8 +426,20 @@ bool samePath(const std::string& a, const std::string& b) {
     return pathKey(a) == pathKey(b);
 }
 
+/// True for paths that are absolute on any supported platform, including Windows drive
+/// paths (`C:/...`, `C:\\...`) and UNC paths when a project travels to POSIX (where
+/// std::filesystem::path::is_relative() would wrongly treat `C:/...` as relative).
+bool isPortableAbsolutePath(const std::string& value) {
+    if (value.empty()) return false;
+    const unsigned char first = static_cast<unsigned char>(value[0]);
+    if (value[0] == '/' || value[0] == '\\') return true;
+    return value.size() >= 3 && std::isalpha(first) && value[1] == ':' &&
+           (value[2] == '/' || value[2] == '\\');
+}
+
 std::string resolveProjectRelative(const std::string& projectPath, const std::string& value) {
     if (value.empty()) return {};
+    if (isPortableAbsolutePath(value)) return fs::path(value).lexically_normal().string();
     std::error_code ec;
     fs::path p(value);
     if (p.is_relative()) p = fs::path(projectPath).parent_path() / p;
@@ -566,7 +578,7 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
             sourcePath = prev->resolvedPath;
         if (!fs::is_regular_file(sourcePath, ec) && fs::is_regular_file(logical, ec))
             sourcePath = logical;
-        if (!fs::is_regular_file(sourcePath, ec) && fs::path(currentPath).is_relative()) {
+        if (!fs::is_regular_file(sourcePath, ec) && !isPortableAbsolutePath(currentPath)) {
             const std::string viaProject = resolveProjectRelative(path, currentPath);
             if (fs::is_regular_file(viaProject, ec)) sourcePath = viaProject;
         }
@@ -634,7 +646,7 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
             sourcePath = prev->resolvedPath;
         if (!fs::is_regular_file(sourcePath, ec) && fs::is_regular_file(logical, ec))
             sourcePath = logical;
-        if (!fs::is_regular_file(sourcePath, ec) && fs::path(pagePath).is_relative()) {
+        if (!fs::is_regular_file(sourcePath, ec) && !isPortableAbsolutePath(pagePath)) {
             const std::string viaProject = resolveProjectRelative(path, pagePath);
             if (fs::is_regular_file(viaProject, ec)) sourcePath = viaProject;
         }
@@ -920,9 +932,9 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
                 }
             } else {
                 const std::string resolved =
-                    fs::path(res.originalPath).is_relative()
-                        ? resolveProjectRelative(path, res.originalPath)
-                        : res.originalPath;
+                    isPortableAbsolutePath(res.originalPath)
+                        ? res.originalPath
+                        : resolveProjectRelative(path, res.originalPath);
                 res.resolvedPath = resolved.empty() ? res.originalPath : resolved;
                 res.missing = !fs::is_regular_file(res.resolvedPath, ec);
                 if (!res.missing) res.size = static_cast<uint64_t>(fs::file_size(res.resolvedPath, ec));
