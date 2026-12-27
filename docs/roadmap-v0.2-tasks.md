@@ -454,3 +454,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `.glb/.gltf`; path asset ikut dipaket saat Save (packaging glTF node). Test total
   **8477 assertions / 186 test cases**.
 
+- **Fix Node Editor edits ignored setelah pin slider (27 Des):** `param_patch` lama yang
+  tertinggal di stored settings source `rona_nodes` membuat `applySettings()` selalu
+  memilih `applyParamPatch` dan mengabaikan graph baru dari Node Editor (perubahan kamera/
+  lighting/topologi tampak tidak berfungsi setelah slider di-pin dan dipakai). Perbaikan:
+  `applySourceUpdates` menghapus `param_patch` pada update graph penuh; `applySettings`
+  memprioritaskan graph baru bila teks graph berubah (compile + reset `lastParamPatch`),
+  baru fallback ke patch bila graph sama/tidak ada. Test 8477 assertions / 186 test cases.
+

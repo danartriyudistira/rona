@@ -2466,6 +2466,12 @@ void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates)
                                  : 0u);
         }
         applyJsonSettings(data, settings);
+        if (update.id == "rona_nodes") {
+            // Full graph updates arrive on `data` copied from the source's stored settings.
+            // Drop any old parameter patch so NodeGraphSource compiles the new graph instead
+            // of re-applying a stale patch (pinned slider -> Node Editor edits ignored bug).
+            obs_data_set_string(data, "param_patch", "");
+        }
         obs_source_update(source, data);
         obs_data_release(data);
         obs_source_release(source);

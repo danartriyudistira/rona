@@ -4784,8 +4784,23 @@ void applyParamPatch(NodeGraphSource* data, const std::string& text) {
 void applySettings(NodeGraphSource* data, obs_data_t* settings) {
     const char* graph = obs_data_get_string(settings, "graph");
     const char* patch = obs_data_get_string(settings, "param_patch");
-    if (patch && patch[0]) applyParamPatch(data, patch);
-    else compileAndStore(data, graph ? graph : std::string());
+    const std::string graphText = graph ? graph : std::string();
+    const bool hasPatch = patch && patch[0];
+    bool graphChanged = false;
+    if (!graphText.empty()) {
+        std::lock_guard<std::mutex> lock(data->graphMutex);
+        graphChanged = data->graphText != graphText;
+    }
+    // A full graph update must win over a stale `param_patch` left in the source's stored
+    // settings (OBS keeps prior settings keys when a source is updated). Without this a
+    // pinned-slider patch would make every later Node Editor edit re-apply the old patch
+    // and ignore the new graph (camera/light changes appear to do nothing).
+    if (!graphText.empty() && (!hasPatch || graphChanged))
+        compileAndStore(data, graphText);
+    else if (hasPatch)
+        applyParamPatch(data, patch);
+    else
+        compileAndStore(data, graphText);
 
     int width = static_cast<int>(obs_data_get_int(settings, "width"));
     int height = static_cast<int>(obs_data_get_int(settings, "height"));
