@@ -14,8 +14,9 @@ class QWidget;
 
 namespace rona::ui {
 
-/// Machine-local preferences. Audio is the first section; Appearance lets the user switch
-/// application themes (default: Resolume Arena); Video configures Spout output.
+/// Machine-local preferences. Audio configures devices; Features combines Appearance,
+/// core/additional feature toggles (3D Engine, MIDI DAW) and the future performance/plugin
+/// area in one tab; Video configures Spout/Syphon output.
 class PreferencesDialog : public QDialog {
 public:
     explicit PreferencesDialog(QWidget* parent = nullptr,
@@ -45,7 +46,7 @@ private:
     QLabel* latencyState_ = nullptr;
 
     QTabWidget* tabs_ = nullptr;
-    QWidget* appearancePage_ = nullptr;
+    QWidget* featuresPage_ = nullptr;
     QWidget* videoPage_ = nullptr;
     QCheckBox* spoutEnabled_ = nullptr;
     QLineEdit* spoutName_ = nullptr;

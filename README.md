@@ -50,7 +50,7 @@ for uses outside its intended personal capacity.*
   untuk trim, warp, dan reverse.
 - **Efek:** efek shader clip/layer/composition + modulation.
 - **MIDI DAW:** MIDI clip/looping, internal synth/drum, VST instrument, dan toggle
-  **View > MIDI DAW** (Preferences > Audio) untuk menonaktifkan fondasi MIDI/instrumen
+  **View > MIDI DAW** (Preferences > Features) untuk menonaktifkan fondasi MIDI/instrumen
   tanpa mematikan video, audio FX, atau 3D.
 - **Freeze / Cook:** bake visual node graph ke HAP dan audio (node graph audio, MIDI +
   instrumen internal/VST) ke sidecar PCM 48 kHz; clip effect tetap live.

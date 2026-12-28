@@ -188,7 +188,10 @@ media.audio (asset, trim, gain, mute, ...) ??? clip_output.audio
 - `Preferences::daw.enabled` (`preferences.json` -> `daw.enabled`) and the global runtime
   flag `core::midiDawEnabled()` / `setMidiDawEnabled()` control the third RONA foundation
   (MIDI beat/looping + internal synth/VST instruments) without touching project data.
-- Toggle UI: **View > MIDI DAW** and **Preferences > Audio > Enable MIDI DAW**.
+- Toggle UI: **View > MIDI DAW** and **Preferences > Features > Enable MIDI DAW**.
+- The Preferences **Features** tab groups Appearance (theme), core foundation (always-on
+  Audio & Video Mixer + Visual Effects), additional feature toggles (3D Engine, MIDI DAW),
+  and the future Performance & Add-ons area (system analyzer + add-on/plugin manager).
 - Disabled behavior: `core::nodeTypeSpecs()` hides `AudioInstrument` and `Midi` modules
   from Node Editor palettes (legacy `findNodeType()` still resolves them so old graphs
   compile); `prepareAudioPlan()` skips DAW modules and rebuilds plans when the flag

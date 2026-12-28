@@ -95,8 +95,11 @@ Saat **Warp** diaktifkan pada clip (panel Audio Clip -> Warp -> Enable Warp):
 
 RONA memiliki engine 3D mandiri (`rona-engine3d`) untuk modul 3D di Node Editor: Direct3D 11
 di Windows dan Metal di macOS (Apple Silicon).
-Engine ini bisa diaktifkan/dinonaktifkan lewat **Preferences ? Video ? Enable 3D Engine
-(Node Editor 3D modules)**:
+Engine ini bisa diaktifkan/dinonaktifkan lewat **Preferences > Features > Enable 3D Engine
+(Node Editor 3D modules)**. Tab **Features** menggabungkan **Appearance** (tema),
+**Core Foundation** (Audio & Video Mixer + Visual Effects, selalu aktif), toggle fitur
+tambahan (**3D Engine**, **MIDI DAW**), dan area **Performance & Add-ons** untuk analisis
+sistem serta add-on/plugin di masa depan:
 
 - Saat **aktif**, kategori **3D** muncul di palette Node Editor dan node `render3d`
   merender scene dengan PBR-lite + hingga 8 direct light.
@@ -355,12 +358,28 @@ Cache disimpan di `<cacheDir>/Cooked/<project>/` (`%LOCALAPPDATA%\Rona\Cache` di
 menyimpan metadata cook; file project tetap kecil. Project yang di-Freeze sebelum Save
 pertama akan membawa cache-nya (termasuk sidecar audio) saat Save/Save As.
 
+## Tab Features: Appearance, Fitur Tambahan & Performa
+
+Semua pengaturan fitur RONA dikumpulkan di **Preferences > Features**:
+
+- **Appearance** ? pilih tema aplikasi (default Rona Monochrome).
+- **Core Foundation ? always on** ? Audio & Video Mixer dan Visual Effects adalah fondasi
+  dasar RONA dan tidak bisa dinonaktifkan.
+- **Additional Features** ? toggle **Enable 3D Engine** dan **Enable MIDI DAW** untuk
+  menyesuaikan performa mesin.
+- **Performance & Add-ons** ? area untuk sistem analisis komputer (CPU/RAM/GPU/audio) dan
+  manajemen add-on/plugin di masa depan; analyzer akan merekomendasikan fitur tambahan
+  mana yang sebaiknya aktif/nonaktif sesuai spesifikasi laptop.
+
 ## Enable / Disable MIDI DAW
 
 Fondasi MIDI DAW (MIDI clip, instrumen internal, VST instrument) bisa dinonaktifkan tanpa
 mematikan video, audio FX, atau 3D Engine:
 
-- **View > MIDI DAW** (checkbox) atau **Preferences > Audio > Enable MIDI DAW**.
+- **View > MIDI DAW** (checkbox) atau **Preferences > Features > Enable MIDI DAW**.
+- Di tab **Features** yang sama juga tersedia **Appearance** (tema), toggle **3D Engine**,
+  dan area **Performance & Add-ons** (tempat sistem analisis komputer dan manajemen
+  add-on/plugin akan ditambahkan).
 - Saat **nonaktif**:
   - Panel **MIDI Clip**, menu **MIDI Source / Add MIDI Clip**, dan item **MIDI CLIPS**
     di panel Sources disembunyikan;

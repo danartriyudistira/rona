@@ -18,6 +18,7 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -104,7 +105,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
                                      std::function<void(const QString&)> onThemeChanged)
     : QDialog(parent), onThemeChanged_(std::move(onThemeChanged)) {
     setWindowTitle(QStringLiteral("Preferences"));
-    resize(600, 380);
+    resize(640, 480);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(10, 10, 10, 10);
@@ -191,16 +192,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
                        "selected output device."));
     audioLayout->addWidget(monitorInputs_);
 
-    midiDaw_ = new QCheckBox(
-        QStringLiteral("Enable MIDI DAW (MIDI clips, internal instruments, VST instruments)"),
-        audioPage);
-    midiDaw_->setToolTip(QStringLiteral(
-        "Off = MIDI clips and instrument/VST tracks are deactivated, the MIDI Clip panel is "
-        "hidden and DAW MIDI/instrument node modules are removed from the palette. Video, "
-        "audio FX and 3D keep working; existing projects are unchanged."));
-    midiDaw_->setChecked(Preferences::instance().daw.enabled);
-    audioLayout->addWidget(midiDaw_);
-
     auto* buttons = new QHBoxLayout();
     buttons->setSpacing(6);
     auto* refresh = new QPushButton(QStringLiteral("Refresh"), audioPage);
@@ -232,17 +223,39 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
 
     tabs_->addTab(audioPage, QStringLiteral("Audio"));
 
-    // --- Appearance / Theme ------------------------------------------------
-    appearancePage_ = new QWidget(tabs_);
-    auto* appearanceLayout = new QVBoxLayout(appearancePage_);
-    appearanceLayout->setContentsMargins(10, 10, 10, 10);
-    appearanceLayout->setSpacing(10);
+    // --- Features: Appearance + core/add-on modules + future analyzer --------
+    // One place for feature tuning (theme, optional engines, and future performance
+    // analyzer / add-on manager). Core Audio & Video Mixer + Visual Effects stay on.
+    auto* featuresScroll = new QScrollArea(tabs_);
+    featuresScroll->setWidgetResizable(true);
+    featuresScroll->setFrameShape(QFrame::NoFrame);
+    featuresScroll->setStyleSheet(QStringLiteral(
+        "QScrollArea{background:transparent;border:none;}"
+        "QScrollArea > QWidget > QWidget{background:transparent;}"));
+    featuresPage_ = new QWidget(featuresScroll);
+    auto* featuresLayout = new QVBoxLayout(featuresPage_);
+    featuresLayout->setContentsMargins(10, 10, 10, 10);
+    featuresLayout->setSpacing(6);
 
+    auto addFeatureSectionTitle = [&](const QString& text) {
+        auto* label = new QLabel(text, featuresPage_);
+        ui::applyStoredStyle(label,
+                             QStringLiteral("font-weight:600;font-size:11px;color:#E8FFF8;"));
+        featuresLayout->addWidget(label);
+    };
+    auto addFeatureNote = [&](const QString& text) {
+        auto* note = new QLabel(text, featuresPage_);
+        note->setWordWrap(true);
+        ui::applyStoredStyle(note, QStringLiteral("color:#8E8E93;font-size:10px;"));
+        featuresLayout->addWidget(note);
+    };
+
+    addFeatureSectionTitle(QStringLiteral("Appearance"));
     auto* appearanceForm = new QFormLayout();
     appearanceForm->setLabelAlignment(Qt::AlignLeft);
     appearanceForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-
-    themeBox_ = new QComboBox(appearancePage_);
+    appearanceForm->setContentsMargins(0, 0, 0, 0);
+    themeBox_ = new QComboBox(featuresPage_);
     themeBox_->setMinimumWidth(340);
     const QString activeTheme = currentThemeId();
     int themeSelected = 0;
@@ -268,18 +281,63 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     }
     themeBox_->setCurrentIndex(themeSelected);
     appearanceForm->addRow(QStringLiteral("Application theme"), themeBox_);
-    appearanceLayout->addLayout(appearanceForm);
+    featuresLayout->addLayout(appearanceForm);
+    addFeatureNote(QStringLiteral(
+        "Rona Monochrome is the default theme (pure monochrome grayscale). You can switch "
+        "to Resolume Arena or other workstation themes; panels, faders, clip cells and "
+        "controls update immediately and the choice is saved in preferences.json."));
+    featuresLayout->addSpacing(6);
 
-    auto* themeNote = new QLabel(
-        QStringLiteral("Rona Monochrome is the default theme (pure monochrome grayscale). "
-                       "You can also switch to Resolume Arena or other workstation themes; "
-                       "panels, faders, clip cells and controls update immediately and your "
-                       "choice is saved in preferences.json."),
-        appearancePage_);
-    themeNote->setWordWrap(true);
-    ui::applyStoredStyle(themeNote, QStringLiteral("color:#8E8E93;font-size:10px;"));
-    appearanceLayout->addWidget(themeNote);
-    appearanceLayout->addStretch();
+    addFeatureSectionTitle(QStringLiteral("Core Foundation ? always on"));
+    auto* coreMixer = new QLabel(
+        QStringLiteral("Audio & Video Mixer ? clip playback, routing, buses and mixing"),
+        featuresPage_);
+    ui::applyStoredStyle(coreMixer, QStringLiteral("color:#C8C8C8;font-size:11px;"));
+    featuresLayout->addWidget(coreMixer);
+    auto* coreEffects = new QLabel(
+        QStringLiteral("Visual Effects ? clip, layer and composition effect chains"),
+        featuresPage_);
+    ui::applyStoredStyle(coreEffects, QStringLiteral("color:#C8C8C8;font-size:11px;"));
+    featuresLayout->addWidget(coreEffects);
+    addFeatureNote(QStringLiteral(
+        "This is RONA's base: the audio/video mixer and visual effects are always active. "
+        "Options below only toggle additional modules."));
+    featuresLayout->addSpacing(6);
+
+    addFeatureSectionTitle(QStringLiteral("Additional Features"));
+    enable3D_ = new QCheckBox(
+        QStringLiteral("Enable 3D Engine (Node Editor 3D modules)"), featuresPage_);
+    enable3D_->setToolTip(QStringLiteral(
+        "Enable the standalone Direct3D 11 / Metal 3D engine used by the 3D nodes. When disabled, "
+        "3D nodes are hidden from the Node Editor palette and render3d outputs transparent."));
+    enable3D_->setChecked(Preferences::instance().video.enable3D);
+    featuresLayout->addWidget(enable3D_);
+    addFeatureNote(QStringLiteral(
+        "Disable to keep 3D rendering inactive on low-power machines. Existing graphs with "
+        "3D nodes still open safely until re-enabled."));
+
+    midiDaw_ = new QCheckBox(
+        QStringLiteral("Enable MIDI DAW (MIDI clips, internal instruments, VST instruments)"),
+        featuresPage_);
+    midiDaw_->setToolTip(QStringLiteral(
+        "Off = MIDI clips and instrument/VST tracks are deactivated, the MIDI Clip panel is "
+        "hidden and DAW MIDI/instrument node modules are removed from the palette. Video, "
+        "audio FX and 3D keep working; existing projects are unchanged."));
+    midiDaw_->setChecked(Preferences::instance().daw.enabled);
+    featuresLayout->addWidget(midiDaw_);
+    addFeatureNote(QStringLiteral(
+        "Disable when the MIDI DAW/instrument foundation is not needed; video, audio mixer, "
+        "visual effects and 3D keep running. Saved projects are left untouched."));
+    featuresLayout->addSpacing(6);
+
+    addFeatureSectionTitle(QStringLiteral("Performance & Add-ons"));
+    addFeatureNote(QStringLiteral(
+        "System analysis (CPU, RAM, GPU and audio device) and add-on/plugin management will "
+        "live on this tab. The analyzer will recommend which optional features to enable or "
+        "disable so RONA matches this computer's performance."));
+    featuresLayout->addStretch();
+    featuresScroll->setWidget(featuresPage_);
+    tabs_->addTab(featuresScroll, QStringLiteral("Features"));
 
     connect(themeBox_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int index) {
@@ -294,8 +352,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
                     setTheme(chosenId);
                 }
             });
-
-    tabs_->addTab(appearancePage_, QStringLiteral("Appearance"));
 
     // --- Video output / Spout (Windows) or Syphon (macOS) -------------------
     videoPage_ = new QWidget(tabs_);
@@ -333,20 +389,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     videoForm->addRow(shareLabel, spoutEnabled_);
     videoForm->addRow(QStringLiteral("Sender name"), spoutName_);
     videoLayout->addLayout(videoForm);
-
-    enable3D_ = new QCheckBox(
-        QStringLiteral("Enable 3D Engine (Node Editor 3D modules)"), videoPage_);
-    enable3D_->setToolTip(QStringLiteral(
-        "Enable the standalone Direct3D 11 / Metal 3D engine used by the 3D nodes. When disabled, "
-        "3D nodes are hidden from the Node Editor palette and render3d outputs transparent."));
-    videoLayout->addWidget(enable3D_);
-    auto* enable3DNote = new QLabel(
-        QStringLiteral("Disable to keep 3D rendering inactive on low-power machines. Existing "
-                       "graphs with 3D nodes still open safely until re-enabled."),
-        videoPage_);
-    enable3DNote->setWordWrap(true);
-    ui::applyStoredStyle(enable3DNote, QStringLiteral("color:#6E6E73;font-size:10px;"));
-    videoLayout->addWidget(enable3DNote);
 
     spoutStatus_ = new QLabel(videoPage_);
     spoutStatus_->setWordWrap(true);
@@ -388,7 +430,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     refreshDevices();
     if (spoutEnabled_) {
         const auto& videoPrefs = Preferences::instance().video;
-        if (enable3D_) enable3D_->setChecked(videoPrefs.enable3D);
         spoutEnabled_->setChecked(videoPrefs.spoutEnabled);
         spoutName_->setText(QString::fromStdString(videoPrefs.spoutSenderName));
         spoutName_->setEnabled(videoPrefs.spoutEnabled);
@@ -608,15 +649,15 @@ void PreferencesDialog::refreshSpoutStatus() {
 
 bool PreferencesDialog::apply() {
     Preferences& preferences = Preferences::instance();
+    if (enable3D_) {
+        preferences.video.enable3D = enable3D_->isChecked();
+        rona::core::setEngine3DEnabled(preferences.video.enable3D);
+    }
     if (midiDaw_) {
         preferences.daw.enabled = midiDaw_->isChecked();
         rona::core::setMidiDawEnabled(preferences.daw.enabled);
     }
     if (spoutEnabled_) {
-        if (enable3D_) {
-            preferences.video.enable3D = enable3D_->isChecked();
-            rona::core::setEngine3DEnabled(preferences.video.enable3D);
-        }
         preferences.video.spoutEnabled = spoutEnabled_->isChecked();
         const QString name = spoutName_->text().trimmed();
         preferences.video.spoutSenderName =
@@ -734,7 +775,7 @@ bool PreferencesDialog::apply() {
 }
 
 void PreferencesDialog::showAppearanceTab() {
-    if (tabs_ && appearancePage_) tabs_->setCurrentWidget(appearancePage_);
+    if (tabs_ && featuresPage_) tabs_->setCurrentWidget(featuresPage_);
 }
 
 } // namespace rona::ui
