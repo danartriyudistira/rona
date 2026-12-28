@@ -8,7 +8,9 @@ RONA dikembangkan untuk kebutuhan personal saya dalam berkarya dan bereksperimen
 wilayah audio visual. Software ini dibuka untuk publik agar bisa dipelajari, dicoba, dan
 dikembangkan, tetapi tetap merupakan proyek eksperimen berstatus **Early Alpha**.
 
-> **Status:** v0.2.10 — Early Alpha. Fitur inti sudah bisa dipakai, tetapi format project
+> **Status:** v0.2.10 — Early Alpha. **v0.2.10 adalah rilis final lini v0.2; pengembangan
+> berikutnya adalah v0.3.0 (Timeline) tanpa bump versi rilis sampai fungsi Timeline benar-benar
+> berfungsi dan disetujui bersama.** Fitur inti sudah bisa dipakai, tetapi format project
 > dan perilaku node/ClipGraph masih bisa berubah.
 
 ![RONA - Live VJ Mixer](docs/assets/rona-screenshot.png)

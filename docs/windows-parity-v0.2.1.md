@@ -9,6 +9,21 @@
 > menghapus flag ini saat membangun rilis berikutnya.
 
 
+> **PEMBERITAHUAN TIM WINDOWS (28 Des 2026) — v0.2.10 adalah rilis FINAL lini v0.2.**
+> - **Jangan menaikkan nomor versi** (`CMakeLists.txt`, `src/rona.rc`, `installer/macos/Rona.Info.plist`,
+>   `installer/windows/Rona.iss`, `scripts/package-release*.ps1`, `update_checker`, `project.cpp`,
+>   README) dan **jangan membuat tag/GitHub Release baru** selama pengembangan **v0.3.0 Timeline**
+>   belum selesai dan disetujui bersama.
+> - Untuk Windows, cukup selesaikan satu paket terakhir: build dari commit **`e336e84`**
+>   (`v0.2.10`) lalu unggah **`Rona-v0.2.10-win64-setup.exe` + `.sha256`** ke release `v0.2.10`
+>   (`git pull` → `.\scripts\release-windows.ps1 -Upload`). Setelah itu **bekukan rilis**.
+> - Pekerjaan berikutnya adalah **v0.3.0 mengikuti `docs/roadmap-v0.3-timeline.md`**. Semua
+>   perubahan Timeline dibangun di atas versi `0.2.10` (tanpa bump versi) dan **UI/workflow
+>   Timeline tetap di belakang `kTimelineFeatureEnabled = false`** sampai fungsi Timeline
+>   benar-benar berfungsi sesuai mindset & workflow dan dievaluasi/disetujui bersama.
+> - Rilis **v0.3.0** baru dibuat setelah seluruh milestone Timeline (M1–M4, playback song,
+>   edit sequence, save/undo, integrasi AudioEngine/renderer) berfungsi penuh & lolos uji.
+
 Dokumen ini untuk tim build Windows (`rona.exe` / `Rona-v0.2.2-win64-setup.exe`). Semua perubahan
 di bawah sudah ada di `main` (dan `macos`) per commit `903a0f8` + pekerjaan v0.2.2
 (`timeline_playback`, `timeline_panel`, demo `.rona`, release v0.2.1). Tujuannya agar fitur

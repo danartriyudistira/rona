@@ -41,6 +41,21 @@ tanpa berpindah aplikasi dan tanpa menduplikasi clip.
 
 ---
 
+## 1.1 Kebijakan versi & rilis (28 Des 2026)
+
+- **v0.2.10 adalah rilis terakhir lini v0.2** (macOS & Windows installer).
+- Selama pengembangan **v0.3.0 Timeline**, versi project **tetap `0.2.10`**: tidak ada bump
+  versi, tidak ada tag/rilis baru, dan tidak ada paket Windows baru selain
+  `Rona-v0.2.10-win64-setup.exe`.
+- Semua pekerjaan Timeline dilakukan di `main`/`macos` di atas versi `0.2.10` dan tetap
+  menjaga **`kTimelineFeatureEnabled = false`** sampai fungsi Timeline benar-benar berfungsi
+  sesuai mindset & workflow, lolos uji, dan disetujui bersama.
+- **v0.3.0 baru dirilis setelah** panel/workflow Timeline lengkap: M1 model, M2
+  `SongClock`/`TimelinePlayer` terhubung ke AudioEngine + renderer, M3 panel Timeline
+  (seek/zoom/add/drag), M4 edit commands + undo/save, serta playback song end-to-end.
+- Tim Windows: jangan mengubah metadata versi atau membuat release sendiri sebelum
+  koordinasi; selesaikan dulu upload installer `v0.2.10`.
+
 ## 2. Peta rilis
 
 | Rilis | Tema | Isi pokok | Bukan isi rilis |

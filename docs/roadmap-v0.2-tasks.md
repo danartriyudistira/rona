@@ -693,3 +693,10 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Fill/Fit/Stretch/Original/box (sebelumnya selalu cover). Test regresi baru di
   `tests/core_model_test.cpp`; suite 9091 assertions / 212 test cases.
 
+- **Kebijakan rilis (28 Des):** **v0.2.10 = rilis FINAL lini v0.2.** Pengembangan
+  selanjutnya masuk **v0.3.0 Timeline** (`docs/roadmap-v0.3-timeline.md`). **Jangan bump
+  versi, tag, atau GitHub Release baru** sebelum fungsi Timeline benar-benar berfungsi
+  sesuai mindset & workflow dan disetujui bersama; `kTimelineFeatureEnabled` tetap `false`.
+  Tim Windows: selesaikan hanya installer `Rona-v0.2.10-win64-setup.exe` dari commit
+  `e336e84` untuk release `v0.2.10`, lalu bekukan rilis.
+
