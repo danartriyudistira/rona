@@ -22,6 +22,11 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/PlugIns" "$APP/Contents/Resources"
 
 cp "$ROOT/installer/macos/Rona.Info.plist" "$APP/Contents/Info.plist"
+PLIST_VERSION="$(sed -n 's/^project(rona VERSION \([0-9][0-9.]*\).*/\1/p' "$ROOT/CMakeLists.txt" | head -1)"
+if [ -n "$PLIST_VERSION" ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $PLIST_VERSION" "$APP/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $PLIST_VERSION" "$APP/Contents/Info.plist"
+fi
 cp "$BUILD/bin/rona" "$APP/Contents/MacOS/rona"
 cp -R "$BUILD/bin/resources" "$APP/Contents/Resources/resources"
 if [ -f "$ROOT/library/projects/Rona Demo V020.rona" ]; then
