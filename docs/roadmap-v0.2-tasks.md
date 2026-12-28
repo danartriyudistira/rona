@@ -526,3 +526,10 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   (dan wheel biasa) menaikkan/menurunkan intensitas lampu; Ctrl+scroll tetap Range; slider
   Intensity ikut tersinkron.
 
+- **Light Editor camera-like controls (28 Des):** kontrol preview Light Editor dibuat
+  analog 3D Camera View: light `spot` — drag kiri orbit lokasi + re-aim cone ke target
+  tetap, right-drag / Shift+drag pan lokasi (arah tetap), wheel dolly sepanjang arah aim,
+  Shift+wheel intensity, Ctrl+wheel range; `point` — drag kiri orbit origin, right/Shift
+  pan, wheel dolly radial; `directional` — drag kiri aim sudut; slider Intensity/Range/
+  Spot tetap tersinkron.
+

@@ -5571,9 +5571,9 @@ public:
             mode == Mode::Camera
                 ? QStringLiteral("Drag: orbit around target  ?  Right-drag / Shift+drag: pan  ?  "
                                  "Wheel: dolly")
-                : QStringLiteral("Drag: move light / aim directional  ?  Right-drag (spot/point): "
-                                 "pan location  ?  Shift+drag: aim spot  ?  Shift+wheel: intensity "
-                                 "(Wheel: intensity, Ctrl+wheel: range)"),
+                : QStringLiteral("Drag: orbit light (spot) / aim directional  ?  Right-drag / "
+                                 "Shift+drag: pan location  ?  Wheel: dolly  ?  Shift+wheel: "
+                                 "intensity (Ctrl+wheel: range)"),
             this);
         ui::applyStoredStyle(hint, QStringLiteral("color:#6E6E73;font-size:9px;"));
         hint->setWordWrap(true);
@@ -5988,9 +5988,15 @@ private:
         // Light editor: right-button drag moves positional (spot/point) lights in the view
         // plane, analogous to panning the camera location in Camera View.
         bool lightPan = false;
-        if (mode_ == Mode::Light && button == Qt::RightButton) {
+        if (mode_ == Mode::Light) {
+            // Positional lights mirror the camera: right-drag or Shift+drag pans their
+            // location (and aim target) while keeping the direction.
             const std::string type = editorJsonString(params_, "type", "directional");
-            lightPan = type == "spot" || type == "point";
+            const bool positional = type == "spot" || type == "point";
+            const bool panButton =
+                button == Qt::RightButton ||
+                (button == Qt::LeftButton && modifiers.testFlag(Qt::ShiftModifier));
+            lightPan = positional && panButton;
         }
         if (button != Qt::LeftButton && !cameraPan && !lightPan) return;
         dragStart_ = pos;
@@ -5998,7 +6004,8 @@ private:
         dragButton_ = button;
         lightPan_ = lightPan;
         panning_ = cameraPan ||
-                   (button == Qt::LeftButton && modifiers.testFlag(Qt::ShiftModifier));
+                   (mode_ == Mode::Camera && button == Qt::LeftButton &&
+                    modifiers.testFlag(Qt::ShiftModifier));
         dragging_ = true;
         if (cb_.editGroup) cb_.editGroup(true);
     }
@@ -6074,10 +6081,10 @@ private:
                        editorJsonFloat(q, "dir_z", -0.45f)};
             dir = svNormalize(dir);
             if (svDot(dir, dir) < 1e-6f) dir = {0.0f, -1.0f, 0.0f};
-            const bool aimDirection = type == "directional" || (type == "spot" && panning_);
+            const bool aimDirection = type == "directional";
             if (lightPan_) {
-                // Move the light location in the image plane while keeping its aim
-                // direction unchanged (for a spot light the cone direction stays put).
+                // Pan (camera-like): move the light location and its aim target together
+                // in the image plane, so the cone/aim direction stays unchanged.
                 if (type == "point" || type == "spot") {
                     SvVec3 camPos, right, up;
                     previewCameraBasis(camPos, right, up);
@@ -6101,7 +6108,34 @@ private:
                 q["dir_x"] = static_cast<double>(dir.x);
                 q["dir_y"] = static_cast<double>(dir.y);
                 q["dir_z"] = static_cast<double>(dir.z);
-            } else if (type == "point" || type == "spot") {
+            } else if (type == "spot") {
+                // Orbit (camera-like): rotate the light location around the point it is
+                // aimed at, keeping that target fixed and re-aiming the cone at it.
+                const float dist = std::max(0.5f, std::sqrt(svDot(posV, posV)));
+                const SvVec3 targetV = svAdd(posV, svMul(dir, dist));
+                SvVec3 offset = svSub(posV, targetV);
+                float radius = std::sqrt(svDot(offset, offset));
+                if (radius < 0.2f) {
+                    radius = 0.2f;
+                    offset = {0.0f, 0.0f, radius};
+                }
+                float yaw = std::atan2(offset.x, offset.z);
+                float pitch = std::asin(std::clamp(offset.y / radius, -1.0f, 1.0f));
+                yaw -= dx * 0.008f;
+                pitch = std::clamp(pitch + dy * 0.008f, -1.45f, 1.45f);
+                posV = svAdd(targetV, {radius * std::sin(yaw) * std::cos(pitch),
+                                       radius * std::sin(pitch),
+                                       radius * std::cos(yaw) * std::cos(pitch)});
+                dir = svNormalize(svSub(targetV, posV));
+                if (svDot(dir, dir) < 1e-6f) dir = {0.0f, -1.0f, 0.0f};
+                q["pos_x"] = static_cast<double>(posV.x);
+                q["pos_y"] = static_cast<double>(posV.y);
+                q["pos_z"] = static_cast<double>(posV.z);
+                q["dir_x"] = static_cast<double>(dir.x);
+                q["dir_y"] = static_cast<double>(dir.y);
+                q["dir_z"] = static_cast<double>(dir.z);
+            } else if (type == "point") {
+                // Point light: orbit its location around the origin.
                 float radius = std::sqrt(svDot(posV, posV));
                 if (radius < 0.5f) {
                     radius = 0.5f;
@@ -6116,12 +6150,6 @@ private:
                 q["pos_x"] = static_cast<double>(posV.x);
                 q["pos_y"] = static_cast<double>(posV.y);
                 q["pos_z"] = static_cast<double>(posV.z);
-                if (type == "spot") {
-                    const float len = std::max(0.001f, radius);
-                    q["dir_x"] = static_cast<double>(-posV.x / len);
-                    q["dir_y"] = static_cast<double>(-posV.y / len);
-                    q["dir_z"] = static_cast<double>(-posV.z / len);
-                }
             }
         }
         params_ = std::move(q);
@@ -6163,12 +6191,44 @@ private:
             params_["pos_y"] = static_cast<double>(posV.y);
             params_["pos_z"] = static_cast<double>(posV.z);
         } else {
+            const std::string type = editorJsonString(params_, "type", "directional");
             if (modifiers.testFlag(Qt::ControlModifier)) {
                 const float range = std::clamp(
                     editorJsonFloat(params_, "range", 12.0f) + steps * 0.6f, 0.25f, 40.0f);
                 params_["range"] = static_cast<double>(range);
+            } else if (modifiers.testFlag(Qt::ShiftModifier)) {
+                // Shift+wheel adjusts lamp intensity; the Intensity slider stays in sync.
+                const float intensity = std::clamp(
+                    editorJsonFloat(params_, "intensity", 1.6f) + steps * 0.15f, 0.0f, 8.0f);
+                params_["intensity"] = static_cast<double>(intensity);
+            } else if (type == "spot" || type == "point") {
+                // Camera-like dolly: move the light along its aim axis (spot) or radial
+                // axis (point) without rotating it.
+                SvVec3 posV{editorJsonFloat(params_, "pos_x", 3.0f),
+                            editorJsonFloat(params_, "pos_y", 4.0f),
+                            editorJsonFloat(params_, "pos_z", 4.0f)};
+                if (type == "spot") {
+                    SvVec3 dir = svNormalize({editorJsonFloat(params_, "dir_x", -0.35f),
+                                              editorJsonFloat(params_, "dir_y", -1.0f),
+                                              editorJsonFloat(params_, "dir_z", -0.45f)});
+                    if (svDot(dir, dir) < 1e-6f) dir = {0.0f, -1.0f, 0.0f};
+                    const float dist = std::max(0.5f, std::sqrt(svDot(posV, posV)));
+                    const SvVec3 targetV = svAdd(posV, svMul(dir, dist));
+                    const float radius =
+                        std::clamp(dist * std::exp(-steps * 0.12f), 0.2f, 100.0f);
+                    posV = svSub(targetV, svMul(dir, radius));
+                } else {
+                    float radius = std::max(0.5f, std::sqrt(svDot(posV, posV)));
+                    SvVec3 radial = svNormalize(posV);
+                    if (svDot(radial, radial) < 1e-6f) radial = {0.0f, 1.0f, 0.0f};
+                    radius = std::clamp(radius * std::exp(-steps * 0.12f), 0.25f, 100.0f);
+                    posV = svMul(radial, radius);
+                }
+                params_["pos_x"] = static_cast<double>(posV.x);
+                params_["pos_y"] = static_cast<double>(posV.y);
+                params_["pos_z"] = static_cast<double>(posV.z);
             } else {
-                // Shift+wheel (and plain wheel) adjusts lamp intensity; slider stays in sync.
+                // Directional / ambient lights have no location to dolly.
                 const float intensity = std::clamp(
                     editorJsonFloat(params_, "intensity", 1.6f) + steps * 0.15f, 0.0f, 8.0f);
                 params_["intensity"] = static_cast<double>(intensity);
