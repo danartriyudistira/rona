@@ -483,3 +483,13 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   unpack divalidasi dan copy ke file yang sama dilewati. Test **8587 assertions / 192 test
   cases**, `ctest` 2/2.
 
+- **Audit v3/model & cleanup (28 Des):** (1) Cleanup Unused Media kini memakai snapshot
+  `buildSaveSnapshot()` yang sama dengan Save (sync deck, ClipGraph hasil konversi, state VST,
+  dokumen SVG, transform node) dan mereset baseline autosave setelah sukses. (2) Load v3:
+  id clip pool ikut diperhitungkan sebelum repair id grid yang hilang/duplikat sehingga id
+  hasil repair tidak bertabrakan dengan clip pool. (3) `ensureLayerIds` memperbaiki id layer
+  duplikat (layer pertama dipertahankan, duplikat diberi id unik baru). (4) Metadata resource
+  manifest (mediaMode/originalPath/packedEntry/packed/size) dibaca type-safe; tipe JSON salah
+  tidak lagi memicu exception saat membuka project. Test **8620 assertions / 195 test cases**,
+  `ctest` 2/2.
+

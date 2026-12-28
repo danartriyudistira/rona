@@ -138,9 +138,14 @@ uint64_t ClipIndex::uniqueClipId(uint64_t preferred) const {
 size_t ensureLayerIds(Composition& composition) {
     std::unordered_set<uint64_t> used;
     uint64_t next = 1;
-    for (const Layer& layer : composition.layers) {
+    for (Layer& layer : composition.layers) {
         if (layer.id == 0) continue;
-        used.insert(layer.id);
+        if (!used.insert(layer.id).second) {
+            // Corrupt/duplicated layer ids break Timeline placement resolution; keep the
+            // first layer's id and give later duplicates a fresh unique id below.
+            layer.id = 0;
+            continue;
+        }
         next = std::max(next, layer.id + 1);
     }
     size_t assigned = 0;

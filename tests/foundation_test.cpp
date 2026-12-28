@@ -999,3 +999,61 @@ TEST_CASE("ClipIndex counts Timeline placement refs and pool clips for guards") 
     CHECK(after.uniqueClipId(77) != 77); // but its id is never reused
     CHECK(after.uniqueClipId(40) == 100);
 }
+
+TEST_CASE("ensureLayerIds reassigns duplicate layer ids") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(3);
+    comp.layers[0].id = 4;
+    comp.layers[1].id = 4; // corrupt duplicate from a hand-edited/merged project
+    comp.layers[2].id = 0;
+    CHECK(ensureLayerIds(comp) == 2);
+    CHECK(comp.layers[0].id == 4);
+    CHECK(comp.layers[1].id != 4);
+    CHECK(comp.layers[1].id != 0);
+    CHECK(comp.layers[2].id != 0);
+    CHECK(comp.layers[1].id != comp.layers[2].id);
+    CHECK(ensureLayerIds(comp) == 0); // idempotent afterwards
+
+    // Timeline placement ids still resolve to the first layer that owned id 4.
+    Clip clip;
+    clip.id = 9;
+    comp.layers[0].clips[0] = clip;
+    comp.clips[9] = clip;
+    comp.timeline.placements = {Placement{1, 9, 4, 0, 1920, 0, false, "A"}};
+    std::string error;
+    CHECK(validateTimeline(comp.timeline, comp, &error));
+    CHECK(timelineSnapshot(comp, 0).active.size() == 1);
+}
+
+TEST_CASE("Composition v3 load keeps repaired grid clip ids unique against the pool") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(1);
+    Clip pooled;
+    pooled.id = 1;
+    pooled.name = "Pool only";
+    Clip grid;
+    grid.id = 0; // missing id that must not be repaired to pool id 1
+    grid.name = "Grid clip";
+    comp.layers[0].clips[0] = grid;
+
+    json doc = json::object();
+    doc["next_id"] = 1;
+    doc["layers"] = comp.layers;
+    doc["clips"] = json::object({{"1", pooled}});
+    const Composition loaded = doc.get<Composition>();
+    REQUIRE(loaded.layers[0].clips[0].has_value());
+    const uint64_t gridId = loaded.layers[0].clips[0]->id;
+    CHECK(gridId != 0);
+    CHECK(gridId != 1);
+    CHECK(loaded.clips.count(1) == 1);
+    CHECK(loaded.clips.at(1).name == "Pool only");
+    CHECK(loaded.clips.count(gridId) == 0);
+    CHECK(loaded.next_id > gridId);
+    CHECK(loaded.next_id > 1);
+
+    Composition withPool = loaded;
+    buildClipPool(withPool);
+    CHECK(withPool.clips.at(1).name == "Pool only");
+    CHECK(withPool.clips.count(gridId) == 1);
+    CHECK(withPool.clips.at(gridId).name == "Grid clip");
+}

@@ -672,6 +672,13 @@ void from_json(const json& j, Composition& v) {
         for (const auto& row : deck.clips)
             for (const auto& slot : row)
                 if (slot) bump(*slot);
+    // Pool ids participate in the same id space as grid/deck clips: include them before
+    // repairing missing/duplicate grid ids so a repaired id can never collide with a pool
+    // clip that is kept by buildClipPool().
+    for (const auto& [id, clip] : v.clips) {
+        (void)clip;
+        if (id > maxId) maxId = id;
+    }
 
     std::unordered_set<uint64_t> seen;
     auto repair = [&](Clip& clip) {
@@ -685,10 +692,6 @@ void from_json(const json& j, Composition& v) {
         for (auto& row : deck.clips)
             for (auto& slot : row)
                 if (slot) repair(*slot);
-    for (auto& [id, clip] : v.clips) {
-        (void)clip;
-        if (id > maxId) maxId = id;
-    }
     v.next_id = maxId + 1;
 
     // v3 additive sections. Legacy v2 projects (no clips/timeline keys) stay untouched so

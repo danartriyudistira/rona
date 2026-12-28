@@ -1015,16 +1015,51 @@ ProjectResult loadProject(const std::string& path, Composition& comp,
         entrySizes[entry] = static_cast<uint64_t>(size);
     }
 
+    // Manifest fields come from an untrusted archive: wrong JSON types must never throw
+    // (json::value would) and instead fall back to safe defaults.
+    auto stringField = [](const json& object, const char* key, std::string fallback) {
+        const auto it = object.find(key);
+        return it != object.end() && it->is_string() ? it->get<std::string>() : fallback;
+    };
+    auto boolField = [](const json& object, const char* key, bool fallback) {
+        const auto it = object.find(key);
+        if (it == object.end()) return fallback;
+        if (it->is_boolean()) return it->get<bool>();
+        if (it->is_number_integer()) return it->get<long long>() != 0;
+        return fallback;
+    };
+    auto sizeField = [](const json& object, const char* key, uint64_t fallback) {
+        const auto it = object.find(key);
+        if (it == object.end()) return fallback;
+        if (it->is_number_unsigned()) return it->get<uint64_t>();
+        if (it->is_number_integer()) {
+            const auto value = it->get<long long>();
+            return value > 0 ? static_cast<uint64_t>(value) : uint64_t(0);
+        }
+        if (it->is_number_float()) {
+            const double value = it->get<double>();
+            return value > 0.0 ? static_cast<uint64_t>(value) : uint64_t(0);
+        }
+        if (it->is_string()) {
+            try {
+                return static_cast<uint64_t>(std::stoull(it->get<std::string>()));
+            } catch (...) {
+                return fallback;
+            }
+        }
+        return fallback;
+    };
+
     ProjectMediaInfo media;
-    media.mediaMode = manifest.value("mediaMode", std::string("reference"));
+    media.mediaMode = stringField(manifest, "mediaMode", "reference");
     if (manifest.contains("resources") && manifest["resources"].is_array()) {
         for (const json& item : manifest["resources"]) {
             if (!item.is_object()) continue;
             MediaResourceInfo res;
-            res.originalPath = item.value("originalPath", std::string());
-            res.packedEntry = item.value("packedEntry", std::string());
-            res.size = item.value("size", uint64_t(0));
-            res.packed = item.value("packed", !res.packedEntry.empty());
+            res.originalPath = stringField(item, "originalPath", std::string());
+            res.packedEntry = stringField(item, "packedEntry", std::string());
+            res.size = sizeField(item, "size", 0);
+            res.packed = boolField(item, "packed", !res.packedEntry.empty());
             if (res.packed) {
                 const std::string packedRel = packedRelative(res.packedEntry);
                 const auto it = entryTargets.find(res.packedEntry);

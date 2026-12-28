@@ -13293,17 +13293,7 @@ bool MainWindow::openProjectPath(const QString& path) {
     return true;
 }
 
-void MainWindow::saveProject(bool saveAs) {
-    QString path = QString::fromStdString(projectPath_);
-    if (saveAs || path.isEmpty()) {
-        path = QFileDialog::getSaveFileName(
-            this, QStringLiteral("Save project"), QStringLiteral("Untitled.rona"),
-             QStringLiteral("Rona project (*.rona)"));
-        if (path.isEmpty()) return;
-        if (!path.endsWith(QStringLiteral(".rona"), Qt::CaseInsensitive))
-            path += QStringLiteral(".rona");
-    }
-
+core::Composition MainWindow::buildSaveSnapshot() {
     core::Composition snapshot;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -13364,6 +13354,21 @@ void MainWindow::saveProject(bool saveAs) {
                     }
         snapshot = comp_;
     }
+    return snapshot;
+}
+
+void MainWindow::saveProject(bool saveAs) {
+    QString path = QString::fromStdString(projectPath_);
+    if (saveAs || path.isEmpty()) {
+        path = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Save project"), QStringLiteral("Untitled.rona"),
+             QStringLiteral("Rona project (*.rona)"));
+        if (path.isEmpty()) return;
+        if (!path.endsWith(QStringLiteral(".rona"), Qt::CaseInsensitive))
+            path += QStringLiteral(".rona");
+    }
+
+    core::Composition snapshot = buildSaveSnapshot();
 
     core::ThumbnailMap thumbnails;
     for (const auto& [clipId, png] : thumbPng_) {
@@ -13627,11 +13632,7 @@ void MainWindow::cleanupUnusedProjectMedia() {
         setStatusNotice(QStringLiteral("Save the project first before cleanup"), 3.0);
         return;
     }
-    core::Composition snapshot;
-    {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        snapshot = comp_;
-    }
+    core::Composition snapshot = buildSaveSnapshot();
     std::set<uint64_t> validClipIds;
     auto addClips = [&](const std::vector<std::optional<core::Clip>>& clips) {
         for (const auto& slot : clips)
@@ -13677,6 +13678,9 @@ void MainWindow::cleanupUnusedProjectMedia() {
         return;
     }
     projectMedia_ = std::move(newMedia);
+    clearAutosaveFiles();
+    autosaveBaseline_ = snapshot;
+    autosaveBaselineValid_ = true;
     std::vector<core::ProjectArchiveEntry> afterEntries;
     core::listProjectArchive(projectPath_, afterEntries);
     uint64_t afterBytes = 0;

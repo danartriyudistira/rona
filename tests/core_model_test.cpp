@@ -6789,3 +6789,33 @@ TEST_CASE("packed browser pages store a relative URL and survive re-save") {
 
     fs::remove_all(dir, ec);
 }
+
+TEST_CASE("loadProject tolerates malformed manifest resource metadata") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-bad-manifest-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path archive = dir / "bad-manifest.rona";
+    Composition base = Composition::create_default();
+    nlohmann::json doc = base;
+    writeZipForTest(
+        archive,
+        {{".package/manifest.json",
+          R"({"formatVersion":2,"mediaMode":7,"resources":[{"originalPath":42,"packedEntry":false,"packed":"yes","size":"abc"}]})"},
+         {"visuals/composition.json", doc.dump()}});
+    Composition loaded;
+    ProjectMediaInfo media;
+    ProjectResult result;
+    REQUIRE_NOTHROW(result = loadProject(archive.string(), loaded, nullptr, &media));
+    REQUIRE(result.ok);
+    REQUIRE(media.resources.size() == 1);
+    CHECK(media.mediaMode == "reference");
+    CHECK(media.resources[0].originalPath.empty());
+    CHECK(media.resources[0].packedEntry.empty());
+    CHECK_FALSE(media.resources[0].packed);
+    CHECK(media.resources[0].size == 0);
+    CHECK(media.resources[0].missing);
+    fs::remove_all(dir, ec);
+}
+

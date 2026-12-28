@@ -453,6 +453,9 @@ private:
     void openProject();
     void resetProject();
     void saveProject(bool saveAs);
+    /// Synchronises runtime state (decks, converted ClipGraphs, VST state, SVG documents,
+    /// transform nodes) and returns the composition snapshot used for Save/Cleanup.
+    core::Composition buildSaveSnapshot();
     /// Project media management (Blender-style reference / pack / unpack / cleanup).
     void showProjectMediaDialog();
     void packAllProjectMedia();
