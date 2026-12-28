@@ -510,3 +510,24 @@ Semua butir di bawah adalah **default yang dipakai kecuali diubah eksplisit di
   p95 frame 17.32 ms), rilis **v0.2.1** disiapkan, catatan Windows
   `docs/windows-parity-v0.2.1.md`.
 
+## 11. M4 core edit commands (28 Des 2026, `main`)
+
+Ditambahkan di `src/rona/domain/timeline.{h,cpp}` (murni model, tanpa Qt/OBS; UI edit tetap
+di belakang `kTimelineFeatureEnabled=false` sesuai warning di atas):
+
+- `timelineSnapTick(tick, step)` — snap ke kelipatan terdekat.
+- `timelineMovePlacement` — pindah layer/start tick (snap), tolak tick negatif & overlap.
+- `timelineTrimPlacementStart` / `timelineTrimPlacementEnd` — trim head (offset & length
+  menyesuaikan delta, tolak offset < 0/length <= 0/overlap) dan tail.
+- `timelineLoopExtendPlacement` — extend tail hanya bila sumber loop-able; set `loop=true`.
+- `timelineSplitPlacement` — split di tick di dalam placement; half kanan id baru, offset
+  maju sebesar panjang kiri.
+- `timelineDuplicatePlacement` — duplikat di start/layer lain dengan id baru, tolak overlap.
+- `timelineDeletePlacement` — hapus placement tanpa ripple (clip pool tetap).
+- `timelineNudgePlacement` — geser delta lalu snap (snap-aware).
+- Semua hasil memakai `TimelineEditResult { ok, error, placementId, newPlacementId }` dan
+  menjaga placements tersortir (start, layer, id). Test regresi di `tests/foundation_test.cpp`
+  (`Timeline M4 edit commands...`); total suite **9040 assertions / 209 test cases**.
+- **Belum**: command registry UI/MCP, undo grouping UI Timeline, dan pengaktifan panel
+  Timeline (tetap menunggu diskusi/evaluasi).
+

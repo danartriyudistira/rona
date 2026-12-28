@@ -366,4 +366,226 @@ TimelineSnapshot timelineSnapshot(const Composition& composition, int64_t songTi
     return snapshot;
 }
 
+
+// --- v0.3 M4 edit commands -------------------------------------------------
+
+namespace {
+
+void sortTimelinePlacements(Timeline& timeline) {
+    std::stable_sort(timeline.placements.begin(), timeline.placements.end(),
+                     [](const Placement& a, const Placement& b) {
+                         if (a.startTick != b.startTick) return a.startTick < b.startTick;
+                         if (a.layerId != b.layerId) return a.layerId < b.layerId;
+                         return a.id < b.id;
+                     });
+}
+
+uint64_t nextPlacementId(const Timeline& timeline, const Composition& composition) {
+    uint64_t maxId = 0;
+    for (const Placement& p : timeline.placements) maxId = std::max(maxId, p.id);
+    for (const auto& [id, clip] : composition.clips) {
+        (void)clip;
+        maxId = std::max(maxId, id);
+    }
+    if (composition.next_id > 0) maxId = std::max(maxId, composition.next_id - 1);
+    return maxId + 1;
+}
+
+Placement* findEditablePlacement(Timeline& timeline, uint64_t placementId) {
+    if (placementId == 0) return nullptr;
+    for (Placement& p : timeline.placements)
+        if (p.id == placementId) return &p;
+    return nullptr;
+}
+
+TimelineEditResult editFail(const std::string& message) {
+    TimelineEditResult result;
+    result.ok = false;
+    result.error = message;
+    return result;
+}
+
+TimelineEditResult editOk(uint64_t placementId, uint64_t newPlacementId = 0) {
+    TimelineEditResult result;
+    result.ok = true;
+    result.placementId = placementId;
+    result.newPlacementId = newPlacementId;
+    return result;
+}
+
+bool validPlacementForEdit(const Composition& composition, const Placement& p,
+                           std::string* error) {
+    if (p.layerId == 0 || !layerExists(composition, p.layerId)) {
+        if (error) *error = "placement references a missing layer";
+        return false;
+    }
+    if (p.startTick < 0) {
+        if (error) *error = "placement has negative start tick";
+        return false;
+    }
+    if (p.lengthTicks <= 0) {
+        if (error) *error = "placement length must be positive";
+        return false;
+    }
+    if (p.offsetTick < 0) {
+        if (error) *error = "placement has negative offset tick";
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+int64_t timelineSnapTick(int64_t tick, int64_t stepTicks) {
+    if (stepTicks <= 0) return tick;
+    const int64_t half = stepTicks / 2;
+    if (tick >= 0) return ((tick + half) / stepTicks) * stepTicks;
+    return -(((-tick + half) / stepTicks) * stepTicks);
+}
+
+TimelineEditResult timelineMovePlacement(Timeline& timeline, const Composition& composition,
+                                         uint64_t placementId, uint64_t layerId,
+                                         int64_t startTick, int64_t snapTicks) {
+    Placement* p = findEditablePlacement(timeline, placementId);
+    if (!p) return editFail("placement not found");
+    startTick = timelineSnapTick(startTick, snapTicks);
+    if (startTick < 0) return editFail("start tick must be >= 0");
+    if (layerId == 0 || !layerExists(composition, layerId))
+        return editFail("target layer not found");
+    Placement candidate = *p;
+    candidate.layerId = layerId;
+    candidate.startTick = startTick;
+    if (placementConflicts(timeline, candidate, placementId))
+        return editFail("placement overlaps another placement on the layer");
+    p->layerId = layerId;
+    p->startTick = startTick;
+    sortTimelinePlacements(timeline);
+    return editOk(placementId);
+}
+
+TimelineEditResult timelineTrimPlacementStart(Timeline& timeline, const Composition& composition,
+                                              uint64_t placementId, int64_t newStartTick,
+                                              int64_t snapTicks) {
+    (void)composition;
+    Placement* p = findEditablePlacement(timeline, placementId);
+    if (!p) return editFail("placement not found");
+    newStartTick = timelineSnapTick(newStartTick, snapTicks);
+    if (newStartTick < 0) return editFail("start tick must be >= 0");
+    const int64_t delta = newStartTick - p->startTick;
+    const int64_t newOffset = p->offsetTick + delta;
+    const int64_t newLength = p->lengthTicks - delta;
+    if (newOffset < 0) return editFail("trim head would move offset before 0");
+    if (newLength <= 0) return editFail("trim head would leave non-positive length");
+    Placement candidate = *p;
+    candidate.startTick = newStartTick;
+    candidate.offsetTick = newOffset;
+    candidate.lengthTicks = newLength;
+    if (placementConflicts(timeline, candidate, placementId))
+        return editFail("trimmed placement overlaps another placement on the layer");
+    *p = candidate;
+    sortTimelinePlacements(timeline);
+    return editOk(placementId);
+}
+
+TimelineEditResult timelineTrimPlacementEnd(Timeline& timeline, const Composition& composition,
+                                            uint64_t placementId, int64_t newEndTick,
+                                            int64_t snapTicks) {
+    (void)composition;
+    Placement* p = findEditablePlacement(timeline, placementId);
+    if (!p) return editFail("placement not found");
+    newEndTick = timelineSnapTick(newEndTick, snapTicks);
+    if (newEndTick <= p->startTick) return editFail("end tick must be after start tick");
+    Placement candidate = *p;
+    candidate.lengthTicks = newEndTick - p->startTick;
+    if (placementConflicts(timeline, candidate, placementId))
+        return editFail("trimmed placement overlaps another placement on the layer");
+    p->lengthTicks = candidate.lengthTicks;
+    sortTimelinePlacements(timeline);
+    return editOk(placementId);
+}
+
+TimelineEditResult timelineLoopExtendPlacement(Timeline& timeline,
+                                               const Composition& composition,
+                                               uint64_t placementId, int64_t newEndTick,
+                                               bool loopable, int64_t snapTicks) {
+    (void)composition;
+    Placement* p = findEditablePlacement(timeline, placementId);
+    if (!p) return editFail("placement not found");
+    newEndTick = timelineSnapTick(newEndTick, snapTicks);
+    if (newEndTick <= p->startTick) return editFail("end tick must be after start tick");
+    const bool extending = newEndTick > p->endTick();
+    if (extending && !loopable) return editFail("source clip cannot loop-extend");
+    Placement candidate = *p;
+    candidate.lengthTicks = newEndTick - p->startTick;
+    if (extending) candidate.loop = true;
+    if (placementConflicts(timeline, candidate, placementId))
+        return editFail("loop-extended placement overlaps another placement on the layer");
+    *p = candidate;
+    sortTimelinePlacements(timeline);
+    return editOk(placementId);
+}
+
+TimelineEditResult timelineSplitPlacement(Timeline& timeline, const Composition& composition,
+                                          uint64_t placementId, int64_t splitTick,
+                                          int64_t snapTicks) {
+    Placement* p = findEditablePlacement(timeline, placementId);
+    if (!p) return editFail("placement not found");
+    splitTick = timelineSnapTick(splitTick, snapTicks);
+    if (splitTick <= p->startTick || splitTick >= p->endTick())
+        return editFail("split tick must be strictly inside the placement");
+    const Placement left = *p;
+    Placement right = left;
+    right.id = nextPlacementId(timeline, composition);
+    right.startTick = splitTick;
+    right.lengthTicks = left.endTick() - splitTick;
+    right.offsetTick = left.offsetTick + (splitTick - left.startTick);
+    p->lengthTicks = splitTick - left.startTick;
+    timeline.placements.push_back(right);
+    sortTimelinePlacements(timeline);
+    return editOk(placementId, right.id);
+}
+
+TimelineEditResult timelineDuplicatePlacement(Timeline& timeline, const Composition& composition,
+                                              uint64_t placementId, int64_t startTick,
+                                              int64_t snapTicks, uint64_t layerId) {
+    Placement* p = findEditablePlacement(timeline, placementId);
+    if (!p) return editFail("placement not found");
+    startTick = timelineSnapTick(startTick, snapTicks);
+    if (startTick < 0) return editFail("start tick must be >= 0");
+    Placement copy = *p;
+    copy.id = nextPlacementId(timeline, composition);
+    copy.startTick = startTick;
+    if (layerId != 0) {
+        if (!layerExists(composition, layerId)) return editFail("target layer not found");
+        copy.layerId = layerId;
+    }
+    std::string error;
+    if (!validPlacementForEdit(composition, copy, &error)) return editFail(error);
+    if (placementConflicts(timeline, copy, copy.id))
+        return editFail("duplicate overlaps another placement on the layer");
+    timeline.placements.push_back(copy);
+    sortTimelinePlacements(timeline);
+    return editOk(placementId, copy.id);
+}
+
+bool timelineDeletePlacement(Timeline& timeline, uint64_t placementId) {
+    if (placementId == 0) return false;
+    const auto before = timeline.placements.size();
+    timeline.placements.erase(
+        std::remove_if(timeline.placements.begin(), timeline.placements.end(),
+                       [placementId](const Placement& p) { return p.id == placementId; }),
+        timeline.placements.end());
+    return timeline.placements.size() != before;
+}
+
+TimelineEditResult timelineNudgePlacement(Timeline& timeline, const Composition& composition,
+                                          uint64_t placementId, int64_t deltaTicks,
+                                          int64_t snapTicks) {
+    Placement* p = findEditablePlacement(timeline, placementId);
+    if (!p) return editFail("placement not found");
+    int64_t target = p->startTick + deltaTicks;
+    if (snapTicks > 0) target = timelineSnapTick(target, snapTicks);
+    return timelineMovePlacement(timeline, composition, placementId, p->layerId, target, 0);
+}
+
 } // namespace rona::core

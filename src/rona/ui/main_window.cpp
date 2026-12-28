@@ -5041,20 +5041,9 @@ void MainWindow::buildUi() {
     };
     connect(themeMenu, &QMenu::aboutToShow, this, [populateThemeMenu] { populateThemeMenu(); });
     populateThemeMenu();
-    midiDawAction_ = viewMenu->addAction(QStringLiteral("MIDI DAW"));
-    midiDawAction_->setObjectName(QStringLiteral("midiDawAction"));
-    midiDawAction_->setCheckable(true);
-    midiDawAction_->setChecked(core::midiDawEnabled());
-    midiDawAction_->setToolTip(QStringLiteral(
-        "Enable/disable the MIDI DAW foundation: MIDI clips, internal instruments, VST "
-        "instruments and DAW MIDI/instrument node modules."));
-    connect(midiDawAction_, &QAction::toggled, this,
-            [this](bool on) { applyMidiDawEnabled(on, true, true); });
-    studioAction_ = viewMenu->addAction(QStringLiteral("Studio mode"));
-    studioAction_->setCheckable(true);
-    studioAction_->setChecked(studioMode_);
-    connect(studioAction_, &QAction::toggled, this, [this](bool on) { setStudioMode(on); });
-    viewMenu->addSeparator();
+    // MIDI DAW toggle lives in Preferences > Features (not in View); Studio/Live mode is
+    // controlled by the preview footer buttons. Keep the View menu focused on panels,
+    // theme, guides and workspace actions.
     auto* safeAreaAction = viewMenu->addAction(QStringLiteral("Safe Area Guide"));
     safeAreaAction->setCheckable(true);
     connect(safeAreaAction, &QAction::toggled, this, [this](bool on) {
@@ -9982,10 +9971,6 @@ void MainWindow::setStudioMode(bool on) {
     if (studioButton_ && studioButton_->isChecked() != on) {
         QSignalBlocker block(studioButton_);
         studioButton_->setChecked(on);
-    }
-    if (studioAction_ && studioAction_->isChecked() != on) {
-        QSignalBlocker block(studioAction_);
-        studioAction_->setChecked(on);
     }
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -15201,10 +15186,6 @@ void MainWindow::applyMidiDawEnabled(bool enabled, bool persist, bool showNotice
     const bool wasEnabled = midiDawLastEnabled_;
     midiDawUiInitialized_ = true;
     midiDawLastEnabled_ = enabled;
-    if (midiDawAction_) {
-        const QSignalBlocker blocker(midiDawAction_);
-        midiDawAction_->setChecked(enabled);
-    }
     if (midiClipDock_) {
         QAction* toggle = midiClipDock_->toggleViewAction();
         // MIDI Clip belongs to the left inspector tab group (next to Clip / Audio Clip) and

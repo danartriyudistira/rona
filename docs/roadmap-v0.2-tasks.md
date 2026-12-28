@@ -614,3 +614,17 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Teks UI update dinetralkan untuk kedua platform. `src/rona.rc` numeric version
   disamakan ke `0.2.4.0`. Sisa: build/upload `Rona-v0.2.4-win64.zip` + `.sha256` dan uji
   manual end-to-end di DPI 100/125/150%.
+
+- **M4 core timeline editing (28 Des):** fungsi edit murni di `timeline.{h,cpp}` (snap, move,
+  trim head/tail, loop-extend, split, duplicate, delete, nudge) + test regresi; UI Timeline
+  tetap tersembunyi via `kTimelineFeatureEnabled=false`. Sinkron Windows `b5f5470`
+  (in-app updater parity) sudah di-pull, build + test macOS lulus (9040 assertions / 209 test
+  cases, ctest 2/2).
+
+- **v0.2.5 — View menu cleanup + M4 core (28 Des):** item **MIDI DAW** dan **Studio mode**
+  dihapus dari menu **View** (MIDI DAW tetap di Preferences > Features; Studio/Live tetap
+  lewat tombol footer Preview; `midiDawAction_`/`studioAction_` dihapus). Core M4 timeline
+  edit commands (snap/move/trim/loop-extend/split/duplicate/delete/nudge) ditambahkan di
+  `timeline.{h,cpp}` + test; UI Timeline tetap di belakang `kTimelineFeatureEnabled=false`.
+  Test suite 9040 assertions / 209 test cases.
+

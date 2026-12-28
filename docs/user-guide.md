@@ -419,7 +419,7 @@ Semua pengaturan fitur RONA dikumpulkan di **Preferences > Features**:
 Fondasi MIDI DAW (MIDI clip, instrumen internal, VST instrument) bisa dinonaktifkan tanpa
 mematikan video, audio FX, atau 3D Engine:
 
-- **View > MIDI DAW** (checkbox) atau **Preferences > Features > Enable MIDI DAW**.
+- **Preferences > Features > Enable MIDI DAW** (toggle MIDI DAW tidak lagi berada di menu View).
 - Di tab **Features** yang sama juga tersedia **Appearance** (tema), toggle **3D Engine**,
   dan area **Performance & Add-ons** (tempat sistem analisis komputer dan manajemen
   add-on/plugin akan ditambahkan).
@@ -448,6 +448,10 @@ agar project lama tetap aman dibuka; aktivasi kembali menunggu diskusi dan evalu
 fitur-fitur sebelumnya.
 
 ## Update aplikasi (in-app — macOS & Windows)
+
+> Catatan menu **View**: item **MIDI DAW** dan **Studio mode** sudah dihapus dari menu View.
+> MIDI DAW diatur lewat **Preferences > Features > Enable MIDI DAW**; mode Studio/Live diatur
+> lewat tombol **Live / Studio** di footer monitor Preview.
 
 - Saat start, splash memeriksa **GitHub Releases** terbaru. Jika ada versi lebih baru,
   kartu update menampilkan tombol **Update Sekarang** (atau **Buka Repo**).

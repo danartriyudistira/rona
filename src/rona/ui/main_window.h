@@ -622,7 +622,6 @@ private:
     QComboBox* layerMidiOutCombo_ = nullptr;
     QComboBox* layerMidiOutChanCombo_ = nullptr;
     QSpinBox* layerMidiOutOffsetSpin_ = nullptr;
-    QAction* midiDawAction_ = nullptr;
     bool midiDawUiInitialized_ = false;
     bool midiDawLastEnabled_ = true;
     std::unordered_map<uint64_t, std::string> cookedAudioVerifiedKey_;
@@ -912,7 +911,6 @@ private:
     QToolButton* headerRedoButton_ = nullptr;
     QPushButton* studioButton_ = nullptr;
     QPushButton* liveButton_ = nullptr;
-    QAction* studioAction_ = nullptr;
     bool studioMode_ = false; // edit the selection on the preview
     bool liveMode_ = true;    // program follows the live composition
     /// Fullscreen program outputs, one per screen. Not owned by the dock.

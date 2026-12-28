@@ -1838,3 +1838,107 @@ TEST_CASE("TimelinePlayer loops, overrides layers and reports wrap events") {
     CHECK_FALSE(overridePlayer.isLayerOverridden(layerA));
 }
 
+TEST_CASE("Timeline M4 edit commands: move, trim, split, duplicate, nudge, delete") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    const uint64_t layerB = comp.layers[1].id;
+    Clip clip;
+    clip.id = 10;
+    clip.name = "Loopable";
+    comp.clips[10] = clip;
+    Timeline timeline;
+    timeline.placements = {
+        Placement{1, 10, layerA, 0, 3840, 0, true, "A"},
+        Placement{2, 10, layerB, 7680, 3840, 0, false, "B"},
+    };
+    Placement& p1 = timeline.placements[0];
+    CHECK(timelineSnapTick(2000, 1920) == 1920);
+    CHECK(timelineSnapTick(3000, 1920) == 3840);
+
+    // Move to layerB at an overlapping start is rejected; a free snapped start succeeds.
+    TimelineEditResult r = timelineMovePlacement(timeline, comp, 1, layerB, 7680, 1920);
+    CHECK_FALSE(r.ok);
+    r = timelineMovePlacement(timeline, comp, 1, layerB, 2000, 1920);
+    CHECK(r.ok);
+    CHECK(timeline.placements[0].id == 1);
+    CHECK(timeline.placements[0].layerId == layerB);
+    CHECK(timeline.placements[0].startTick == 1920); // snapped
+    // Move back to layerA at 0.
+    CHECK(timelineMovePlacement(timeline, comp, 1, layerA, 0).ok);
+
+    // Trim head +480: start=480, offset=480, length=3360.
+    r = timelineTrimPlacementStart(timeline, comp, 1, 480);
+    CHECK(r.ok);
+    CHECK(timeline.placements[0].startTick == 480);
+    CHECK(timeline.placements[0].offsetTick == 480);
+    CHECK(timeline.placements[0].lengthTicks == 3360);
+    // Extending the head back to 0 consumes the offset (allowed) and restores full length;
+    // a negative start is rejected, then trim to +480 again.
+    CHECK(timelineTrimPlacementStart(timeline, comp, 1, 0).ok);
+    CHECK(timeline.placements[0].offsetTick == 0);
+    CHECK(timeline.placements[0].lengthTicks == 3840);
+    CHECK_FALSE(timelineTrimPlacementStart(timeline, comp, 1, -1).ok);
+    CHECK(timelineTrimPlacementStart(timeline, comp, 1, 480).ok);
+    // Trim tail to 2880 -> length 2400 (start 480).
+    CHECK(timelineTrimPlacementEnd(timeline, comp, 1, 2880).ok);
+    CHECK(timeline.placements[0].lengthTicks == 2400);
+    CHECK_FALSE(timelineTrimPlacementEnd(timeline, comp, 1, 480).ok); // end == start
+
+    // Split at 1920: left [480,1920) len 1440 offset 480; right [1920,2880) len 960 offset 480+1440=1920.
+    r = timelineSplitPlacement(timeline, comp, 1, 1920);
+    REQUIRE(r.ok);
+    CHECK(r.newPlacementId != 0);
+    CHECK(r.newPlacementId != 1);
+    CHECK(r.newPlacementId != 2);
+    REQUIRE(timeline.placements.size() == 3);
+    const Placement* left = nullptr;
+    const Placement* right = nullptr;
+    for (const Placement& p : timeline.placements) {
+        if (p.id == 1) left = &p;
+        if (p.id == r.newPlacementId) right = &p;
+    }
+    REQUIRE(left);
+    REQUIRE(right);
+    CHECK(left->startTick == 480);
+    CHECK(left->lengthTicks == 1440);
+    CHECK(left->offsetTick == 480);
+    CHECK(right->startTick == 1920);
+    CHECK(right->lengthTicks == 960);
+    CHECK(right->offsetTick == 1920);
+    CHECK(right->clipId == 10);
+    // Split outside the placement is rejected.
+    CHECK_FALSE(timelineSplitPlacement(timeline, comp, 1, 100).ok);
+
+    // Duplicate on layerA at a free slot; overlap rejected.
+    r = timelineDuplicatePlacement(timeline, comp, 1, 5760, 1920, layerA);
+    REQUIRE(r.ok);
+    CHECK(r.newPlacementId != 0);
+    const uint64_t dupId = r.newPlacementId;
+    CHECK_FALSE(timelineDuplicatePlacement(timeline, comp, 1, 5760, 1920, layerA).ok);
+
+    // Nudge right by 100 then snap to 1 beat: 5760+100=5860 -> 5760 (nearest beat).
+    r = timelineNudgePlacement(timeline, comp, dupId, 100, 1920);
+    CHECK(r.ok);
+    for (const Placement& p : timeline.placements)
+        if (p.id == dupId) CHECK(p.startTick == 5760);
+    // Loop-extend without loopable source is rejected; with loopable source extends + sets loop.
+    CHECK_FALSE(timelineLoopExtendPlacement(timeline, comp, 2, 13440, false).ok);
+    CHECK(timelineLoopExtendPlacement(timeline, comp, 2, 13440, true).ok);
+    for (const Placement& p : timeline.placements)
+        if (p.id == 2) {
+            CHECK(p.lengthTicks == 13440 - 7680);
+            CHECK(p.loop);
+        }
+
+    // Delete removes only the placement; other placements and pool clip remain.
+    CHECK(timelineDeletePlacement(timeline, dupId));
+    CHECK_FALSE(timelineDeletePlacement(timeline, dupId));
+    CHECK(timeline.placements.size() == 3);
+    CHECK(comp.clips.count(10) == 1);
+    // Resulting timeline still validates.
+    std::string error;
+    CHECK(validateTimeline(timeline, comp, &error));
+}
+

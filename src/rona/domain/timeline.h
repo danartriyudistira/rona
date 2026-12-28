@@ -135,4 +135,54 @@ struct TimelineSnapshot {
 /// their display layer row and sorted by layer row then start tick.
 TimelineSnapshot timelineSnapshot(const Composition& composition, int64_t songTick);
 
+// --- v0.3 M4 edit commands (pure model; UI editing remains behind kTimelineFeatureEnabled) ---
+
+struct TimelineEditResult {
+    bool ok = false;
+    std::string error;
+    uint64_t placementId = 0;       ///< affected placement (or new placement for split/duplicate)
+    uint64_t newPlacementId = 0;    ///< second half / duplicate id when relevant
+};
+
+/// Snaps `tick` to the nearest multiple of `stepTicks` (no-op when stepTicks <= 0).
+int64_t timelineSnapTick(int64_t tick, int64_t stepTicks);
+
+/// Move a placement to another layer/start tick. Rejects negative ticks and same-layer
+/// overlaps (half-open ranges).
+TimelineEditResult timelineMovePlacement(Timeline& timeline, const Composition& composition,
+                                         uint64_t placementId, uint64_t layerId,
+                                         int64_t startTick, int64_t snapTicks = 0);
+/// Trim the head: start moves to `newStartTick` (snapped) and `offsetTick`/`lengthTicks`
+/// are adjusted by the delta. Rejects offset < 0, non-positive length and overlaps.
+TimelineEditResult timelineTrimPlacementStart(Timeline& timeline, const Composition& composition,
+                                              uint64_t placementId, int64_t newStartTick,
+                                              int64_t snapTicks = 0);
+/// Trim the tail: end moves to `newEndTick` (snapped). Rejects end <= start and overlaps.
+TimelineEditResult timelineTrimPlacementEnd(Timeline& timeline, const Composition& composition,
+                                            uint64_t placementId, int64_t newEndTick,
+                                            int64_t snapTicks = 0);
+/// Loop-extend the tail: allowed only when `loopable` is true (source can loop). Extending
+/// past the current end sets `loop = true`. Rejects non-loopable sources, end <= start and
+/// overlaps.
+TimelineEditResult timelineLoopExtendPlacement(Timeline& timeline,
+                                               const Composition& composition,
+                                               uint64_t placementId, int64_t newEndTick,
+                                               bool loopable, int64_t snapTicks = 0);
+/// Split at `splitTick` (snapped). Returns the new right-hand placement id; the right half
+/// starts at splitTick with offset advanced by the left length.
+TimelineEditResult timelineSplitPlacement(Timeline& timeline, const Composition& composition,
+                                          uint64_t placementId, int64_t splitTick,
+                                          int64_t snapTicks = 0);
+/// Duplicate a placement at `startTick` (snapped), optionally on another layer. Rejects
+/// overlaps; the new placement gets a fresh id.
+TimelineEditResult timelineDuplicatePlacement(Timeline& timeline, const Composition& composition,
+                                              uint64_t placementId, int64_t startTick,
+                                              int64_t snapTicks = 0, uint64_t layerId = 0);
+/// Delete a placement without ripple (the pool clip stays). Returns true when found.
+bool timelineDeletePlacement(Timeline& timeline, uint64_t placementId);
+/// Move by `deltaTicks` then snap (when snapTicks > 0). Rejects negative result/overlap.
+TimelineEditResult timelineNudgePlacement(Timeline& timeline, const Composition& composition,
+                                          uint64_t placementId, int64_t deltaTicks,
+                                          int64_t snapTicks = 0);
+
 } // namespace rona::core
