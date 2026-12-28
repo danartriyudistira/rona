@@ -11,6 +11,7 @@
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
@@ -20,6 +21,8 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
+#include <QSpinBox>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -104,8 +107,12 @@ QString audioBackendName() {
 } // namespace
 
 PreferencesDialog::PreferencesDialog(QWidget* parent,
-                                     std::function<void(const QString&)> onThemeChanged)
-    : QDialog(parent), onThemeChanged_(std::move(onThemeChanged)) {
+                                     std::function<void(const QString&)> onThemeChanged,
+                                     std::function<void(int, int)> onCanvasChanged,
+                                     int canvasWidth, int canvasHeight)
+    : QDialog(parent),
+      onThemeChanged_(std::move(onThemeChanged)),
+      onCanvasChanged_(std::move(onCanvasChanged)) {
     setWindowTitle(QStringLiteral("Preferences"));
     resize(760, 600);
     setMinimumSize(640, 480);
@@ -401,16 +408,100 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
             setTheme(savedId);
     });
 
-    // --- Video output / Spout (Windows) or Syphon (macOS) -------------------
-    videoPage_ = new QWidget(tabs_);
+    // --- Video: composition canvas + output sharing (Spout/Syphon) ----------
+    auto* videoScroll = new QScrollArea(tabs_);
+    videoScroll->setWidgetResizable(true);
+    videoScroll->setFrameShape(QFrame::NoFrame);
+    videoScroll->setStyleSheet(QStringLiteral(
+        "QScrollArea{background:transparent;border:none;}"
+        "QScrollArea > QWidget > QWidget{background:transparent;}"));
+    videoPage_ = new QWidget(videoScroll);
     auto* videoLayout = new QVBoxLayout(videoPage_);
     videoLayout->setContentsMargins(10, 10, 10, 10);
     videoLayout->setSpacing(8);
+
+    auto videoSectionTitle = [&](const QString& text) {
+        auto* label = new QLabel(text, videoPage_);
+        ui::applyStoredStyle(label,
+                             QStringLiteral("font-weight:600;font-size:11px;color:#E8FFF8;"));
+        videoLayout->addWidget(label);
+    };
+    auto videoNote = [&](const QString& text) {
+        auto* note = new QLabel(text, videoPage_);
+        note->setWordWrap(true);
+        ui::applyStoredStyle(note, QStringLiteral("color:#6E6E73;font-size:10px;"));
+        videoLayout->addWidget(note);
+    };
+
+    videoSectionTitle(QStringLiteral("Composition Canvas"));
+    auto* canvasForm = new QFormLayout();
+    canvasForm->setLabelAlignment(Qt::AlignLeft);
+    canvasForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    canvasForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    canvasForm->setContentsMargins(0, 0, 0, 0);
+    videoLayout->addLayout(canvasForm);
+
+    canvasPreset_ = new QComboBox(videoPage_);
+    canvasPreset_->setObjectName(QStringLiteral("canvasPresetCombo"));
+    canvasPreset_->setMinimumWidth(260);
+    canvasPreset_->addItem(QStringLiteral("16:9   1920 x 1080 (Full HD)"), QSize(1920, 1080));
+    canvasPreset_->addItem(QStringLiteral("16:9   1280 x 720 (HD)"), QSize(1280, 720));
+    canvasPreset_->addItem(QStringLiteral("16:9   2560 x 1440 (QHD)"), QSize(2560, 1440));
+    canvasPreset_->addItem(QStringLiteral("16:9   3840 x 2160 (4K UHD)"), QSize(3840, 2160));
+    canvasPreset_->addItem(QStringLiteral("9:16   1080 x 1920 (Vertical)"), QSize(1080, 1920));
+    canvasPreset_->addItem(QStringLiteral("4:3    1440 x 1080"), QSize(1440, 1080));
+    canvasPreset_->addItem(QStringLiteral("1:1    1080 x 1080 (Square)"), QSize(1080, 1080));
+    canvasPreset_->addItem(QStringLiteral("21:9   2560 x 1080 (Ultrawide)"), QSize(2560, 1080));
+    canvasPreset_->addItem(QStringLiteral("Custom"), QVariant());
+    canvasForm->addRow(QStringLiteral("Preset"), canvasPreset_);
+
+    auto* canvasSizeRow = new QWidget(videoPage_);
+    auto* canvasSizeLayout = new QHBoxLayout(canvasSizeRow);
+    canvasSizeLayout->setContentsMargins(0, 0, 0, 0);
+    canvasSizeLayout->setSpacing(6);
+    canvasWidth_ = new QSpinBox(canvasSizeRow);
+    canvasWidth_->setObjectName(QStringLiteral("canvasWidthSpin"));
+    canvasWidth_->setRange(16, 7680);
+    canvasWidth_->setValue(std::clamp(canvasWidth, 16, 7680));
+    canvasWidth_->setSuffix(QStringLiteral(" px"));
+    canvasHeight_ = new QSpinBox(canvasSizeRow);
+    canvasHeight_->setObjectName(QStringLiteral("canvasHeightSpin"));
+    canvasHeight_->setRange(16, 4320);
+    canvasHeight_->setValue(std::clamp(canvasHeight, 16, 4320));
+    canvasHeight_->setSuffix(QStringLiteral(" px"));
+    canvasSizeLayout->addWidget(canvasWidth_, 1);
+    auto* times = new QLabel(QStringLiteral("x"), canvasSizeRow);
+    canvasSizeLayout->addWidget(times);
+    canvasSizeLayout->addWidget(canvasHeight_, 1);
+    canvasForm->addRow(QStringLiteral("Resolution"), canvasSizeRow);
+
+    canvasInfo_ = new QLabel(videoPage_);
+    canvasInfo_->setWordWrap(true);
+    ui::applyStoredStyle(canvasInfo_, QStringLiteral("color:#80FFD2;font-size:10px;"));
+    videoLayout->addWidget(canvasInfo_);
+    videoNote(QStringLiteral(
+        "Project canvas resolution (Composition > Canvas). Applying updates the current "
+        "project canvas and keeps every layer's normalised position/scale."));
+
+    connect(canvasPreset_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { syncCanvasControlsFromPreset(); });
+    connect(canvasWidth_, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](int) { syncCanvasPresetFromSize(); });
+    connect(canvasHeight_, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](int) { syncCanvasPresetFromSize(); });
+
+    // Video output sharing (Spout2 on Windows, Syphon on macOS).
+    auto* shareFrame = new QFrame(videoPage_);
+    shareFrame->setFrameShape(QFrame::HLine);
+    shareFrame->setStyleSheet(QStringLiteral("color:#2A2C2E;"));
+    videoLayout->addWidget(shareFrame);
+    videoSectionTitle(QStringLiteral("Video Output Sharing"));
 
     auto* videoForm = new QFormLayout();
     videoForm->setLabelAlignment(Qt::AlignLeft);
     videoForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     videoForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    videoForm->setContentsMargins(0, 0, 0, 0);
 
 #if defined(__APPLE__)
     const QString shareLabel = QStringLiteral("Syphon");
@@ -449,8 +540,16 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     ui::applyStoredStyle(spoutNote, QStringLiteral("color:#6E6E73;font-size:10px;"));
     videoLayout->addWidget(spoutNote);
     videoLayout->addStretch();
+    videoScroll->setWidget(videoPage_);
+    tabs_->addTab(videoScroll, QStringLiteral("Video"));
 
-    tabs_->addTab(videoPage_, QStringLiteral("Video"));
+    appliedCanvasWidth_ = canvasWidth_->value();
+    appliedCanvasHeight_ = canvasHeight_->value();
+    syncCanvasPresetFromSize();
+    if (canvasInfo_)
+        canvasInfo_->setText(QStringLiteral("Current project canvas: %1 x %2 px")
+                                 .arg(appliedCanvasWidth_)
+                                 .arg(appliedCanvasHeight_));
 
     connect(spoutEnabled_, &QCheckBox::toggled, this, [this](bool on) {
         if (spoutName_) spoutName_->setEnabled(on);
@@ -739,8 +838,63 @@ void PreferencesDialog::refreshSpoutStatus() {
     spoutStatus_->setText(text);
 }
 
+void PreferencesDialog::syncCanvasControlsFromPreset() {
+    if (!canvasPreset_ || !canvasWidth_ || !canvasHeight_) return;
+    const QVariant data = canvasPreset_->currentData();
+    if (!data.isValid()) return; // "Custom" keeps the current width/height values
+    const QSize size = data.toSize();
+    if (!size.isValid()) return;
+    {
+        const QSignalBlocker blockWidth(canvasWidth_);
+        const QSignalBlocker blockHeight(canvasHeight_);
+        canvasWidth_->setValue(std::clamp(size.width(), 16, 7680));
+        canvasHeight_->setValue(std::clamp(size.height(), 16, 4320));
+    }
+    if (canvasInfo_)
+        canvasInfo_->setText(QStringLiteral("Canvas %1 x %2 px will be applied to the current "
+                                            "project")
+                                 .arg(canvasWidth_->value())
+                                 .arg(canvasHeight_->value()));
+}
+
+void PreferencesDialog::syncCanvasPresetFromSize() {
+    if (!canvasPreset_ || !canvasWidth_ || !canvasHeight_) return;
+    const QSize current(canvasWidth_->value(), canvasHeight_->value());
+    int match = -1;
+    for (int i = 0; i < canvasPreset_->count(); ++i) {
+        const QVariant data = canvasPreset_->itemData(i);
+        if (data.isValid() && data.toSize() == current) {
+            match = i;
+            break;
+        }
+    }
+    if (match < 0) match = canvasPreset_->count() - 1; // "Custom"
+    {
+        const QSignalBlocker block(canvasPreset_);
+        canvasPreset_->setCurrentIndex(match);
+    }
+    if (canvasInfo_)
+        canvasInfo_->setText(QStringLiteral("Canvas %1 x %2 px will be applied to the current "
+                                            "project")
+                                 .arg(current.width())
+                                 .arg(current.height()));
+}
+
 bool PreferencesDialog::apply() {
     Preferences& preferences = Preferences::instance();
+    if (canvasWidth_ && canvasHeight_) {
+        const int width = canvasWidth_->value();
+        const int height = canvasHeight_->value();
+        if ((width != appliedCanvasWidth_ || height != appliedCanvasHeight_) &&
+            onCanvasChanged_) {
+            appliedCanvasWidth_ = width;
+            appliedCanvasHeight_ = height;
+            onCanvasChanged_(width, height);
+            if (canvasInfo_)
+                canvasInfo_->setText(
+                    QStringLiteral("Current project canvas: %1 x %2 px").arg(width).arg(height));
+        }
+    }
     if (enable3D_) {
         preferences.video.enable3D = enable3D_->isChecked();
         rona::core::setEngine3DEnabled(preferences.video.enable3D);

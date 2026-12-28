@@ -8,6 +8,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QSpinBox;
 class QTabWidget;
 class QListWidget;
 class QWidget;
@@ -20,7 +21,9 @@ namespace rona::ui {
 class PreferencesDialog : public QDialog {
 public:
     explicit PreferencesDialog(QWidget* parent = nullptr,
-                               std::function<void(const QString&)> onThemeChanged = {});
+                               std::function<void(const QString&)> onThemeChanged = {},
+                               std::function<void(int, int)> onCanvasChanged = {},
+                               int canvasWidth = 1920, int canvasHeight = 1080);
 
     void showAppearanceTab();
 
@@ -29,9 +32,14 @@ private:
     void refreshThemeCombo(const QString& selectId = {});
     void refreshLatencyEstimate();
     void refreshSpoutStatus();
+    void syncCanvasControlsFromPreset();
+    void syncCanvasPresetFromSize();
     bool apply();
 
     std::function<void(const QString&)> onThemeChanged_;
+    std::function<void(int, int)> onCanvasChanged_;
+    int appliedCanvasWidth_ = 0;
+    int appliedCanvasHeight_ = 0;
     QComboBox* themeBox_ = nullptr;
     QComboBox* backendBox_ = nullptr;
     QComboBox* monitorDevice_ = nullptr;
@@ -54,6 +62,10 @@ private:
     QLabel* spoutStatus_ = nullptr;
     QCheckBox* enable3D_ = nullptr;
     QCheckBox* midiDaw_ = nullptr;
+    QComboBox* canvasPreset_ = nullptr;
+    QSpinBox* canvasWidth_ = nullptr;
+    QSpinBox* canvasHeight_ = nullptr;
+    QLabel* canvasInfo_ = nullptr;
 };
 
 } // namespace rona::ui

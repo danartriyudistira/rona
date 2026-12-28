@@ -15187,7 +15187,10 @@ void MainWindow::showBatchOptimizeDialog() {
 
 void MainWindow::openPreferences() {
     const bool before = core::midiDawEnabled();
-    PreferencesDialog dialog(this, [this](const QString& themeId) { applyAppTheme(themeId); });
+    PreferencesDialog dialog(
+        this, [this](const QString& themeId) { applyAppTheme(themeId); },
+        [this](int width, int height) { setCanvasSize(width, height); },
+        static_cast<int>(comp_.width), static_cast<int>(comp_.height));
     dialog.exec();
     const bool after = Preferences::instance().daw.enabled;
     applyMidiDawEnabled(after, false, after != before);

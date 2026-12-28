@@ -689,3 +689,17 @@ Catatan:
   dan file asset masih ada.
 - **Aplikasi menutup tak terduga:** buka kembali RONA, cek `crash.log`, dan pilih
   `File > Recover Autosave` bila tersedia.
+
+## Preferences > Video — Composition Canvas
+
+Tab **Video** di Preferences kini punya bagian **Composition Canvas**:
+
+- **Preset**: 16:9 Full HD 1920x1080, HD 1280x720, QHD 2560x1440, 4K UHD 3840x2160,
+  9:16 Vertical 1080x1920, 4:3 1440x1080, 1:1 Square 1080x1080, 21:9 Ultrawide 2560x1080,
+  dan Custom.
+- **Resolution**: width (16–7680 px) dan height (16–4320 px) bisa diisi manual; preset otomatis
+  menjadi *Custom* bila ukuran tidak cocok dengan preset.
+- Klik **Apply** atau **OK** untuk menerapkan ukuran ke canvas **project yang sedang aktif**
+  (sama dengan Composition > Canvas): posisi/scale layer tetap ternormalisasi, sumber live
+  yang mengikuti canvas langsung di-resize, dan ukuran tersimpan di file `.rona` saat project
+  disimpan. **Cancel** tidak mengubah canvas.

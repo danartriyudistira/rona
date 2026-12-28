@@ -130,7 +130,7 @@ QString UpdateChecker::currentVersion() {
 #if defined(RONA_VERSION)
     return QString::fromLatin1(RONA_VERSION);
 #else
-    return QStringLiteral("0.2.7");
+    return QStringLiteral("0.2.8");
 #endif
 }
 
