@@ -5041,16 +5041,9 @@ void MainWindow::buildUi() {
     };
     connect(themeMenu, &QMenu::aboutToShow, this, [populateThemeMenu] { populateThemeMenu(); });
     populateThemeMenu();
-    // MIDI DAW toggle lives in Preferences > Features (not in View); Studio/Live mode is
-    // controlled by the preview footer buttons. Keep the View menu focused on panels,
-    // theme, guides and workspace actions.
-    auto* safeAreaAction = viewMenu->addAction(QStringLiteral("Safe Area Guide"));
-    safeAreaAction->setCheckable(true);
-    connect(safeAreaAction, &QAction::toggled, this, [this](bool on) {
-        if (clipPreview_) clipPreview_->setShowSafeArea(on);
-        if (preview_) preview_->setShowSafeArea(on);
-    });
-    viewMenu->addSeparator();
+    // MIDI DAW toggle lives in Preferences > Features; Studio/Live mode is controlled by
+    // the preview footer buttons; Safe Area Guide stays in the monitor context menu.
+    // Keep the View menu focused on panels, theme and workspace actions.
     dashboardPerformanceAction_ = viewMenu->addAction(QStringLiteral("Dashboard Performance Mode"));
     dashboardPerformanceAction_->setObjectName(QStringLiteral("dashboardPerformanceAction"));
     dashboardPerformanceAction_->setCheckable(true);

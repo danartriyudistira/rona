@@ -647,3 +647,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   status MIDI DAW (dock tidak bocor saat DAW off); `PreferencesDialog::showAppearanceTab`
   memilih tab Features dengan benar; fallback `Rona.Info.plist` disamakan ke `0.2.6`.
   Test suite total 9046 assertions / 210 test cases.
+
+- **v0.2.7 — Safe Area Guide dihapus dari menu View:** toggle Safe Area tetap ada di menu
+  klik kanan monitor Preview/Program (`PreviewDisplay`), tidak lagi di View.
+
