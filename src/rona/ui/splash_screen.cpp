@@ -92,8 +92,10 @@ SplashScreen::SplashScreen(QWidget* parent, QScreen* screen) : QWidget(parent) {
 
     loadAssets();
 
-    // Splash size: 30% of the screen, keeping the 1376x768 artwork aspect ratio.
-    constexpr qreal kSplashScreenFraction = 0.30;
+    // Splash size: 60% of the screen (capped at the 1376x768 design size), keeping the
+    // artwork aspect ratio so the update card and its "Update Sekarang" button stay easy
+    // to read and click on hi-dpi / large displays.
+    constexpr qreal kSplashScreenFraction = 0.60;
     qreal scale = kSplashScreenFraction;
     QRect available;
     QScreen* target = screen ? screen : QGuiApplication::primaryScreen();
@@ -101,7 +103,7 @@ SplashScreen::SplashScreen(QWidget* parent, QScreen* screen) : QWidget(parent) {
         available = target->availableGeometry();
         const qreal fitW = available.width() * kSplashScreenFraction / kDesignWidth;
         const qreal fitH = available.height() * kSplashScreenFraction / kDesignHeight;
-        scale = std::min(fitW, fitH);
+        scale = std::min({fitW, fitH, 1.0});
     }
     if (scale <= 0.0) scale = kSplashScreenFraction;
     const int w = std::max(1, qRound(kDesignWidth * scale));
@@ -219,9 +221,9 @@ void SplashScreen::tick() {
 
 void SplashScreen::updateHitRects() {
     const qreal innerRight = kCardX + kCardW - 22;
-    const qreal y = kCardY + 198;
-    const qreal h = 32;
-    const QFont buttonFont = inter(12, QFont::DemiBold);
+    const qreal y = kCardY + 196;
+    const qreal h = 38;
+    const QFont buttonFont = inter(13, QFont::DemiBold);
     const QFontMetricsF fm(buttonFont);
 
     const QString repoLabel = QStringLiteral("Buka Repo \u2197");
@@ -500,7 +502,7 @@ void SplashScreen::paintEvent(QPaintEvent* /*event*/) {
 
     // Buttons.
     updateHitRects();
-    const QFont buttonFont = inter(12, QFont::DemiBold);
+    const QFont buttonFont = inter(13, QFont::DemiBold);
     const QFontMetricsF buttonFm(buttonFont);
     auto drawPill = [&](const QRectF& rect, const QString& label, bool primary, bool hover) {
         if (rect.isEmpty()) return;

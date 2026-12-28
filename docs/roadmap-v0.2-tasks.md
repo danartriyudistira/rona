@@ -596,3 +596,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Evaluasi updater: rilis v0.2.3 disiapkan agar app v0.2.2 bisa auto-update nyata via
   Help > Check for Updates / splash; gate lokal `scripts/ci-local-macos.sh` 8/8 lulus.
 
+- **v0.2.4 — Splash lebih besar (28 Des):** ukuran splash dinaikkan dari 30% → 60% layar
+  (cap ukuran desain 1376×768, tetap menjaga aspek rasio) dan tombol kartu update
+  diperbesar (tinggi 38, font 13) agar tombol **Update Sekarang** / **Buka Repo** mudah
+  dilihat & diklik di display besar/hi-DPI. Capture splash 1152×643 terverifikasi tanpa
+  teks tumpang tindih.
+
