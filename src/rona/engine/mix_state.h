@@ -21,6 +21,10 @@ inline constexpr size_t kNoActiveDeck = static_cast<size_t>(-1);
 struct LayerRuntime {
     std::optional<size_t> active; ///< active column, nullopt when the layer is empty
     uint64_t clip_id = 0;         ///< id of the active clip (0 = none)
+    /// Non-zero while a Timeline placement drives this layer. The clip body is resolved from
+    /// `Composition::clips` by `clip_id` (placements may reference any pool clip, including
+    /// one from another deck); Session launch resets this to 0.
+    uint64_t placement_id = 0;
     /// Instance playback key (G3.3): clip-derived for Session, placementId-based for Timeline.
     uint64_t instance_key = 0;
     uint64_t generation = 0;      ///< bumped on every trigger, so a retrigger restarts
@@ -45,15 +49,25 @@ inline bool runtimeActiveInDeck(const LayerRuntime& rt, size_t currentDeck, size
 }
 
 /// True when the layer runtime's active clip belongs to the current deck (not a deck the
-/// user switched away from).
+/// user switched away from). Timeline placements belong to the composition, not a deck.
 inline bool runtimeActiveInCurrentDeck(const LayerRuntime& rt, size_t currentDeck) {
+    if (rt.placement_id != 0) return true;
     return rt.active && (rt.active_deck == kNoActiveDeck || rt.active_deck == currentDeck);
 }
 
 /// Resolves the clip that is actually playing on `layerIndex`, following `active_deck` when
-/// the user has switched to another deck and the old deck's clip must keep playing.
+/// the user has switched to another deck and the old deck's clip must keep playing. Timeline
+/// placements resolve through the composition clip pool so any clip can be placed on any
+/// layer regardless of the visible deck.
 inline const core::Clip* activeClipFor(const core::Composition& comp, const LayerRuntime& rt,
                                        size_t layerIndex) {
+    if (rt.placement_id != 0) {
+        if (rt.clip_id != 0) {
+            const auto it = comp.clips.find(rt.clip_id);
+            if (it != comp.clips.end()) return &it->second;
+        }
+        return nullptr;
+    }
     if (!rt.active) return nullptr;
     const size_t column = *rt.active;
     const bool fromCurrentDeck =

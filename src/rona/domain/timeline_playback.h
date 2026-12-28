@@ -57,6 +57,10 @@ public:
     /// Multiple wraps in a single huge block are folded with modulo; `wrapped` counts them.
     int64_t advanceFrames(int frames, int* wrapped = nullptr);
 
+    /// Advances by an arbitrary positive tick delta (used when following the sample-accurate
+    /// master transport beat). Loop wrapping behaves exactly like advanceFrames().
+    int64_t advanceTicks(double deltaTicks, int* wrapped = nullptr);
+
 private:
     int ppq_ = kTimelinePpq;
     double bpm_ = 120.0;
@@ -107,6 +111,11 @@ public:
     /// placement order (layer/start/id) so sessions are deterministic.
     std::vector<TimelinePlaybackEvent> advanceTo(int64_t newTick);
 
+    /// Stops every active placement (emits Stopped at the current tick), clears layer
+    /// overrides and repositions the player at `resetTick` (clamped >= 0) without starting
+    /// anything. Used by Timeline stop/transport reset.
+    std::vector<TimelinePlaybackEvent> stop(int64_t resetTick = 0);
+
     int64_t tick() const { return tick_; }
     bool isActive(uint64_t placementId) const;
     std::vector<uint64_t> activePlacementIds() const;
@@ -150,5 +159,65 @@ private:
 /// [0, blockFrames-1]. Used to schedule launches on the exact sample inside an audio block.
 int firstBoundaryOffsetFrames(double blockStartTicks, int blockFrames,
                               double ticksPerFrame, int64_t boundaryTick);
+
+/// Combined Timeline transport state machine (v0.3 M2): SongClock + TimelinePlayer with
+/// the locked Session <-> Timeline rules:
+/// - `play()` seeds placements already active at the current song tick (or resumes a
+///   paused playback without emitting duplicate Started events).
+/// - `stop()` stops every Timeline-driven placement, clears overrides, pauses the song clock
+///   and resets the playhead to loop start (when loop enabled) or 0. Session overrides are
+///   independent of Timeline stop and remain controlled by Session.
+/// - `seek()` stops old placements, starts the set active at the new tick and clears layer
+///   overrides (a seek is an explicit transport jump).
+/// - Manual Session launches call `overrideLayer(layerId)`: Timeline events for that layer
+///   are suppressed until the next placement boundary on that layer (or a Timeline seek /
+///   stop / explicit clearLayerOverride()).
+/// - Without loop enabled the playhead stops at timeline durationTicks() and pauses.
+/// All methods are UI/host-thread calls; the class is headless (no Qt/OBS/audio deps).
+class TimelinePlayback {
+public:
+    TimelinePlayback() = default;
+
+    void configure(const Composition& composition);
+    void setBpm(double bpm);
+    void setSampleRate(int sampleRate);
+    void setLoop(const TimelineLoop& loop);
+
+    bool playing() const { return clock_.playing(); }
+    int64_t tick() const { return player_.tick(); }
+    double beat() const { return timelineTicksToBeat(player_.tick()); }
+    double ticks() const { return clock_.ticks(); }
+    int64_t durationTicks() const { return player_.durationTicks(); }
+    const Timeline& timeline() const { return player_.timeline(); }
+    const TimelineLoop& loop() const { return player_.loop(); }
+
+    /// Starts/resumes song playback. Returns Started events for placements already active
+    /// at the current tick when seeding for the first time.
+    std::vector<TimelinePlaybackEvent> play();
+    /// Pauses the song clock without stopping active placements (resume via play()).
+    void pause();
+    /// Stops active placements, clears overrides, pauses and resets playhead to loop start/0.
+    std::vector<TimelinePlaybackEvent> stop();
+    /// Explicit transport jump; wraps into loop when enabled, emits Stopped/Started events.
+    std::vector<TimelinePlaybackEvent> seek(int64_t tick);
+
+    /// Advances the song by ticks/beats/frames while playing. Loop wraps emit Looped and
+    /// reseed placements; without loop the playhead clamps to durationTicks() and pauses.
+    std::vector<TimelinePlaybackEvent> advanceTicks(double deltaTicks, int* wrapped = nullptr);
+    std::vector<TimelinePlaybackEvent> advanceBeats(double deltaBeats, int* wrapped = nullptr);
+    std::vector<TimelinePlaybackEvent> advanceFrames(int frames, int* wrapped = nullptr);
+
+    void overrideLayer(uint64_t layerId);
+    void clearLayerOverride(uint64_t layerId);
+    bool isLayerOverridden(uint64_t layerId) const { return player_.isLayerOverridden(layerId); }
+
+    TimelineSnapshot snapshot() const { return player_.snapshot(); }
+    std::vector<uint64_t> activePlacementIds() const { return player_.activePlacementIds(); }
+
+private:
+    SongClock clock_;
+    TimelinePlayer player_;
+    bool seeded_ = false;
+};
 
 } // namespace rona::core

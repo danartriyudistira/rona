@@ -26,6 +26,7 @@
 #include "rona/engine/mix_state.h"
 #include "rona/domain/instance_key.h"
 #include "rona/domain/session_controller.h"
+#include "rona/domain/timeline_playback.h"
 #include "rona/platform/update_checker.h"
 
 class QCloseEvent;
@@ -171,6 +172,16 @@ private:
     void publishSchedulerQueueLocked();
     void applySessionControllerEventsLocked(double beat, bool& changed, bool& triggeredNow,
                                             bool& anyLaunched);
+    /// v0.3 M2: Timeline transport/playback runtime (dormant until started by Timeline UI/MCP).
+    void syncTimelinePlaybackConfigurationLocked();
+    void applyTimelineEventsLocked(const std::vector<core::TimelinePlaybackEvent>& events,
+                                   double beat, bool& changed, bool& triggeredNow);
+    /// Starts/Stops/seeks the composition Timeline through the shared master clock.
+    void timelinePlay();
+    void timelineStop();
+    void timelineSeekTick(int64_t tick);
+    /// Manual Session launch on a layer takes over until the next Timeline boundary.
+    void noteManualSessionOverrideLocked(int layer);
     /// Where a dragged panel dock/tab will land: tab with a target panel, split one side of
     /// it (exact preview rectangle), dock to a window edge, or float outside the window.
     struct DockDropTarget {
@@ -516,6 +527,11 @@ private:
     core::Composition comp_;
     core::BeatClock clock_;
     core::SessionController sessionController_;
+    core::TimelinePlayback timelinePlayback_;
+    bool timelineConfigValid_ = false;
+    core::Timeline timelineConfigured_;
+    std::vector<uint64_t> timelineLayerIdsConfigured_;
+    double timelineMasterBeatLast_ = 0.0;
     render::MixState mix_;
     PreviewDisplay* preview_ = nullptr;
     PreviewDisplay* clipPreview_ = nullptr;

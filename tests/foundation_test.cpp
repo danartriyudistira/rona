@@ -1943,6 +1943,147 @@ TEST_CASE("Timeline M4 edit commands: move, trim, split, duplicate, nudge, delet
     CHECK(validateTimeline(timeline, comp, &error));
 }
 
+TEST_CASE("TimelinePlayback transport: play, stop, seek, loop and Session override rules") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    const uint64_t layerB = comp.layers[1].id;
+    Clip clip;
+    clip.id = 10;
+    clip.name = "Timeline Clip";
+    comp.clips[10] = clip;
+    comp.timeline.placements = {
+        Placement{1, 10, layerA, 0, 3840, 0, true, "A1"},
+        Placement{2, 10, layerA, 3840, 3840, 0, true, "A2"},
+        Placement{3, 10, layerB, 7680, 3840, 0, false, "B1"},
+    };
+    TimelinePlayback playback;
+    playback.configure(comp);
+    CHECK_FALSE(playback.playing());
+    CHECK(playback.tick() == 0);
+
+    // Play seeds placements already active at tick 0 exactly once.
+    auto events = playback.play();
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == TimelinePlaybackEvent::Kind::Started);
+    CHECK(events[0].placementId == 1);
+    CHECK(events[0].tick == 0);
+    CHECK(playback.playing());
+
+    // Pause/resume must not re-emit Started for already-active placements.
+    playback.pause();
+    CHECK_FALSE(playback.playing());
+    events = playback.play();
+    CHECK(events.empty());
+    CHECK(playback.playing());
+
+    // Advancing to the boundary stops A1 and starts A2 on layerA.
+    events = playback.advanceTicks(3840.0);
+    bool stoppedA1 = false, startedA2 = false;
+    for (const auto& e : events) {
+        if (e.kind == TimelinePlaybackEvent::Kind::Stopped && e.placementId == 1) stoppedA1 = true;
+        if (e.kind == TimelinePlaybackEvent::Kind::Started && e.placementId == 2) startedA2 = true;
+    }
+    CHECK(stoppedA1);
+    CHECK(startedA2);
+    CHECK(playback.tick() == 3840);
+
+    // Manual Session launch on layerA overrides Timeline until the next boundary (7680):
+    // A2 stops being driven, and at 7680 the override releases and B1 starts on layerB.
+    playback.overrideLayer(layerA);
+    CHECK(playback.isLayerOverridden(layerA));
+    events = playback.advanceTicks(1920.0); // 3840 -> 5760, no layerA boundary
+    CHECK(events.empty());
+    events = playback.advanceTicks(1920.0); // -> 7680 boundary releases override
+    bool startedB1 = false;
+    for (const auto& e : events) {
+        if (e.kind == TimelinePlaybackEvent::Kind::Stopped && e.placementId == 2) {
+            CHECK(e.tick == 7680);
+        }
+        if (e.kind == TimelinePlaybackEvent::Kind::Started && e.placementId == 3) {
+            startedB1 = true;
+            CHECK(e.tick == 7680);
+        }
+    }
+    CHECK(startedB1);
+    CHECK_FALSE(playback.isLayerOverridden(layerA));
+
+    // Explicit seek clears overrides and starts the placement active at the target tick.
+    playback.overrideLayer(layerB);
+    events = playback.seek(960);
+    CHECK_FALSE(playback.isLayerOverridden(layerB));
+    bool startedAtSeek = false, stoppedAfterSeek = false;
+    for (const auto& e : events) {
+        if (e.kind == TimelinePlaybackEvent::Kind::Started && e.placementId == 1) {
+            startedAtSeek = true;
+            CHECK(e.tick == 960);
+        }
+        if (e.kind == TimelinePlaybackEvent::Kind::Stopped && e.placementId == 3)
+            stoppedAfterSeek = true;
+    }
+    CHECK(startedAtSeek);
+    CHECK(stoppedAfterSeek);
+
+    // Stop emits Stopped for active placements, clears overrides and resets playhead to 0.
+    events = playback.stop();
+    bool stoppedOnStop = false;
+    for (const auto& e : events)
+        if (e.kind == TimelinePlaybackEvent::Kind::Stopped && e.placementId == 1)
+            stoppedOnStop = true;
+    CHECK(stoppedOnStop);
+    CHECK_FALSE(playback.playing());
+    CHECK(playback.tick() == 0);
+    CHECK(playback.activePlacementIds().empty());
+
+    // Loop region: crossing loop end stops active placements, emits Looped, then restarts.
+    comp.timeline.loop = TimelineLoop{true, 0, 3840};
+    playback.configure(comp);
+    playback.seek(0);
+    playback.play();
+    events = playback.advanceTicks(3840.0);
+    bool sawLooped = false, loopStop = false, loopStart = false;
+    for (const auto& e : events) {
+        if (e.kind == TimelinePlaybackEvent::Kind::Looped) sawLooped = true;
+        if (e.kind == TimelinePlaybackEvent::Kind::Stopped && e.placementId == 1) loopStop = true;
+        if (e.kind == TimelinePlaybackEvent::Kind::Started && e.placementId == 1)
+            loopStart = true;
+    }
+    CHECK(sawLooped);
+    CHECK(loopStop);
+    CHECK(loopStart);
+    CHECK(playback.tick() == 0);
+    CHECK(playback.playing());
+    // Stop with loop enabled resets playhead to loop start (0) and stops active placement.
+    events = playback.stop();
+    CHECK_FALSE(playback.playing());
+    CHECK(playback.tick() == 0);
+    CHECK(playback.activePlacementIds().empty());
+}
+
+TEST_CASE("LayerRuntime resolves Timeline placement clips from composition pool") {
+    Composition comp = Composition::create_default();
+    ensureLayerIds(comp);
+    Clip clip;
+    clip.id = 77;
+    clip.name = "Pool Only";
+    comp.clips[77] = clip; // not stored in any Session grid slot / deck
+    rona::render::LayerRuntime rt;
+    rt.clip_id = 77;
+    rt.placement_id = 9;
+    rt.instance_key = placementInstanceKey(9);
+    const Clip* active = rona::render::activeClipFor(comp, rt, 0);
+    REQUIRE(active != nullptr);
+    CHECK(active->id == 77);
+    CHECK(active->name == "Pool Only");
+    CHECK(rona::render::runtimeActiveInCurrentDeck(rt, comp.current_deck));
+    CHECK(rona::render::runtimeActiveInDeck(rt, comp.current_deck, 0) == false);
+    // Session runtime without a grid slot must not resolve a pool-only clip via column.
+    rt.placement_id = 0;
+    rt.active.reset();
+    CHECK(rona::render::activeClipFor(comp, rt, 0) == nullptr);
+}
+
 TEST_CASE("Failed atomic file replace keeps the previous file intact") {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "rona-atomic-replace-test";

@@ -700,3 +700,13 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Tim Windows: selesaikan hanya installer `Rona-v0.2.10-win64-setup.exe` dari commit
   `e336e84` untuk release `v0.2.10`, lalu bekukan rilis.
 
+- **v0.3 Timeline M2 milestone 1 (28 Des, di atas 0.2.10):** `core::TimelinePlayback`
+  (SongClock + TimelinePlayer: play/pause/stop/seek/loop/override dengan aturan Session ↔
+  Timeline terkunci), `LayerRuntime.placement_id` + resolusi clip pool di
+  `activeClipFor`, bridge `MainWindow` (delta master beat, apply event Started/Stopped/
+  Looped, override Session, reset saat load/undo), test regresi TimelinePlayback + pool
+  runtime; suite **9132 assertions / 214 test cases**, `ctest` 2/2, smoke release lulus.
+  UI Timeline tetap di belakang `kTimelineFeatureEnabled=false`; belum ada bump versi.
+  Berikutnya: boundary Timeline sample-accurate di audio callback, offset `offsetTick` ke
+  playhead media, lalu UI M3/M4.
+

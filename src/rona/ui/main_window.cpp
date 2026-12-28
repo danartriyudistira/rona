@@ -7454,24 +7454,33 @@ void MainWindow::syncSessionControllerLocked() {
         core::SessionLayerState st;
         if (l < static_cast<int>(mix_.layers.size())) {
             const auto& rt = mix_.layers[static_cast<size_t>(l)];
-            if (rt.active)
-                st.activeColumn = static_cast<int>(*rt.active);
-            st.activeClipId = rt.clip_id;
-            st.generation = rt.generation;
-            if (rt.queued) st.queuedColumn = static_cast<int>(*rt.queued);
-            st.queuedBeat = rt.queued_beat;
-            st.queuedClear = rt.queuedClear;
-            const bool columnQueued =
-                mix_.queuedColumn >= 0 && rt.queued &&
-                static_cast<int>(*rt.queued) == mix_.queuedColumn;
-            st.queuedTrigger = (rt.queued || rt.queuedClear) && !columnQueued;
-            st.error = l < static_cast<int>(errorColumn_.size()) &&
-                       errorColumn_[static_cast<size_t>(l)].has_value();
-            st.activeSinceSeconds = rt.active_since;
-            st.activeSinceBeat = rt.active_since_beat;
-            st.autopilotAllowed =
-                !rt.active || rt.active_deck == render::kNoActiveDeck ||
-                rt.active_deck == comp_.current_deck;
+            if (rt.placement_id != 0) {
+                // Timeline owns this layer: keep SessionController's view empty (but
+                // generation-matched) so autopilot/quantise never fights Timeline playback.
+                st.activeColumn.reset();
+                st.activeClipId = 0;
+                st.generation = rt.generation;
+                st.autopilotAllowed = false;
+            } else {
+                if (rt.active)
+                    st.activeColumn = static_cast<int>(*rt.active);
+                st.activeClipId = rt.clip_id;
+                st.generation = rt.generation;
+                if (rt.queued) st.queuedColumn = static_cast<int>(*rt.queued);
+                st.queuedBeat = rt.queued_beat;
+                st.queuedClear = rt.queuedClear;
+                const bool columnQueued =
+                    mix_.queuedColumn >= 0 && rt.queued &&
+                    static_cast<int>(*rt.queued) == mix_.queuedColumn;
+                st.queuedTrigger = (rt.queued || rt.queuedClear) && !columnQueued;
+                st.error = l < static_cast<int>(errorColumn_.size()) &&
+                           errorColumn_[static_cast<size_t>(l)].has_value();
+                st.activeSinceSeconds = rt.active_since;
+                st.activeSinceBeat = rt.active_since_beat;
+                st.autopilotAllowed =
+                    !rt.active || rt.active_deck == render::kNoActiveDeck ||
+                    rt.active_deck == comp_.current_deck;
+            }
         }
         sessionController_.setLayerState(l, st);
     }
@@ -7556,6 +7565,7 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
                                   : std::nullopt;
             rt.active_deck = nowActive ? comp_.current_deck : render::kNoActiveDeck;
             rt.clip_id = st.activeClipId;
+            rt.placement_id = 0; // Session launch/stop takes ownership of the layer
             rt.instance_key = core::sessionClipInstanceKey(st.activeClipId);
             rt.generation = st.generation;
             rt.active_since = time_;
@@ -7590,6 +7600,7 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
                     errorColumn_[static_cast<size_t>(ev.layer)].reset();
                 if (!ev.fromColumn && ev.column >= 0)
                     setPreview(ev.layer, ev.column);
+                if (ev.detail != "timeline-override") noteManualSessionOverrideLocked(ev.layer);
                 triggeredNow = true;
                 changed = true;
                 anyLaunched = true;
@@ -7611,6 +7622,142 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
     // Republish the remaining queue for the next boundary so the scheduler always mirrors
     // the controller's queued state (launch, quantise change, cancel, pause/resume).
     publishSchedulerQueueLocked();
+}
+
+void MainWindow::syncTimelinePlaybackConfigurationLocked() {
+    std::vector<uint64_t> layerIds;
+    layerIds.reserve(comp_.layers.size());
+    for (const core::Layer& layer : comp_.layers) layerIds.push_back(layer.id);
+    const bool changed = !timelineConfigValid_ || comp_.timeline != timelineConfigured_ ||
+                         layerIds != timelineLayerIdsConfigured_;
+    if (changed) {
+        timelinePlayback_.configure(comp_);
+        timelineConfigured_ = comp_.timeline;
+        timelineLayerIdsConfigured_ = std::move(layerIds);
+        timelineConfigValid_ = true;
+        timelineMasterBeatLast_ = clock_.beat();
+    } else {
+        timelinePlayback_.setBpm(comp_.bpm);
+        if (timelinePlayback_.loop() != comp_.timeline.loop)
+            timelinePlayback_.setLoop(comp_.timeline.loop);
+    }
+}
+
+void MainWindow::noteManualSessionOverrideLocked(int layer) {
+    if (!timelinePlayback_.playing()) return;
+    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+    const uint64_t layerId = comp_.layers[static_cast<size_t>(layer)].id;
+    if (layerId != 0) timelinePlayback_.overrideLayer(layerId);
+}
+
+void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlaybackEvent>& events,
+                                           double beat, bool& changed, bool& triggeredNow) {
+    if (events.empty()) return;
+    if (mix_.layers.size() < comp_.layers.size())
+        mix_.layers.resize(comp_.layers.size());
+    for (const core::TimelinePlaybackEvent& ev : events) {
+        int layer = ev.layerIndex;
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) {
+            layer = -1;
+            for (size_t i = 0; i < comp_.layers.size(); ++i) {
+                if (comp_.layers[i].id == ev.layerId) {
+                    layer = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (layer < 0) continue;
+        auto& rt = mix_.layers[static_cast<size_t>(layer)];
+        if (ev.kind == core::TimelinePlaybackEvent::Kind::Started) {
+            // A manual Session launch that happened at this boundary keeps priority.
+            if (timelinePlayback_.isLayerOverridden(ev.layerId)) continue;
+            std::optional<size_t> column;
+            if (layer < static_cast<int>(comp_.layers.size())) {
+                const auto& layerSlots = comp_.layers[static_cast<size_t>(layer)].clips;
+                for (size_t c = 0; c < layerSlots.size(); ++c) {
+                    if (layerSlots[c] && layerSlots[c]->id == ev.clipId) {
+                        column = c;
+                        break;
+                    }
+                }
+            }
+            rt.active = column;
+            rt.active_deck = column ? comp_.current_deck : render::kNoActiveDeck;
+            rt.clip_id = ev.clipId;
+            rt.placement_id = ev.placementId;
+            rt.instance_key = core::placementInstanceKey(ev.placementId);
+            rt.queued.reset();
+            rt.queuedClear = false;
+            rt.generation++;
+            rt.active_since = time_;
+            rt.active_since_beat = beat;
+            changed = true;
+            triggeredNow = true;
+        } else if (ev.kind == core::TimelinePlaybackEvent::Kind::Stopped) {
+            if (rt.placement_id != ev.placementId) continue; // Session override/newer placement won
+            rt.placement_id = 0;
+            rt.active.reset();
+            rt.active_deck = render::kNoActiveDeck;
+            rt.clip_id = 0;
+            rt.instance_key = 0;
+            rt.generation++;
+            changed = true;
+            triggeredNow = true;
+        } else if (ev.kind == core::TimelinePlaybackEvent::Kind::Looped) {
+            changed = true;
+        }
+    }
+}
+
+void MainWindow::timelinePlay() {
+    bool changed = false;
+    bool triggeredNow = false;
+    bool anyLaunched = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        syncTimelinePlaybackConfigurationLocked();
+        const auto events = timelinePlayback_.play();
+        applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
+        timelinePlayheadTick_ = timelinePlayback_.tick();
+        if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
+        (void)anyLaunched;
+    }
+    if (changed) refreshGrid();
+}
+
+void MainWindow::timelineStop() {
+    bool changed = false;
+    bool triggeredNow = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        const auto events = timelinePlayback_.stop();
+        applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
+        timelinePlayheadTick_ = timelinePlayback_.tick();
+        if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
+    }
+    if (changed) refreshGrid();
+    refreshTimelinePanel();
+}
+
+void MainWindow::timelineSeekTick(int64_t tick) {
+    tick = std::max<int64_t>(0, tick);
+    bool changed = false;
+    bool triggeredNow = false;
+    double beat = 0.0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        syncTimelinePlaybackConfigurationLocked();
+        const auto events = timelinePlayback_.seek(tick);
+        timelinePlayheadTick_ = timelinePlayback_.tick();
+        beat = timelinePlayback_.beat();
+        clock_.setBeat(beat);
+        auto& audio = render::AudioEngine::instance();
+        if (audio.running()) audio.resyncTransport(beat);
+        applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
+        if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
+    }
+    if (changed) refreshGrid();
+    refreshTimelinePanel();
 }
 
 
@@ -7711,7 +7858,7 @@ void MainWindow::refreshGrid() {
             dst.transition_secs = src.transition_secs;
             dst.transition_blend = src.transition_blend;
             ls.stripSelected = selectedLayer_ == static_cast<int>(layer);
-            ls.stripActive = rt.active.has_value();
+            ls.stripActive = rt.active.has_value() || rt.placement_id != 0;
             ls.stripAnySolo = anySolo;
             if (const core::Clip* activeClip = render::activeClipFor(comp_, rt, layer)) {
                 const auto found = thumbs_.find(activeClip->id);
@@ -7784,6 +7931,7 @@ void MainWindow::tick() {
     dt = std::clamp(dt, 0.0, 0.25);
 
     time_ += dt;
+    const double beatBeforeTick = clock_.beat();
     // Master transport beat: the 48 kHz audio thread owns the sample-accurate beat shared by
     // the audible metronome and every node-graph AV template. Mirror it into the UI clock so
     // queued launches, autopilot and on-screen beat indicators use the same phase; only fall
@@ -7800,9 +7948,14 @@ void MainWindow::tick() {
             clock_.advance(dt);
         }
     }
+    double beatDelta = clock_.beat() - beatBeforeTick;
+    if (beatDelta < 0.0 || beatDelta > 4.0) beatDelta = 0.0;
     flushPendingNodeMidiGraphUpdate();
     if (timelinePanel_) {
-        timelinePlayheadTick_ = core::timelineBeatToTicks(clock_.beat());
+        if (timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty())
+            timelinePlayheadTick_ = timelinePlayback_.tick();
+        else
+            timelinePlayheadTick_ = core::timelineBeatToTicks(clock_.beat());
         timelinePanel_->setPlayheadTick(timelinePlayheadTick_);
     }
 
@@ -7842,11 +7995,16 @@ void MainWindow::tick() {
         // quantised boundaries and the controller applies them here. LayerRuntime stays the
         // render-facing mirror updated from controller state/events below.
         syncSessionControllerLocked();
-        for (const auto& event : endedEvents)
+        for (const auto& event : endedEvents) {
+            if (event.layer < mix_.layers.size() && mix_.layers[event.layer].placement_id != 0)
+                continue; // Timeline placements are bounded by placement endTick, not clip play_mode.
             sessionController_.notifyEnded(static_cast<int>(event.layer), event.clip_id,
                                            clock_.beat(), time_);
+        }
         applySessionControllerEventsLocked(clock_.beat(), changed, triggeredNow, anyLaunched);
         for (const auto& event : endedEvents) {
+            if (event.layer < mix_.layers.size() && mix_.layers[event.layer].placement_id != 0)
+                continue;
             if (event.layer < mix_.layers.size() &&
                 render::runtimeActiveInCurrentDeck(mix_.layers[event.layer],
                                                    comp_.current_deck) &&
@@ -7860,9 +8018,18 @@ void MainWindow::tick() {
             changed = true;
             triggeredNow = true;
         }
+        // v0.3 M2: advance the composition Timeline with the shared master beat. Dormant
+        // until Timeline playback is started (UI remains behind kTimelineFeatureEnabled).
+        syncTimelinePlaybackConfigurationLocked();
+        if (timelinePlayback_.playing() && beatDelta > 0.0) {
+            const auto timelineEvents = timelinePlayback_.advanceBeats(beatDelta);
+            applyTimelineEventsLocked(timelineEvents, clock_.beat(), changed, triggeredNow);
+        }
+        if (timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty())
+            timelinePlayheadTick_ = timelinePlayback_.tick();
         for (size_t l = 0; l < mix_.layers.size(); ++l) {
             const auto& rt = mix_.layers[l];
-            activeCount += rt.active ? 1 : 0;
+            activeCount += (rt.active || rt.placement_id != 0) ? 1 : 0;
             queuedCount += (rt.queued || rt.queuedClear) ? 1 : 0;
         }
 
@@ -12739,6 +12906,11 @@ void MainWindow::resetProject() {
         comp_ = core::Composition::create_default();
         comp_.width = 1920;
         comp_.height = 1080;
+        timelinePlayback_.stop();
+        timelineConfigValid_ = false;
+        timelineConfigured_ = {};
+        timelineLayerIdsConfigured_.clear();
+        timelineMasterBeatLast_ = 0.0;
         mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
         lastLayerColumn_.assign(comp_.layers.size(), -1);
         pendingNodeMidiClipId_ = 0;
@@ -12937,6 +13109,11 @@ bool MainWindow::openProjectPath(const QString& path) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_ = std::move(loaded);
+        timelinePlayback_.stop();
+        timelineConfigValid_ = false;
+        timelineConfigured_ = {};
+        timelineLayerIdsConfigured_.clear();
+        timelineMasterBeatLast_ = 0.0;
         lastLayerColumn_.assign(comp_.layers.size(), -1);
         pendingNodeMidiClipId_ = 0;
         pendingNodeMidiData_.reset();
@@ -16107,13 +16284,8 @@ void MainWindow::refreshTimelinePanel() {
 
 void MainWindow::onTimelineSeek(int64_t tick) {
     if (!kTimelineFeatureEnabled) return;
-    tick = std::max<int64_t>(0, tick);
-    timelinePlayheadTick_ = tick;
-    const double beat = core::timelineTicksToBeat(tick);
-    clock_.setBeat(beat);
-    auto& audio = render::AudioEngine::instance();
-    if (audio.running()) audio.resyncTransport(beat);
-    if (timelinePanel_) timelinePanel_->setPlayheadTick(tick);
+    timelineSeekTick(tick);
+    if (timelinePanel_) timelinePanel_->setPlayheadTick(timelinePlayheadTick_);
 }
 
 void MainWindow::onTimelineAddClip(int layerRow, int64_t tick) {
@@ -17096,6 +17268,11 @@ void MainWindow::restoreUndoState(const UndoState& state) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_ = state.snapshot.materialize();
+        timelinePlayback_.stop();
+        timelineConfigValid_ = false;
+        timelineConfigured_ = {};
+        timelineLayerIdsConfigured_.clear();
+        timelineMasterBeatLast_ = 0.0;
         if (state.layers.size() == comp_.layers.size())
             mix_.layers = state.layers;
         else

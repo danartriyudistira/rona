@@ -546,3 +546,38 @@ di belakang `kTimelineFeatureEnabled=false` sesuai warning di atas):
 - **Belum**: command registry UI/MCP, undo grouping UI Timeline, dan pengaktifan panel
   Timeline (tetap menunggu diskusi/evaluasi).
 
+## 12. M2 runtime milestone 1 — TimelinePlayback & pool runtime (28 Des 2026, `main`)
+
+Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline tetap
+`kTimelineFeatureEnabled=false`):
+
+- **Aturan Session ↔ Timeline dikunci di `core::TimelinePlayback`**
+  (`timeline_playback.{h,cpp}`):
+  - `play()` melakukan seed placement aktif di tick saat ini (atau resume dari pause tanpa
+    `Started` ganda).
+  - `pause()` membekukan song clock; placement aktif tetap.
+  - `stop()` menghentikan semua placement Timeline, membersihkan override, mem-pause, dan
+    mengembalikan playhead ke loop start (bila loop aktif) atau 0. Override Session manual
+    tetap milik Session (tidak dihentikan oleh Timeline stop).
+  - `seek()` menghentikan placement lama, memulai set aktif di tick baru, dan membersihkan
+    override layer.
+  - Loop wrap menghentikan placement aktif di loop end, mengirim `Looped`, lalu seed ulang
+    di loop start; tanpa loop, playhead berhenti di `durationTicks()` dan pause.
+  - `overrideLayer(layerId)` dari launch Session menahan event Timeline untuk layer itu
+    sampai boundary placement berikutnya (atau seek/stop/clear eksplisit).
+- **Runtime pool placement**: `LayerRuntime.placement_id` + `activeClipFor()` me-resolve
+  clip Timeline dari `Composition::clips` (bisa clip dari deck lain / pool-only), memakai
+  `placementInstanceKey(placementId)`. SessionController tidak menganggap layer Timeline
+  sebagai clip Session (tidak ada perebutan autopilot/quantise).
+- **MainWindow bridge**: tick memajukan `TimelinePlayback` memakai delta master beat,
+  menerapkan event `Started`/`Stopped`/`Looped` ke `mix_.layers` (generation/active/instance
+  key), menandai override saat Session launch, dan menyediakan `timelinePlay()/stop()/
+  seekTick()` untuk UI/MCP berikutnya. Proyek reset/open/undo menghentikan dan
+  mengonfigurasi ulang playback.
+- **Test**: `TimelinePlayback transport...` dan `LayerRuntime resolves Timeline placement
+  clips...` di `tests/foundation_test.cpp`; suite **9132 assertions / 214 test cases**,
+  `ctest` 2/2, smoke release lulus.
+- **Belum untuk M2 penuh**: eksekusi boundary Timeline di audio callback sample-accurate
+  (saat ini mengikuti delta master beat per tick), offset/trim `offsetTick` ke playhead
+  sumber audio/video, loop-extend media di dalam placement, dan scrub UI.
+

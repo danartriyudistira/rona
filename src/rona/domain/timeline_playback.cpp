@@ -65,9 +65,14 @@ void SongClock::seekTick(int64_t target) {
 int64_t SongClock::advanceFrames(int frames, int* wrapped) {
     if (wrapped) *wrapped = 0;
     if (!playing_ || frames <= 0) return tick();
-    const double step = static_cast<double>(frames) * ticksPerFrame();
-    positionTicks_ += step;
-    elapsedSeconds_ += static_cast<double>(frames) / static_cast<double>(sampleRate_);
+    return advanceTicks(static_cast<double>(frames) * ticksPerFrame(), wrapped);
+}
+
+int64_t SongClock::advanceTicks(double deltaTicks, int* wrapped) {
+    if (wrapped) *wrapped = 0;
+    if (!playing_ || !(deltaTicks > 0.0) || !std::isfinite(deltaTicks)) return tick();
+    positionTicks_ += deltaTicks;
+    elapsedSeconds_ += ticksToSeconds(deltaTicks);
     if (loop_.enabled && loop_.endTick > loop_.startTick &&
         positionTicks_ >= static_cast<double>(loop_.endTick)) {
         const double start = static_cast<double>(loop_.startTick);
@@ -362,6 +367,120 @@ int firstBoundaryOffsetFrames(double blockStartTicks, int blockFrames,
     const double offset = (boundary - start) / ticksPerFrame;
     const long long rounded = std::llround(offset);
     return static_cast<int>(std::clamp<long long>(rounded, 0, blockFrames - 1));
+}
+
+std::vector<TimelinePlaybackEvent> TimelinePlayer::stop(int64_t resetTick) {
+    std::vector<TimelinePlaybackEvent> events;
+    for (uint64_t id : active_) {
+        const PlacementInfo* info = infoFor(id);
+        if (info) events.push_back(eventFor(*info, TimelinePlaybackEvent::Kind::Stopped, tick_));
+    }
+    active_.clear();
+    overriddenLayers_.clear();
+    tick_ = std::max<int64_t>(0, resetTick);
+    seeded_ = false;
+    return events;
+}
+
+void TimelinePlayback::configure(const Composition& composition) {
+    clock_.setBpm(static_cast<double>(composition.bpm));
+    clock_.setLoop(composition.timeline.loop);
+    player_.configure(composition);
+    player_.setLoop(composition.timeline.loop);
+    clock_.pause();
+    clock_.seekTick(0);
+    seeded_ = false;
+}
+
+void TimelinePlayback::setBpm(double bpm) { clock_.setBpm(bpm); }
+
+void TimelinePlayback::setSampleRate(int sampleRate) { clock_.setSampleRate(sampleRate); }
+
+void TimelinePlayback::setLoop(const TimelineLoop& loop) {
+    clock_.setLoop(loop);
+    player_.setLoop(loop);
+}
+
+std::vector<TimelinePlaybackEvent> TimelinePlayback::play() {
+    if (clock_.playing()) return {};
+    clock_.play();
+    if (seeded_) return {};
+    seeded_ = true;
+    return player_.seek(clock_.tick());
+}
+
+void TimelinePlayback::pause() {
+    if (clock_.playing()) clock_.pause();
+}
+
+std::vector<TimelinePlaybackEvent> TimelinePlayback::stop() {
+    const TimelineLoop loop = player_.loop();
+    const int64_t resetTick = loop.enabled && loop.endTick > loop.startTick ? loop.startTick : 0;
+    auto events = player_.stop(resetTick);
+    clock_.seekTick(resetTick);
+    clock_.pause();
+    seeded_ = false;
+    return events;
+}
+
+std::vector<TimelinePlaybackEvent> TimelinePlayback::seek(int64_t tick) {
+    clock_.seekTick(tick);
+    seeded_ = true;
+    return player_.seek(clock_.tick());
+}
+
+std::vector<TimelinePlaybackEvent> TimelinePlayback::advanceTicks(double deltaTicks, int* wrapped) {
+    if (wrapped) *wrapped = 0;
+    if (!clock_.playing() || !(deltaTicks > 0.0) || !std::isfinite(deltaTicks)) return {};
+    int localWrapped = 0;
+    int64_t newTick = clock_.advanceTicks(deltaTicks, &localWrapped);
+    const TimelineLoop loop = player_.loop();
+    const int64_t duration = player_.durationTicks();
+    if (!loop.enabled && duration > 0 && newTick >= duration) {
+        clock_.seekTick(duration);
+        clock_.pause();
+        newTick = duration;
+    }
+    if (wrapped) *wrapped = localWrapped;
+    std::vector<TimelinePlaybackEvent> events;
+    if (localWrapped > 0) {
+        // Loop wrap stops every active placement at loop end, clears overrides, announces
+        // Looped, then seeds the placements active at the wrapped tick.
+        auto stopped = player_.stop(loop.endTick);
+        events.insert(events.end(), stopped.begin(), stopped.end());
+        TimelinePlaybackEvent looped;
+        looped.kind = TimelinePlaybackEvent::Kind::Looped;
+        looped.tick = loop.startTick;
+        events.push_back(looped);
+        auto reseeded = player_.seek(newTick);
+        events.insert(events.end(), reseeded.begin(), reseeded.end());
+        seeded_ = true;
+        return events;
+    }
+    if (newTick < player_.tick()) {
+        auto reseeded = player_.seek(newTick);
+        events.insert(events.end(), reseeded.begin(), reseeded.end());
+        seeded_ = true;
+        return events;
+    }
+    seeded_ = true;
+    return player_.advanceTo(newTick);
+}
+
+std::vector<TimelinePlaybackEvent> TimelinePlayback::advanceBeats(double deltaBeats, int* wrapped) {
+    return advanceTicks(deltaBeats * static_cast<double>(kTimelinePpq), wrapped);
+}
+
+std::vector<TimelinePlaybackEvent> TimelinePlayback::advanceFrames(int frames, int* wrapped) {
+    if (wrapped) *wrapped = 0;
+    if (frames <= 0) return {};
+    return advanceTicks(static_cast<double>(frames) * clock_.ticksPerFrame(), wrapped);
+}
+
+void TimelinePlayback::overrideLayer(uint64_t layerId) { player_.overrideLayer(layerId); }
+
+void TimelinePlayback::clearLayerOverride(uint64_t layerId) {
+    player_.clearLayerOverride(layerId);
 }
 
 } // namespace rona::core
