@@ -5455,12 +5455,19 @@ bool NodeGraphFrameRenderer::render(const core::CompiledGraph& compiled,
     }
     if (!anyVisual || finalRef.isNull()) return false;
 
-    QImage flattened(width, height, QImage::Format_ARGB32_Premultiplied);
-    flattened.fill(Qt::black);
-    QPainter painter(&flattened);
-    painter.drawImage(0, 0, finalRef);
-    painter.end();
-    output = std::move(flattened);
+    // Keep transparency: CookJob bakes with HAP Alpha so the cooked clip composites over
+    // other layers exactly like the live graph. `finalRef` lives in the reusable render pool,
+    // so always return a detached copy.
+    if (finalRef.format() == QImage::Format_ARGB32_Premultiplied) {
+        output = finalRef.copy();
+    } else {
+        QImage canvas(width, height, QImage::Format_ARGB32_Premultiplied);
+        canvas.fill(Qt::transparent);
+        QPainter painter(&canvas);
+        painter.drawImage(0, 0, finalRef);
+        painter.end();
+        output = std::move(canvas);
+    }
     return true;
 }
 

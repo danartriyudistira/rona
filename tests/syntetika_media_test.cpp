@@ -519,6 +519,10 @@ TEST_CASE("HAP transcode command builder produces valid MOV HAP presets") {
     REQUIRE(hapPresetName(HapPreset::HapQ) == "HAP Q");
     REQUIRE(hapPresetFormat(HapPreset::HapQ) == "hap_q");
     REQUIRE(hapPresetFormat(HapPreset::Hap) == "hap");
+    REQUIRE(hapPresetName(HapPreset::HapAlpha) == "HAP Alpha");
+    REQUIRE(hapPresetFormat(HapPreset::HapAlpha) == "hap_alpha");
+    REQUIRE(makeHapOutputPath("C:/media/clip.mp4", HapPreset::HapAlpha) ==
+            "C:/media/clip_hap_alpha.mov");
     REQUIRE(makeHapOutputPath("C:/media/clip.mp4", HapPreset::HapQ) ==
             "C:/media/clip_hapq.mov");
     REQUIRE(makeHapOutputPath("C:/media/clip.mp4", HapPreset::Hap) ==
@@ -641,7 +645,7 @@ TEST_CASE("Batch optimize presets build HAP, H.264 short-GOP and WAV 48k command
     CHECK(args.back() == "C:/out/part.wav");
 }
 
-TEST_CASE("Raw-frame HAP encode builder pipes BGRA frames into MOV HAP") {
+TEST_CASE("Raw-frame HAP encode builder pipes straight RGBA frames into MOV HAP") {
     REQUIRE(alignHapDimension(1920) == 1920);
     REQUIRE(alignHapDimension(1080) == 1080);
     REQUIRE(alignHapDimension(1921) == 1920);
@@ -665,7 +669,8 @@ TEST_CASE("Raw-frame HAP encode builder pipes BGRA frames into MOV HAP") {
         return *std::next(it);
     };
     REQUIRE(valueAfter("-f") == "rawvideo");
-    REQUIRE(have("bgra"));
+    REQUIRE(have("rgba"));
+    REQUIRE_FALSE(have("bgra"));
     REQUIRE(valueAfter("-s") == "1280x720");
     REQUIRE(valueAfter("-r") == "59.94");
     REQUIRE(valueAfter("-i") == "pipe:0");
@@ -677,7 +682,7 @@ TEST_CASE("Raw-frame HAP encode builder pipes BGRA frames into MOV HAP") {
     REQUIRE(outPix != args.rend());
     REQUIRE(*std::prev(outPix) == "rgba");
     REQUIRE(valueAfter("-threads") == "4");
-    REQUIRE(valueAfter("-vf") == "format=rgba");
+    REQUIRE_FALSE(have("-vf"));
     REQUIRE(args.back() == "C:/cache/clip.part.mov");
 
     options.preset = HapPreset::HapQ;
@@ -691,6 +696,13 @@ TEST_CASE("Raw-frame HAP encode builder pipes BGRA frames into MOV HAP") {
     REQUIRE(fpsIt != hapQ.end());
     REQUIRE(std::next(fpsIt) != hapQ.end());
     REQUIRE(*std::next(fpsIt) == "60");
+
+    options.preset = HapPreset::HapAlpha;
+    const auto hapAlpha = buildRawHapFfmpegArgs(options, "C:/cache/clip.part.mov");
+    const auto alphaFormat = std::find(hapAlpha.begin(), hapAlpha.end(), "-format");
+    REQUIRE(alphaFormat != hapAlpha.end());
+    REQUIRE(std::next(alphaFormat) != hapAlpha.end());
+    REQUIRE(*std::next(alphaFormat) == "hap_alpha");
 }
 
 TEST_CASE("HAP movie detection reads stsd sample entries, including moov at the end") {

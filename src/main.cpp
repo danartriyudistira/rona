@@ -32,6 +32,7 @@
 #include "extensions/source/source_size.h"
 #include "media/audio_pcm.h"
 #include "media/cook_job.h"
+#include "media/hap_convert.h"
 #include "nodes/core/node_graph.h"
 #include "rona/domain/cook.h"
 #include "rona/domain/model.h"
@@ -138,7 +139,31 @@ int runCookSmoke(QApplication& app) {
     rona::core::Clip clip;
     clip.id = 9001;
     clip.name = QStringLiteral("Cook Smoke").toStdString();
-    const rona::core::NodeGraph graph = rona::core::NodeGraph::createDefault();
+    // Transparent graph (a Shape circle over an empty canvas): verifies that both the cook
+    // renderer and the HAP Alpha encoder keep the alpha channel instead of a black matte.
+    rona::core::NodeGraph graph;
+    {
+        rona::core::NodeGraphNode shape;
+        shape.id = 1;
+        shape.type = "shape";
+        shape.x = 80.0f;
+        shape.y = 80.0f;
+        if (const rona::core::NodeTypeSpec* spec = rona::core::findNodeType("shape"))
+            shape.params = rona::core::defaultParams(*spec);
+        if (!shape.params.is_object()) shape.params = rona::core::json::object();
+        shape.params["shape"] = "circle";
+        shape.params["color"] = "#80FFD2";
+        shape.params["size"] = 0.5f;
+        rona::core::NodeGraphNode output;
+        output.id = 2;
+        output.type = "output";
+        output.x = 360.0f;
+        output.y = 80.0f;
+        if (const rona::core::NodeTypeSpec* spec = rona::core::findNodeType("output"))
+            output.params = rona::core::defaultParams(*spec);
+        graph.nodes = {shape, output};
+        graph.cables = {rona::core::NodeGraphCable{1, "out", 2, "in"}};
+    }
     clip.source = rona::core::json{
         {"id", "rona_nodes"},
         {"type", "obs"},
@@ -171,6 +196,9 @@ int runCookSmoke(QApplication& app) {
     bool finished = false;
     bool ok = false;
     bool hap = false;
+    bool alphaOk = false;
+    int cornerAlpha = -1;
+    int centerAlpha = -1;
     int frames = 0;
     std::string error;
     std::string output;
@@ -195,6 +223,32 @@ int runCookSmoke(QApplication& app) {
     if (ok && !output.empty()) {
         hap = syntetika::media::isHapMovieFile(output);
         frames = static_cast<int>(meta.frames);
+        // Decode the first frame back to RGBA and check the transparent corner vs opaque
+        // circle centre. A black-matte/opaque HAP output fails here.
+        const QString ffmpeg = rona::media::HapConvertJob::ffmpegExecutable();
+        if (!ffmpeg.isEmpty() && QFileInfo::exists(ffmpeg)) {
+            QProcess decode;
+            decode.start(ffmpeg, QStringList{QStringLiteral("-hide_banner"),
+                                             QStringLiteral("-loglevel"), QStringLiteral("error"),
+                                             QStringLiteral("-i"),
+                                             QString::fromStdString(output),
+                                             QStringLiteral("-frames:v"), QStringLiteral("1"),
+                                             QStringLiteral("-f"), QStringLiteral("rawvideo"),
+                                             QStringLiteral("-pix_fmt"), QStringLiteral("rgba"),
+                                             QStringLiteral("-")});
+            if (decode.waitForStarted(10000) && decode.waitForFinished(30000) &&
+                decode.exitStatus() == QProcess::NormalExit && decode.exitCode() == 0) {
+                const QByteArray raw = decode.readAllStandardOutput();
+                const int w = static_cast<int>(meta.width);
+                const int h = static_cast<int>(meta.height);
+                if (w > 0 && h > 0 && raw.size() >= w * h * 4) {
+                    const auto* px = reinterpret_cast<const unsigned char*>(raw.constData());
+                    cornerAlpha = px[3];
+                    centerAlpha = px[(static_cast<size_t>(h / 2) * w + w / 2) * 4 + 3];
+                    alphaOk = cornerAlpha == 0 && centerAlpha >= 200;
+                }
+            }
+        }
     }
     if (ok && qEnvironmentVariableIsSet("RONA_COOK_SMOKE_WRITE_PROJECT")) {
         rona::core::Composition comp = rona::core::Composition::create_default();
@@ -206,12 +260,13 @@ int runCookSmoke(QApplication& app) {
         std::fprintf(stderr, "rona-cook: wrote smoke project %s ok=%d\n",
                      smokeProjectPath.c_str(), saved.ok ? 1 : 0);
     }
-    std::printf("rona: cook smoke ok=%d hap=%d frames=%d width=%d height=%d output=%s%s%s\n",
-                ok ? 1 : 0, hap ? 1 : 0, frames, meta.width, meta.height,
-                output.empty() ? "-" : output.c_str(), error.empty() ? "" : " error=",
-                error.empty() ? "" : error.c_str());
+    std::printf("rona: cook smoke ok=%d hap=%d alpha=%d corner_a=%d center_a=%d frames=%d "
+                "width=%d height=%d output=%s%s%s\n",
+                ok ? 1 : 0, hap ? 1 : 0, alphaOk ? 1 : 0, cornerAlpha, centerAlpha, frames,
+                meta.width, meta.height, output.empty() ? "-" : output.c_str(),
+                error.empty() ? "" : " error=", error.empty() ? "" : error.c_str());
     std::fflush(stdout);
-    return (ok && hap && frames == 15) ? 0 : 1;
+    return (ok && hap && alphaOk && frames == 15) ? 0 : 1;
 }
 
 /// Offline audio-only cook check: a pure MIDI clip rendered through the built-in

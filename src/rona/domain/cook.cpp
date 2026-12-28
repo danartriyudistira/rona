@@ -311,6 +311,13 @@ CookRecipe cookRecipeFromMeta(const CookMeta& meta) {
     if (std::isfinite(meta.baked_bpm) && meta.baked_bpm > 0.0) recipe.bpm = meta.baked_bpm;
     if (meta.length_ticks > 0) recipe.length_ticks = meta.length_ticks;
     if (!meta.codec.empty()) recipe.codec = meta.codec;
+    // Visual cooks from before the HAP Alpha switch stored "hap"/"hapq" (opaque, black
+    // background). Map those legacy recipes to "hap_alpha" so the recomputed key no longer
+    // matches the opaque cached file: status becomes NeedsRecook and runtime falls back to
+    // the live graph until the user clicks Recook. Audio-only cooks have no codec output and
+    // keep their legacy key (meta.file is empty).
+    if (!meta.file.empty() && (recipe.codec == "hap" || recipe.codec == "hapq"))
+        recipe.codec = "hap_alpha";
     recipe.audio_context_hash = meta.audio_context_hash;
     return recipe;
 }

@@ -14,8 +14,8 @@
 >   `installer/windows/Rona.iss`, `scripts/package-release*.ps1`, `update_checker`, `project.cpp`,
 >   README) dan **jangan membuat tag/GitHub Release baru** selama pengembangan **v0.3.0 Timeline**
 >   belum selesai dan disetujui bersama.
-> - Untuk Windows, cukup selesaikan satu paket terakhir: build dari commit **`e336e84`**
->   (`v0.2.10`) lalu unggah **`Rona-v0.2.10-win64-setup.exe` + `.sha256`** ke release `v0.2.10`
+> - Untuk Windows, cukup selesaikan satu paket terakhir: build dari **`main` terbaru** (`v0.2.10` + perbaikan Freeze/Cook HAP Alpha
+>   setelah `e336e84`) lalu unggah **`Rona-v0.2.10-win64-setup.exe` + `.sha256`** ke release `v0.2.10`
 >   (`git pull` → `.\scripts\release-windows.ps1 -Upload`). Setelah itu **bekukan rilis**.
 > - Pekerjaan berikutnya adalah **v0.3.0 mengikuti `docs/roadmap-v0.3-timeline.md`**. Semua
 >   perubahan Timeline dibangun di atas versi `0.2.10` (tanpa bump versi) dan **UI/workflow
@@ -180,3 +180,20 @@ Yang masih perlu dilakukan divisi Windows:
 - Windows: sinkronkan perubahan ini (shared code di `main_window.cpp`), rebuild ZIP
   installer `Rona-v0.2.10-win64-setup.exe` + updater helper; uji toggle MIDI DAW dan layout lama.
 
+## 9. Freeze/Cook — output HAP Alpha (transparency fix, setelah v0.2.10)
+
+- **Gejala di Windows:** hasil Freeze & Cook berlatar hitam opaque karena pipeline cook
+  lama mem-flatten frame ke hitam (`NodeGraphFrameRenderer::render`) dan encoder memakai
+  `hap_q`/`hap` (opaque). Diperbaiki lintas platform di `main` (tanpa bump versi; tetap
+  `0.2.10`):
+  - `NodeGraphFrameRenderer::render()` mempertahankan alpha (tidak `fill(Qt::black)`).
+  - `CookJob` mengonversi frame ke `QImage::Format_RGBA8888` (straight alpha) dan selalu
+    memakai **HAP Alpha** (`-format hap_alpha`, fourcc `Hap5`); `CookMeta.codec =
+    "hap_alpha"`.
+  - `cookRecipeFromMeta()` memetakan resep visual lama `"hap"`/`"hapq"` ke `"hap_alpha"`
+    sehingga cook opaque lama menjadi **NeedsRecook** (runtime fallback ke graph live)
+    sampai di-`Recook`.
+  - `RONA_COOK_SMOKE=1` kini juga men-decode frame pertama via FFmpeg dan memverifikasi
+    `corner_a=0`, `center_a>=200` (alpha=1).
+- Tim Windows: pastikan build `Rona-v0.2.10-win64-setup.exe` diambil dari `main` setelah
+  commit perbaikan ini; uji Freeze clip transparan (PNG/Shape/3D) di atas layer lain.

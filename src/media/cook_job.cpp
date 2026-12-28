@@ -417,7 +417,10 @@ void CookJob::run() {
         return;
     }
 
-    const std::string normalizedCodec = lowerCopy(recipe.codec) == "hap" ? "hap" : "hapq";
+    // Visual cooks always preserve transparency: FFmpeg's HAP encoder has an alpha-capable
+    // variant (hap_alpha, DXT5+HapA) but no alpha-capable HAP Q variant. Legacy recipes
+    // ("hapq"/"hap") are normalized to hap_alpha so Recook invalidates opaque old cooks.
+    const std::string normalizedCodec = "hap_alpha";
     core::Clip resolvedClip = clip;
     resolveClipRelativeAssets(resolvedClip, request_.projectDir);
     const core::CookCapabilities caps =
@@ -568,11 +571,14 @@ void CookJob::run() {
         const double fps = hashedRecipe.fps > 0.0 ? hashedRecipe.fps : 60.0;
         render::NodeGraphFrameRenderer renderer;
         auto normalizeFrame = [&](QImage& image) {
+            // Scale in premultiplied space (correct alpha edges), then hand FFmpeg straight
+            // RGBA bytes for HAP Alpha encoding (the decoder outputs straight alpha).
             if (image.format() != QImage::Format_ARGB32_Premultiplied)
                 image = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
             if (image.width() != width || image.height() != height)
                 image = image.scaled(width, height, Qt::IgnoreAspectRatio,
                                      Qt::SmoothTransformation);
+            image = image.convertToFormat(QImage::Format_RGBA8888);
         };
         QImage firstFrame;
         bool hasVisual = renderer.render(compiled, 1, 0.0, 0.0, width, height, firstFrame);
@@ -593,8 +599,7 @@ void CookJob::run() {
             encode.width = width;
             encode.height = height;
             encode.fps = fps;
-            encode.preset = normalizedCodec == "hap" ? syntetika::media::HapPreset::Hap
-                                                     : syntetika::media::HapPreset::HapQ;
+            encode.preset = syntetika::media::HapPreset::HapAlpha;
             encode.threads = 2;
             const std::vector<std::string> rawArgs =
                 syntetika::media::buildRawHapFfmpegArgs(encode, tempPath);

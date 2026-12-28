@@ -22,8 +22,8 @@ public:
     NodeGraphFrameRenderer& operator=(const NodeGraphFrameRenderer&) = delete;
 
     /// Renders the final graph output (same visual pipeline as `rona_nodes`, without
-    /// per-node card images) flattened over black. Returns false when no visual output
-    /// was produced.
+    /// per-node card images) with transparency preserved (ARGB32_Premultiplied, no black
+    /// flood) for HAP Alpha cooking. Returns false when no visual output was produced.
     bool render(const core::CompiledGraph& compiled, uint64_t graphVersion, double time,
                 double beat, int width, int height, QImage& output);
 

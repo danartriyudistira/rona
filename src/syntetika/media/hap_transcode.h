@@ -5,10 +5,11 @@
 
 namespace syntetika::media {
 
-/// HAP still-frame variants supported by the Convert to HAP action.
+/// HAP variants supported by Convert to HAP and Freeze/Cook.
 enum class HapPreset {
-    HapQ = 0, ///< DXT5-YCoCg, higher quality (recommended)
-    Hap = 1,  ///< DXT1, smaller/faster
+    HapQ = 0,      ///< DXT5-YCoCg, higher quality, opaque (recommended for opaque media)
+    Hap = 1,       ///< DXT1, smaller/faster, opaque
+    HapAlpha = 2,  ///< DXT5 with alpha (HapA), preserves transparency (used by Freeze/Cook)
 };
 
 /// Inputs for an offline HAP transcode. Paths are filesystem paths; the command builder is
@@ -31,26 +32,28 @@ bool isHapVideoPath(const std::string& path);
 /// files with `moov` at the start or the end are both detected.
 bool isHapMovieFile(const std::string& path);
 
-/// Display/CLI-safe name of the preset ("HAP Q" / "HAP").
+/// Display/CLI-safe name of the preset ("HAP Q" / "HAP" / "HAP Alpha").
 std::string hapPresetName(HapPreset preset);
 
-/// FFmpeg `-format` value for the HAP encoder ("hap_q" / "hap").
+/// FFmpeg `-format` value for the HAP encoder ("hap_q" / "hap" / "hap_alpha").
 std::string hapPresetFormat(HapPreset preset);
 
 /// Rounds a raw-frame cook dimension into the valid HAP range (16..4096, multiple of 4).
 int alignHapDimension(int value);
 
-/// Inputs for encoding already-rendered BGRA frames piped through FFmpeg stdin.
+/// Inputs for encoding already-rendered straight-alpha RGBA frames (QImage RGBA8888)
+/// piped through FFmpeg stdin.
 struct RawHapEncodeOptions {
     int width = 1920;
     int height = 1080;
     double fps = 60.0;
-    HapPreset preset = HapPreset::HapQ;
+    HapPreset preset = HapPreset::HapAlpha;
     int threads = 2;
 };
 
-/// Builds FFmpeg arguments for raw BGRA frames piped on stdin (`-f rawvideo -i pipe:0`)
-/// into MOV + HAP. No audio track is written; the caller closes stdin to end the stream.
+/// Builds FFmpeg arguments for raw RGBA (straight alpha) frames piped on stdin
+/// (`-f rawvideo -pix_fmt rgba -i pipe:0`) into MOV + HAP. Use HapPreset::HapAlpha to keep
+/// transparency. No audio track is written; the caller closes stdin to end the stream.
 std::vector<std::string> buildRawHapFfmpegArgs(const RawHapEncodeOptions& options,
                                                const std::string& temporaryOutputPath);
 

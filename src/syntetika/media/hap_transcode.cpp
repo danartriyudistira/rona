@@ -130,11 +130,21 @@ bool isHapVideoPath(const std::string& path) {
 }
 
 std::string hapPresetName(HapPreset preset) {
-    return preset == HapPreset::HapQ ? "HAP Q" : "HAP";
+    switch (preset) {
+        case HapPreset::HapQ: return "HAP Q";
+        case HapPreset::HapAlpha: return "HAP Alpha";
+        case HapPreset::Hap:
+        default: return "HAP";
+    }
 }
 
 std::string hapPresetFormat(HapPreset preset) {
-    return preset == HapPreset::HapQ ? "hap_q" : "hap";
+    switch (preset) {
+        case HapPreset::HapQ: return "hap_q";
+        case HapPreset::HapAlpha: return "hap_alpha";
+        case HapPreset::Hap:
+        default: return "hap";
+    }
 }
 
 int alignHapDimension(int value) {
@@ -168,7 +178,9 @@ std::string makeHapOutputPath(const std::string& inputPath, HapPreset preset) {
         sep == std::string::npos ? inputPath : inputPath.substr(sep + 1);
     const size_t dot = name.find_last_of('.');
     const std::string stem = dot == std::string::npos || dot == 0 ? name : name.substr(0, dot);
-    const std::string suffix = preset == HapPreset::HapQ ? "_hapq" : "_hap";
+    const std::string suffix = preset == HapPreset::HapQ      ? "_hapq"
+                               : preset == HapPreset::HapAlpha ? "_hap_alpha"
+                                                               : "_hap";
     return dir + stem + suffix + ".mov";
 }
 
@@ -221,7 +233,7 @@ std::vector<std::string> buildRawHapFfmpegArgs(const RawHapEncodeOptions& option
         "-f",
         "rawvideo",
         "-pix_fmt",
-        "bgra",
+        "rgba",
         "-s",
         std::to_string(width) + "x" + std::to_string(height),
         "-r",
@@ -229,8 +241,6 @@ std::vector<std::string> buildRawHapFfmpegArgs(const RawHapEncodeOptions& option
         "-i",
         "pipe:0",
         "-an",
-        "-vf",
-        "format=rgba",
         "-c:v",
         "hap",
         "-format",

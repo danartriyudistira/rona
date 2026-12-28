@@ -2116,3 +2116,27 @@ TEST_CASE("Failed atomic file replace keeps the previous file intact") {
     fs::remove_all(dir, ec);
 }
 
+TEST_CASE("Legacy opaque HAP cooks are remapped to HAP Alpha for recook") {
+    using namespace rona::core;
+    CookMeta visual;
+    visual.enabled = true;
+    visual.file = "42-0123456789abcdef.mov";
+    visual.width = 1280;
+    visual.height = 720;
+    visual.fps = 60.0;
+    visual.cook_key = "0123456789abcdef";
+    visual.codec = "hapq";
+    CHECK(cookRecipeFromMeta(visual).codec == "hap_alpha");
+    visual.codec = "hap";
+    CHECK(cookRecipeFromMeta(visual).codec == "hap_alpha");
+    visual.codec = "hap_alpha";
+    CHECK(cookRecipeFromMeta(visual).codec == "hap_alpha");
+
+    // Audio-only legacy cooks have no video output and keep their recipe codec/key.
+    CookMeta audio = visual;
+    audio.file.clear();
+    audio.has_audio = true;
+    audio.audio_file = "42-0123456789abcdef.f32";
+    audio.codec = "hapq";
+    CHECK(cookRecipeFromMeta(audio).codec == "hapq");
+}

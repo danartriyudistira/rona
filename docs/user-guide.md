@@ -346,8 +346,11 @@ downscale, audio bukan 48 kHz, atau media missing.
 Freeze merender output berat clip sekali ke cache lalu memutarnya kembali saat live tanpa
 mengevaluasi graph/instrumen tiap frame:
 
-- **Visual**: node graph visual (glTF + 3D + SVG + text + drop shadow) dibake ke file HAP
-  (`<clipId>-<key>.mov`) di cache.
+- **Visual**: node graph visual (glTF + 3D + SVG + text + drop shadow) dibake ke file
+  **HAP Alpha** (`<clipId>-<key>.mov`, fourcc `Hap5`, alpha DXT5) di cache sehingga
+  background transparan clip tetap transparan saat diputar di atas layer lain (tidak lagi
+  menjadi hitam opaque). Clip lama yang di-cook sebelum perubahan ini berstatus
+  **Needs Recook** dan otomatis fallback ke graph live sampai klik **Recook**.
 - **Audio**: node graph audio (`audio_output`), MIDI clip + Layer Instrument (internal
   synth/drum atau VST), dan Clip Instrument dibake ke sidecar PCM 48 kHz stereo
   (`<clipId>-<key>.f32`). Clip bisa visual saja, audio saja, atau keduanya.

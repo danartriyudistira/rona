@@ -14614,7 +14614,7 @@ core::CookRecipe MainWindow::defaultCookRecipeForClip(const core::Clip& clip) co
     }
     beats = std::clamp(beats, 1.0, 64.0);
     recipe.length_ticks = static_cast<int64_t>(std::llround(beats * core::kTimelinePpq));
-    recipe.codec = "hapq";
+    recipe.codec = "hap_alpha"; // visual cooks preserve transparency (HAP Alpha)
     return recipe;
 }
 
