@@ -1442,14 +1442,35 @@ TEST_CASE("Dropped glTF becomes a valid 3D node composition clip") {
     CHECK(hasNode("output"));
     const NodeGraphNode* gltf = nullptr;
     const NodeGraphNode* transform = nullptr;
+    const NodeGraphNode* geo = nullptr;
+    const NodeGraphNode* render3d = nullptr;
     for (const NodeGraphNode& node : graph.nodes) {
         if (node.type == "gltf_mesh") gltf = &node;
         if (node.type == "transform") transform = &node;
+        if (node.type == "geo3d") geo = &node;
+        if (node.type == "render3d") render3d = &node;
     }
     REQUIRE(gltf != nullptr);
     REQUIRE(transform != nullptr);
+    REQUIRE(geo != nullptr);
+    REQUIRE(render3d != nullptr);
     CHECK(gltf->params.value("path", std::string()) == "C:/Assets/Hero.glb");
     CHECK(transform->data.value("clip_transform", false));
+    // Dropped glTF clips default to a transparent background (composite over layers).
+    CHECK(render3d->params.value("clear_alpha", 1.0f) == 0.0f);
+    CHECK(render3d->params.value("clear_color", std::string()) == "#000000");
+    CHECK_FALSE(render3d->params.value("environment_background", true));
+    // The 3D object transform (location / rotation / scale) is published as clip-panel
+    // sliders via exposed graph pins.
+    auto exposedOnNode = [&](uint32_t nodeId, const char* key) {
+        return std::any_of(graph.exposed.begin(), graph.exposed.end(),
+                           [&](const NodeGraphExposed& exp) {
+                               return exp.node == nodeId && exp.key == key;
+                           });
+    };
+    for (const char* key : {"pos_x", "pos_y", "pos_z", "rot_x", "rot_y", "rot_z", "scale",
+                            "scale_x", "scale_y", "scale_z"})
+        CHECK(exposedOnNode(geo->id, key));
 
     auto connected = [&](const std::string& fromType, const char* fromPort,
                          const std::string& toType, const char* toPort) {

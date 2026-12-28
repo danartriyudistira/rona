@@ -27,6 +27,17 @@ namespace rona::ui {
 class NodeCanvas;
 class SearchPalette;
 
+/// Opens the standalone interactive 3D camera / light view for `nodeId` in a graph owned
+/// by the caller (e.g. the Clip panel's Open Camera View button). `readGraph` supplies the
+/// current root graph for the live preview, `readNodeParams`/`writeNodeParams` read and
+/// edit a node's params JSON, and `editGroup` brackets undo steps while dragging.
+QDialog* openScene3DEditorDialog(
+    QWidget* parent, bool camera, uint32_t nodeId,
+    std::function<core::NodeGraph()> readGraph,
+    std::function<core::json(uint32_t)> readNodeParams,
+    std::function<void(uint32_t, const core::json&)> writeNodeParams,
+    std::function<void(bool)> editGroup);
+
 /// Floating node editor for one `rona_nodes` clip. Edits a local graph and reports every
 /// change through a callback; the host writes it into the clip and the live source.
 class NodeEditorWindow : public QDialog {

@@ -82,8 +82,11 @@ Clip makeGltf3DClip(const std::string& assetPath, uint32_t width, uint32_t heigh
     setParam(graph, kFillLight, "pos_z", 2.2f);
 
     makeNode(graph, kRender, "render3d", 640.0f, 150.0f);
-    setParam(graph, kRender, "clear_color", std::string("#05070A"));
-    setParam(graph, kRender, "clear_alpha", 1.0f);
+    // Transparent background by default: the 3D object composites over the composition
+    // / layer below instead of carrying an opaque dark plate.
+    setParam(graph, kRender, "clear_color", std::string("#000000"));
+    setParam(graph, kRender, "clear_alpha", 0.0f);
+    setParam(graph, kRender, "environment_background", false);
     setParam(graph, kRender, "ambient", 0.22f);
     setParam(graph, kRender, "exposure", 1.05f);
     setParam(graph, kRender, "shadows", true);
@@ -110,6 +113,12 @@ Clip makeGltf3DClip(const std::string& assetPath, uint32_t width, uint32_t heigh
     graph.setExposed(kGltf, "animation", true);
     graph.setExposed(kGltf, "emission", true);
     graph.setExposed(kRender, "exposure", true);
+    // Publish the 3D object's full transform (location, rotation, scale) as Clip panel
+    // sliders so the dropped glTF can be positioned without opening the Node Editor.
+    for (const char* key : {"pos_x", "pos_y", "pos_z", "rot_x", "rot_y", "rot_z",
+                            "scale", "scale_x", "scale_y", "scale_z"}) {
+        graph.setExposed(kGeo, key, true);
+    }
 
     json settings{{"graph", graph.toJson()},
                   {"width", width},

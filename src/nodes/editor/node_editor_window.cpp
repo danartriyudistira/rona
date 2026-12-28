@@ -7094,6 +7094,50 @@ private:
 
 } // namespace
 
+QDialog* openScene3DEditorDialog(
+    QWidget* parent, bool camera, uint32_t nodeId,
+    std::function<core::NodeGraph()> readGraph,
+    std::function<core::json(uint32_t)> readNodeParams,
+    std::function<void(uint32_t, const core::json&)> writeNodeParams,
+    std::function<void(bool)> editGroup) {
+    static uint64_t previewVersion = 0;
+    Scene3DEditorDialog::Callbacks cb;
+    cb.readParams = [readNodeParams, nodeId]() -> core::json {
+        if (readNodeParams) return readNodeParams(nodeId);
+        return core::json::object();
+    };
+    cb.writeParams = [writeNodeParams, nodeId](const core::json& params) {
+        if (writeNodeParams) writeNodeParams(nodeId, params);
+    };
+    cb.editGroup = std::move(editGroup);
+    cb.renderScene = [readGraph, nodeId](int w, int h, double time,
+                                         render::Preview3DScene& scene) -> QImage {
+        QImage image;
+        scene = render::Preview3DScene{};
+        if (!readGraph) return image;
+        const core::NodeGraph graph = readGraph();
+        core::CompiledGraph compiled;
+        std::string error;
+        if (!core::compileNodeGraph(graph, compiled, &error)) return image;
+        uint32_t preferred = 0;
+        for (const core::NodeGraphCable& cable : graph.cables) {
+            if (cable.from != nodeId) continue;
+            const core::NodeGraphNode* target = graph.findNode(cable.to);
+            if (target && target->type == "render3d") {
+                preferred = target->id;
+                break;
+            }
+        }
+        if (!render::renderScene3DPreview(compiled, ++previewVersion, time, time * 2.0, w, h,
+                                          preferred, image, scene))
+            return QImage();
+        return image;
+    };
+    return new Scene3DEditorDialog(
+        camera ? Scene3DEditorDialog::Mode::Camera : Scene3DEditorDialog::Mode::Light, nodeId,
+        std::move(cb), parent);
+}
+
 NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent)
     : QDialog(parent) {
     setWindowTitle(QStringLiteral("Rona Nodes"));

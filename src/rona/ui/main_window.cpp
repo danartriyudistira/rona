@@ -15598,6 +15598,205 @@ void MainWindow::syncConvertedClipGraphsLocked() {
                 if (slot) syncLegacy(*slot);
 }
 
+namespace {
+
+/// Node graph currently rendered by a clip: the rona_nodes source graph for legacy hybrid
+/// clips (matching openNodeEditor), otherwise the ClipGraph graph when present.
+core::NodeGraph clipCanonicalNodeGraph(const core::Clip& clip) {
+    core::NodeGraph graph;
+    const std::string sourceId = clip.source.value("id", std::string());
+    const bool hasSettings = clip.source.contains("settings") &&
+                             clip.source["settings"].is_object();
+    const bool sourceGraphCanonical =
+        sourceId == "rona_nodes" && hasSettings &&
+        clip.source["settings"].contains("graph") && !core::clipGraphUsesNodeVisuals(clip);
+    if (!sourceGraphCanonical && clip.clip_graph && core::clipHasSplitMediaGraph(clip) &&
+        clip.clip_graph->kind == "clip_graph")
+        return clip.clip_graph->graph;
+    if (hasSettings) {
+        const core::json& settings = clip.source["settings"];
+        if (settings.contains("graph")) {
+            if (settings["graph"].is_object()) {
+                graph = core::NodeGraph::fromJson(settings["graph"]);
+            } else if (settings["graph"].is_string()) {
+                const core::json parsed =
+                    core::json::parse(settings["graph"].get<std::string>(), nullptr, false);
+                if (!parsed.is_discarded()) graph = core::NodeGraph::fromJson(parsed);
+            }
+        }
+    }
+    if (graph.nodes.empty() && clip.clip_graph && core::clipHasSplitMediaGraph(clip) &&
+        clip.clip_graph->kind == "clip_graph")
+        graph = clip.clip_graph->graph;
+    return graph;
+}
+
+/// First camera3d node of a graph, preferring the one actually wired into render3d.camera.
+uint32_t clipCameraNodeId(const core::NodeGraph& graph) {
+    for (const core::NodeGraphCable& cable : graph.cables) {
+        if (cable.to_port != "camera") continue;
+        const core::NodeGraphNode* from = graph.findNode(cable.from);
+        const core::NodeGraphNode* to = graph.findNode(cable.to);
+        if (from && from->type == "camera3d" && to && to->type == "render3d") return from->id;
+    }
+    for (const core::NodeGraphNode& node : graph.nodes)
+        if (node.type == "camera3d") return node.id;
+    return 0;
+}
+
+} // namespace
+
+bool MainWindow::mutateClipNodeGraph(int layer, int column,
+                                     const std::function<void(core::NodeGraph&)>& mutate) {
+    // Graph edits for exposed (pinned) parameters and 3D editor drags. rona_nodes source
+    // clips keep their graph in source.settings.graph and receive a full rona_nodes
+    // SourceUpdate; split ClipGraph clips mutate clip.clip_graph->graph and push a
+    // lightweight param_patch when the graph renders through rona_nodes.
+    uint64_t clipId = 0;
+    core::json settingsOut;
+    bool sendFullSourceUpdate = false;
+    bool sendParamPatch = false;
+    std::string patchText;
+    int width = comp_.width;
+    int height = comp_.height;
+    int speedPercent = 100;
+    double bpm = comp_.bpm;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return false;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+            return false;
+        core::Clip& target = *clips[column];
+        clipId = target.id;
+        if (target.clip_graph && core::clipHasSplitMediaGraph(target) &&
+            target.clip_graph->kind == "clip_graph") {
+            const core::NodeGraph beforeGraph = target.clip_graph->graph;
+            mutate(target.clip_graph->graph);
+            core::syncClipFromClipGraph(target);
+            if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
+                mix_.preview.clip = target;
+            if (core::clipGraphUsesNodeVisuals(target)) {
+                const std::string changed =
+                    nodeParamPatchBetween(beforeGraph, target.clip_graph->graph);
+                if (!changed.empty()) {
+                    patchText = changed;
+                    sendParamPatch = true;
+                }
+            }
+            if (target.source.contains("settings") && target.source["settings"].is_object()) {
+                width = target.source["settings"].value("width", comp_.width);
+                height = target.source["settings"].value("height", comp_.height);
+            }
+            speedPercent = core::clipSpeedPercent(target, comp_.bpm);
+            bpm = comp_.bpm;
+        } else {
+            core::json current =
+                target.source.contains("settings") && target.source["settings"].is_object()
+                    ? target.source["settings"]
+                    : core::json::object();
+            core::NodeGraph live;
+            if (current.contains("graph")) {
+                if (current["graph"].is_object()) {
+                    live = core::NodeGraph::fromJson(current["graph"]);
+                } else if (current["graph"].is_string()) {
+                    const core::json parsed =
+                        core::json::parse(current["graph"].get<std::string>(), nullptr, false);
+                    if (!parsed.is_discarded()) live = core::NodeGraph::fromJson(parsed);
+                }
+            }
+            mutate(live);
+            current["graph"] = live.toJson();
+            current["bpm"] = comp_.bpm;
+            target.source["settings"] = current;
+            settingsOut = current;
+            // Keep the Clip transform mirror synced when the canonical Transform node's
+            // exposed sliders are edited from the Clip panel.
+            core::syncClipTransformFromNode(target);
+            if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
+                mix_.preview.clip = target;
+            sendFullSourceUpdate = true;
+        }
+    }
+    if (sendParamPatch) {
+        core::json settings = core::json::object();
+        settings["param_patch"] = patchText;
+        settings["width"] = width;
+        settings["height"] = height;
+        settings["speed_percent"] = speedPercent;
+        settings["bpm"] = bpm;
+        render::SourceUpdate update;
+        update.clip_id = clipId;
+        update.id = "rona_nodes";
+        update.settings = std::move(settings);
+        render::sendSourceUpdate(mix_, std::move(update));
+    } else if (sendFullSourceUpdate) {
+        render::SourceUpdate update;
+        update.clip_id = clipId;
+        update.id = "rona_nodes";
+        update.settings = std::move(settingsOut);
+        render::sendSourceUpdate(mix_, std::move(update));
+    }
+    applyPreviewSource();
+    return true;
+}
+
+void MainWindow::openClipCameraView(int layer, int column) {
+    uint32_t cameraId = 0;
+    uint64_t clipId = 0;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        const core::Clip& clip = *clips[column];
+        clipId = clip.id;
+        cameraId = clipCameraNodeId(clipCanonicalNodeGraph(clip));
+    }
+    if (clipId == 0 || cameraId == 0) return;
+    if (clipCameraView_) clipCameraView_->close();
+    auto graphForClip = [this, layer, column, clipId]() -> core::NodeGraph {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return {};
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return {};
+        const core::Clip& clip = *clips[column];
+        if (clip.id != clipId) return {};
+        return clipCanonicalNodeGraph(clip);
+    };
+    QDialog* dialog = rona::ui::openScene3DEditorDialog(
+        this, true, cameraId, graphForClip,
+        [graphForClip](uint32_t nodeId) -> core::json {
+            const core::NodeGraph graph = graphForClip();
+            const core::NodeGraphNode* node = graph.findNode(nodeId);
+            return node && node->params.is_object() ? node->params : core::json::object();
+        },
+        [this, layer, column, clipId](uint32_t nodeId, const core::json& params) {
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+                auto& clips = comp_.layers[layer].clips;
+                if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
+                    return;
+                if (clips[column]->id != clipId) return;
+            }
+            mutateClipNodeGraph(layer, column, [nodeId, params](core::NodeGraph& graph) {
+                if (core::NodeGraphNode* node = graph.findNode(nodeId)) {
+                    if (!node->params.is_object()) node->params = core::json::object();
+                    node->params = params;
+                }
+            });
+        },
+        [](bool) {});
+    if (!dialog) return;
+    dialog->setAttribute(Qt::WA_DeleteOnClose, true);
+    clipCameraView_ = dialog;
+    connect(dialog, &QDialog::finished, this, [this] {
+        if (isVisible()) rebuildInspector();
+    });
+    dialog->show();
+}
+
 void MainWindow::openNodeEditor(int layer, int column) {
     core::NodeGraph graph;
     uint64_t clipId = 0;
@@ -19534,102 +19733,9 @@ void MainWindow::rebuildInspector() {
     auto buildPinnedParamControls = [this, layer, column, updateClipProps, &addRow](
                                         QVBoxLayout* paramBody, const core::Clip& clip,
                                         const core::NodeGraph& graph) -> int {
-        // Graph edits for exposed (pinned) parameters. rona_nodes source clips keep their
-        // graph in source.settings.graph and receive a full rona_nodes SourceUpdate; split
-        // ClipGraph clips mutate clip.clip_graph->graph and push a lightweight param_patch
-        // when the graph renders through rona_nodes (native media reads the node params each
-        // frame from the clip graph).
-        auto editGraph = [this, layer, column, updateClipProps](
+        auto editGraph = [this, layer, column](
                              const std::function<void(core::NodeGraph&)>& mutate) {
-            uint64_t clipId = 0;
-            core::json settingsOut;
-            bool sendFullSourceUpdate = false;
-            bool sendParamPatch = false;
-            std::string patchText;
-            int width = comp_.width;
-            int height = comp_.height;
-            int speedPercent = 100;
-            double bpm = comp_.bpm;
-            {
-                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-                if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
-                auto& clips = comp_.layers[layer].clips;
-                if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column])
-                    return;
-                core::Clip& target = *clips[column];
-                clipId = target.id;
-                if (target.clip_graph && core::clipHasSplitMediaGraph(target) &&
-                    target.clip_graph->kind == "clip_graph") {
-                    const core::NodeGraph beforeGraph = target.clip_graph->graph;
-                    mutate(target.clip_graph->graph);
-                    core::syncClipFromClipGraph(target);
-                    if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
-                        mix_.preview.clip = target;
-                    if (core::clipGraphUsesNodeVisuals(target)) {
-                        const std::string changed = nodeParamPatchBetween(
-                            beforeGraph, target.clip_graph->graph);
-                        if (!changed.empty()) {
-                            patchText = changed;
-                            sendParamPatch = true;
-                        }
-                    }
-                    if (target.source.contains("settings") &&
-                        target.source["settings"].is_object()) {
-                        width = target.source["settings"].value("width", comp_.width);
-                        height = target.source["settings"].value("height", comp_.height);
-                    }
-                    speedPercent = core::clipSpeedPercent(target, comp_.bpm);
-                    bpm = comp_.bpm;
-                } else {
-                    core::json current =
-                        target.source.contains("settings") &&
-                                target.source["settings"].is_object()
-                            ? target.source["settings"]
-                            : core::json::object();
-                    core::NodeGraph live;
-                    if (current.contains("graph")) {
-                        if (current["graph"].is_object()) {
-                            live = core::NodeGraph::fromJson(current["graph"]);
-                        } else if (current["graph"].is_string()) {
-                            const core::json parsed = core::json::parse(
-                                current["graph"].get<std::string>(), nullptr, false);
-                            if (!parsed.is_discarded())
-                                live = core::NodeGraph::fromJson(parsed);
-                        }
-                    }
-                    mutate(live);
-                    current["graph"] = live.toJson();
-                    current["bpm"] = comp_.bpm;
-                    target.source["settings"] = current;
-                    settingsOut = current;
-                    // Keep the Clip transform mirror synced when the canonical Transform
-                    // node's exposed sliders are edited from the Clip panel.
-                    core::syncClipTransformFromNode(target);
-                    if (previewCell_ && mix_.preview.clip && mix_.preview.clip->id == clipId)
-                        mix_.preview.clip = target;
-                    sendFullSourceUpdate = true;
-                }
-            }
-            if (sendParamPatch) {
-                core::json settings = core::json::object();
-                settings["param_patch"] = patchText;
-                settings["width"] = width;
-                settings["height"] = height;
-                settings["speed_percent"] = speedPercent;
-                settings["bpm"] = bpm;
-                render::SourceUpdate update;
-                update.clip_id = clipId;
-                update.id = "rona_nodes";
-                update.settings = std::move(settings);
-                render::sendSourceUpdate(mix_, std::move(update));
-            } else if (sendFullSourceUpdate) {
-                render::SourceUpdate update;
-                update.clip_id = clipId;
-                update.id = "rona_nodes";
-                update.settings = std::move(settingsOut);
-                render::sendSourceUpdate(mix_, std::move(update));
-            }
-            applyPreviewSource();
+            mutateClipNodeGraph(layer, column, mutate);
         };
         (void)updateClipProps;
         (void)graph;
@@ -19960,6 +20066,7 @@ void MainWindow::rebuildInspector() {
         }
         pinnedGraphReady = true;
     }
+    const bool clipHasCamera3D = pinnedGraphReady && clipCameraNodeId(pinnedGraph) != 0;
 
     // The Transform controls are built into the Transform card of the unified effect stack
     // below, so effects and Transform share one drag-reorderable pipeline.
@@ -20719,6 +20826,20 @@ void MainWindow::rebuildInspector() {
         connect(edit, &QPushButton::clicked, this,
                 [this, layer, column] { openNodeEditor(layer, column); });
         addRow(src, QStringLiteral("Graph"), edit);
+        auto* cameraViewButton = new QPushButton(QStringLiteral("Open Camera View..."),
+                                                 clipBody_);
+        cameraViewButton->setObjectName(QStringLiteral("openCameraViewButton"));
+        cameraViewButton->setEnabled(clipHasCamera3D);
+        cameraViewButton->setToolTip(
+            clipHasCamera3D
+                ? QStringLiteral("Open the interactive 3D camera view for this clip's "
+                                 "3D Camera node")
+                : QStringLiteral("This clip has no 3D Camera node"));
+        if (clipHasCamera3D) {
+            connect(cameraViewButton, &QPushButton::clicked, this,
+                    [this, layer, column] { openClipCameraView(layer, column); });
+        }
+        addRow(src, QStringLiteral("Camera"), cameraViewButton);
         auto* savePresetButton = new QPushButton(QStringLiteral("Save as preset..."),
                                                  clipBody_);
         savePresetButton->setMinimumHeight(27);
@@ -20777,6 +20898,20 @@ void MainWindow::rebuildInspector() {
         connect(edit, &QPushButton::clicked, this,
                 [this, layer, column] { openNodeEditor(layer, column); });
         src->addWidget(edit);
+        auto* cameraViewButton = new QPushButton(QStringLiteral("Open Camera View..."),
+                                                 clipBody_);
+        cameraViewButton->setObjectName(QStringLiteral("openCameraViewButton"));
+        cameraViewButton->setEnabled(clipHasCamera3D);
+        cameraViewButton->setToolTip(
+            clipHasCamera3D
+                ? QStringLiteral("Open the interactive 3D camera view for this clip's "
+                                 "3D Camera node")
+                : QStringLiteral("This clip has no 3D Camera node"));
+        if (clipHasCamera3D) {
+            connect(cameraViewButton, &QPushButton::clicked, this,
+                    [this, layer, column] { openClipCameraView(layer, column); });
+        }
+        src->addWidget(cameraViewButton);
     } else {
         addNote(src, QStringLiteral("No editor yet for %1")
                          .arg(sourceId.isEmpty() ? type : sourceId));

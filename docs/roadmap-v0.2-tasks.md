@@ -493,3 +493,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   tidak lagi memicu exception saat membuka project. Test **8620 assertions / 195 test cases**,
   `ctest` 2/2.
 
+- **glTF drop UX (28 Des):** `makeGltf3DClip()` kini default background transparan
+  (`render3d.clear_alpha = 0`, `clear_color = #000000`, `environment_background = false`)
+  sehingga objek 3D langsung menyatu di atas layer; seluruh transform `geo3d` (pos_x/y/z,
+  rot_x/y/z, scale, scale_x/y/z) di-expose sehingga muncul sebagai slider di Clip >
+  Parameters; Clip panel punya tombol **Open Camera View...** (aktif bila graph punya
+  `camera3d`) yang membuka dialog 3D Camera View interaktif tanpa perlu membuka Node Editor
+  lewat `openScene3DEditorDialog()` dan `MainWindow::mutateClipNodeGraph()`.
+

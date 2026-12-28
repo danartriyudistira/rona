@@ -365,6 +365,12 @@ private:
     /// virtual input sliders and the recorded mouse take.
     void openHtmlSettings(int layer, int column);
     void openNodeEditor(int layer, int column);
+    /// Mutates a clip's node graph (rona_nodes source graph or ClipGraph) and pushes the
+    /// change to the live source, including pinned-slider and 3D editor edits.
+    bool mutateClipNodeGraph(int layer, int column,
+                             const std::function<void(core::NodeGraph&)>& mutate);
+    /// Opens the interactive 3D Camera View dialog for the clip's camera3d node.
+    void openClipCameraView(int layer, int column);
     /// Converts a media clip into the optional node-composition bridge. Legacy clips are
     /// untouched until the user explicitly chooses this. Returns false when not eligible.
     bool convertClipToNode(int layer, int column);
@@ -893,6 +899,7 @@ private:
     std::vector<OutputWindow*> outputs_;
     QPointer<QDialog> outputsDialog_;
     QPointer<NodeEditorWindow> nodeEditor_;
+    QPointer<QDialog> clipCameraView_;
     QPointer<SplashScreen> aboutSplash_;
     uint64_t nodeEditorClipId_ = 0;
     bool nodeEditorRefreshPending_ = false;

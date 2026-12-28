@@ -45,8 +45,10 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
 1. Drag file video/audio/image ke cell kosong, atau klik kanan cell → `Add source`.
    Drag file `.glb` / `.gltf` ke cell (dari panel **Files** atau Finder/Explorer) untuk
    langsung membuat clip **node composition 3D**: `gltf_mesh → geo3d → camera3d + 2 light3d
-   + environment → render3d → transform → output` (material glTF tersambung, parameter
-   transform otomatis tampil di Clip > Parameters). Double-click file `.glb`/`.gltf` di
+   + environment → render3d → transform → output` (material glTF tersambung, background
+   transparan secara default, slider **3D Object** position/rotation/scale otomatis tampil
+   di Clip > Parameters, dan tombol **Open Camera View...** aktif di Clip panel untuk clip
+   yang memiliki node `camera3d`). Double-click file `.glb`/`.gltf` di
    panel Files juga menambahkan clip 3D ke sel kosong berikutnya.
 2. Klik thumbnail cell untuk trigger clip. Output muncul di Program monitor.
 3. Klik header kolom untuk trigger semua layer pada kolom itu.
