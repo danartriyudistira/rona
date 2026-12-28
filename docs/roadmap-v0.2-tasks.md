@@ -721,9 +721,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   duplicate auto-slot, delete, nudge, snap, marker, loop region draggable, ruler bar+detik,
   badge LOOP), shortcut `Space/C/S/M/L/F/+/−/Home/End/Ctrl+K/Ctrl+D/Del/panah/Esc`, dan
   `onTimelineEdit()` di MainWindow dengan satu gestur = satu undo step + refresh setelah
-  undo/redo. Default tetap `kTimelineFeatureEnabled=false` (v0.2.10 beku); untuk mencoba
-  set env `RONA_TIMELINE_UI=1`. Suite **9198 assertions / 217 test cases**, `ctest` 2/2,
-  release/theme/update smoke + app smoke dengan `RONA_TIMELINE_UI=1` lulus. Belum:
+  undo/redo. `kTimelineFeatureEnabled=true` (dock di-raise saat startup; `RONA_TIMELINE_UI=0`
+  menyembunyikan) agar langsung bisa dicoba; versi tetap 0.2.10 beku. Suite **9198
+  assertions / 217 test cases**, `ctest` 2/2, release/theme/update smoke lulus. Belum:
   command registry UI+MCP, Add scene to timeline, waveform/filmstrip blok, voice audio-block
   sync, rilis v0.3.0.
 

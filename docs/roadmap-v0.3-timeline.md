@@ -628,12 +628,13 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
 - **Verifikasi:** `rona-tests` **9198 assertions / 217 test cases** (termasuk batch edit
   atomik), `ctest` 2/2, release smoke + theme smoke + update smoke lulus, dan app smoke
   dengan `RONA_TIMELINE_UI=1` lulus (panel Timeline dibuat tanpa crash).
-- **Jalur uji lokal:** default tetap `kTimelineFeatureEnabled = false` (v0.2.10 beku, tanpa
-  bump/tag/rilis). Untuk mencoba UI Timeline tanpa mengubah default, jalankan dengan
-  environment `RONA_TIMELINE_UI=1`; dock Timeline muncul di area bawah (tab bersama
-  Dashboard) dan bisa dipakai drag Session → Timeline, Add at Playhead, scrub, move/trim/
-  split/duplicate/delete/nudge, marker, loop region, undo/redo, simpan/buka `.rona` (format
-  v3).
+- **Jalur uji lokal:** `kTimelineFeatureEnabled = true` agar dock Timeline langsung tampil
+  di area bawah (tab bersama Dashboard, di-`raise()` saat startup) untuk trial/evaluasi;
+  versi tetap `0.2.10` beku tanpa bump/tag/rilis. Set `RONA_TIMELINE_UI=0` untuk
+  menyembunyikannya sementara. Dock bisa dipakai drag Session → Timeline, Add at Playhead,
+  scrub, move/trim/split/duplicate/delete/nudge, marker, loop region, undo/redo, simpan/buka
+  `.rona` (format v3). Jalankan `run-rona.cmd` dari repo (bukan aplikasi v0.2.10 yang
+  terinstal) agar memakai `build-release\bin\64bit\rona.exe` terbaru.
 - **Belum (M4/M5 polish):** command registry internal UI+MCP, Add scene/column to timeline,
   waveform/filmstrip di blok, sinkronisasi voice audio-block, autosave/recovery Timeline
   khusus (sudah ikut autosave snapshot global), dan finalisasi rilis v0.3.0.

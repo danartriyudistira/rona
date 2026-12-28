@@ -178,16 +178,16 @@ namespace rona::ui {
 
 namespace fs = std::filesystem;
 
-/// Timeline UI stays hidden by default until end-to-end evaluation and approval (v0.2.10
-/// remains frozen). For a local trial run set RONA_TIMELINE_UI=1 to show the Timeline dock
-/// without changing the compiled default; flipping this flag still enables it permanently.
-constexpr bool kTimelineFeatureEnabled = false;
+/// Timeline M3/M4 UI is enabled for local trial/evaluation. Version metadata stays frozen at
+/// 0.2.10 until the workflow is approved; RONA_TIMELINE_UI=0 can temporarily hide it again.
+constexpr bool kTimelineFeatureEnabled = true;
 bool timelineUiEnabled() {
-    static const bool envEnabled = [] {
+    static const bool hiddenByEnv = [] {
         const QByteArray value = qgetenv("RONA_TIMELINE_UI").trimmed();
-        return value == "1" || value.compare("true", Qt::CaseInsensitive) == 0;
+        return value == "0" || value.compare("false", Qt::CaseInsensitive) == 0 ||
+               value.compare("off", Qt::CaseInsensitive) == 0;
     }();
-    return kTimelineFeatureEnabled || envEnabled;
+    return kTimelineFeatureEnabled && !hiddenByEnv;
 }
 
 /// Translucent top-level overlay that previews the exact dock rectangle a dragged panel
@@ -5185,6 +5185,7 @@ void MainWindow::buildUi() {
             if (dashboardDock_) tabifyDockWidget(dashboardDock_, timelineDock_);
         }
         timelineDock_->show();
+        timelineDock_->raise();
     }
     refreshTimelinePanel();
     // Docks now exist: apply the persisted MIDI DAW state (hide the MIDI Clip tab/menu item
