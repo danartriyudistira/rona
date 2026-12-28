@@ -329,6 +329,12 @@ bool syncClipTransformFromNode(Clip& clip);
 /// Writes the Clip transform mirror into the canonical Transform node params. Returns true
 /// when the node/graph changed.
 bool syncClipTransformNodeFromClip(Clip& clip);
+/// Applies a clip Resize mode (0 Fill, 1 Fit, 2 Stretch, 3 Original) as the clip's sole
+/// sizing rule: clears the explicit Resize box and manual scale/position/anchor, resets the
+/// bases of transform modulation channels (legacy `transform/*` and canonical Transform
+/// node `param/<nodeId>:*` channels), and syncs the ClipGraph / Transform node mirror so the
+/// node renderer sees the same fit.
+void applyClipFitMode(Clip& clip, int resizeMode);
 
 // --- Clip Graph v3 (canonical media + MIDI clip graph) -------------------------
 /// True when this clip kind is auto-represented by a ClipGraph: media video/audio clips

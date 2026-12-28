@@ -682,3 +682,14 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Windows (hanya terisi `Cmd+,` di macOS), sementara shortcut tombol toolbar sudah dihapus
   pada penyesuaian menu Edit. `Edit > Settings...` kini memakai fallback eksplisit `Ctrl+,`
   bila standard key kosong, dan tooltip tombol Settings menampilkan native shortcut.
+
+- **v0.2.10 — Perbaikan Fit clip to canvas (28 Des):** helper domain `core::applyClipFitMode`
+  dipakai tombol Fit header media card, tombol Fit baru di header Clip panel non-media,
+  tombol Fit footer preview, dan dropdown Resize (media Advanced + generik): membersihkan
+  Resize box/scale/pos/anchor serta me-reset base modulasi legacy `transform/*` **dan**
+  kanal Transform node `param/<nodeId>:*` (sebelumnya Fit tidak berefek setelah slider
+  Scale/Position di Clip > Parameters dipakai). `fillMediaParams` menyimpan `resize_mode`,
+  `box_width`, `box_height` pada lane `media.video`; renderer node visual kini menghormati
+  Fill/Fit/Stretch/Original/box (sebelumnya selalu cover). Test regresi baru di
+  `tests/core_model_test.cpp`; suite 9091 assertions / 212 test cases.
+

@@ -139,6 +139,12 @@ void fillMediaParams(NodeGraphNode& node, const Clip& clip, const std::string& a
         if (!node.params.contains("muted")) node.params["muted"] = false;
     } else {
         node.params["opacity"] = clip.opacity;
+        // Clip-level base size for node-rendered media.video lanes (Fill/Fit/Stretch/Original
+        // plus the optional explicit Resize box). Kept on the node so the graph renderer
+        // honours the Clip panel Fit/Resize controls when visual effect nodes are present.
+        node.params["resize_mode"] = clip.resize_mode;
+        node.params["box_width"] = clip.width;
+        node.params["box_height"] = clip.height;
     }
     if (!node.params.contains("offset_seconds")) node.params["offset_seconds"] = 0.0f;
 }
@@ -2369,6 +2375,49 @@ bool syncClipFromClipGraph(Clip& clip) {
     bool changed = false;
     applyNodeToClip(*node, clip, changed);
     return changed;
+}
+
+void applyClipFitMode(Clip& clip, int resizeMode) {
+    clip.resize_mode = std::clamp(resizeMode, 0, 3);
+    clip.width = 0;
+    clip.height = 0;
+    clip.scale_x = 100.0f;
+    clip.scale_y = 100.0f;
+    clip.pos_x = 0.0f;
+    clip.pos_y = 0.0f;
+    clip.anchor_x = 0.0f;
+    clip.anchor_y = 0.0f;
+    // Reset modulation bases (keep the modulation assignment itself, e.g. an LFO or BPM
+    // sync, but centre it on the fit values). Pinned Transform node sliders live under
+    // `param/<nodeId>:*` and are what the renderer evaluates for graph-backed clips.
+    for (const char* key : {"transform/scale", "transform/scale_x", "transform/scale_y"}) {
+        const auto it = clip.modulation.find(key);
+        if (it != clip.modulation.end()) it->second.base = 100.0f;
+    }
+    for (const char* key : {"transform/pos_x", "transform/pos_y"}) {
+        const auto it = clip.modulation.find(key);
+        if (it != clip.modulation.end()) it->second.base = 0.0f;
+    }
+    uint32_t xformId = 0;
+    json xformParams = json::object();
+    if (clipTransformNodeParams(clip, xformId, xformParams)) {
+        const std::string prefix = "param/" + std::to_string(xformId) + ":";
+        for (const char* key : {"scale", "scale_x", "scale_y"}) {
+            const auto it = clip.modulation.find(prefix + key);
+            if (it != clip.modulation.end()) it->second.base = 100.0f;
+        }
+        for (const char* key : {"pos_x", "pos_y", "anchor_x", "anchor_y"}) {
+            const auto it = clip.modulation.find(prefix + key);
+            if (it != clip.modulation.end()) it->second.base = 0.0f;
+        }
+    }
+    if (clip.clip_graph) {
+        syncClipGraphFromClip(clip);
+        syncClipFromClipGraph(clip);
+    } else {
+        syncClipTransformNodeFromClip(clip);
+        syncClipTransformFromNode(clip);
+    }
 }
 
 } // namespace rona::core

@@ -6819,3 +6819,123 @@ TEST_CASE("loadProject tolerates malformed manifest resource metadata") {
     fs::remove_all(dir, ec);
 }
 
+
+TEST_CASE("applyClipFitMode resets box, manual transform and transform modulation bases") {
+    using namespace rona::core;
+    Clip clip;
+    clip.resize_mode = 0; // Fill
+    clip.width = 640;
+    clip.height = 360;
+    clip.scale_x = 150.0f;
+    clip.scale_y = 175.0f;
+    clip.pos_x = 25.0f;
+    clip.pos_y = -10.0f;
+    clip.anchor_x = 1.0f;
+    clip.anchor_y = 1.0f;
+    clip.source = json{{"id", "ffmpeg_source"},
+                       {"type", "obs"},
+                       {"settings", json{{"local_file", "/tmp/demo.mp4"}}}};
+    REQUIRE(ensureClipGraph(clip));
+    REQUIRE(clip.clip_graph.has_value());
+    syncClipGraphFromClip(clip);
+    uint32_t xformId = 0;
+    json xformParams = json::object();
+    REQUIRE(clipTransformNodeParams(clip, xformId, xformParams));
+    const std::string prefix = "param/" + std::to_string(xformId) + ":";
+
+    ModConfig cfg;
+    cfg.base = 150.0f;
+    clip.modulation["transform/scale_x"] = cfg;
+    cfg.base = 150.0f;
+    clip.modulation[prefix + "scale_x"] = cfg;
+    cfg.base = 175.0f;
+    clip.modulation[prefix + "scale_y"] = cfg;
+    cfg.base = 140.0f;
+    clip.modulation[prefix + "scale"] = cfg;
+    cfg.base = 25.0f;
+    clip.modulation[prefix + "pos_x"] = cfg;
+    cfg.base = -10.0f;
+    clip.modulation[prefix + "pos_y"] = cfg;
+    cfg.base = 1.0f;
+    clip.modulation[prefix + "anchor_x"] = cfg;
+    cfg.base = 1.0f;
+    clip.modulation[prefix + "anchor_y"] = cfg;
+
+    applyClipFitMode(clip, 1); // Fit
+    CHECK(clip.resize_mode == 1);
+    CHECK(clip.width == 0);
+    CHECK(clip.height == 0);
+    CHECK(clip.scale_x == Catch::Approx(100.0f));
+    CHECK(clip.scale_y == Catch::Approx(100.0f));
+    CHECK(clip.pos_x == Catch::Approx(0.0f));
+    CHECK(clip.pos_y == Catch::Approx(0.0f));
+    CHECK(clip.anchor_x == Catch::Approx(0.0f));
+    CHECK(clip.anchor_y == Catch::Approx(0.0f));
+    // Legacy transform modulation base and pinned Transform node param channels are reset
+    // while the modulation assignments themselves stay attached.
+    CHECK(clip.modulation.at("transform/scale_x").base == Catch::Approx(100.0f));
+    CHECK(clip.modulation.at(prefix + "scale").base == Catch::Approx(100.0f));
+    CHECK(clip.modulation.at(prefix + "scale_x").base == Catch::Approx(100.0f));
+    CHECK(clip.modulation.at(prefix + "scale_y").base == Catch::Approx(100.0f));
+    CHECK(clip.modulation.at(prefix + "pos_x").base == Catch::Approx(0.0f));
+    CHECK(clip.modulation.at(prefix + "pos_y").base == Catch::Approx(0.0f));
+    CHECK(clip.modulation.at(prefix + "anchor_x").base == Catch::Approx(0.0f));
+    CHECK(clip.modulation.at(prefix + "anchor_y").base == Catch::Approx(0.0f));
+
+    uint32_t xformIdAfter = 0;
+    json paramsAfter = json::object();
+    REQUIRE(clipTransformNodeParams(clip, xformIdAfter, paramsAfter));
+    CHECK(xformIdAfter == xformId);
+    CHECK(paramsAfter.value("scale", 0.0f) == Catch::Approx(100.0f));
+    CHECK(paramsAfter.value("scale_x", 0.0f) == Catch::Approx(100.0f));
+    CHECK(paramsAfter.value("scale_y", 0.0f) == Catch::Approx(100.0f));
+    CHECK(paramsAfter.value("pos_x", 99.0f) == Catch::Approx(0.0f));
+    CHECK(paramsAfter.value("pos_y", 99.0f) == Catch::Approx(0.0f));
+    CHECK(paramsAfter.value("anchor_x", 99.0f) == Catch::Approx(0.0f));
+    CHECK(paramsAfter.value("anchor_y", 99.0f) == Catch::Approx(0.0f));
+
+    // The media.video lane receives the resize mode and cleared explicit box so the node
+    // renderer honours Fill/Fit/Stretch/Original + Fit.
+    const NodeGraphNode* video = nullptr;
+    for (const NodeGraphNode& node : clip.clip_graph->graph.nodes)
+        if (node.type == "media.video") video = &node;
+    REQUIRE(video != nullptr);
+    CHECK(video->params.value("resize_mode", -1) == 1);
+    CHECK(video->params.value("box_width", -1) == 0);
+    CHECK(video->params.value("box_height", -1) == 0);
+
+    // Choosing Stretch (or any other mode) also clears a manual box/scale/offset.
+    clip.width = 320;
+    clip.scale_x = 80.0f;
+    clip.pos_x = 10.0f;
+    applyClipFitMode(clip, 2);
+    CHECK(clip.resize_mode == 2);
+    CHECK(clip.width == 0);
+    CHECK(clip.scale_x == Catch::Approx(100.0f));
+    CHECK(clip.pos_x == Catch::Approx(0.0f));
+    for (const NodeGraphNode& node : clip.clip_graph->graph.nodes)
+        if (node.type == "media.video") CHECK(node.params.value("resize_mode", -1) == 2);
+}
+
+TEST_CASE("applyClipFitMode works for legacy clips without a ClipGraph") {
+    using namespace rona::core;
+    Clip clip;
+    clip.resize_mode = 0;
+    clip.width = 400;
+    clip.height = 0;
+    clip.scale_y = 60.0f;
+    clip.pos_y = 12.0f;
+    ModConfig cfg;
+    cfg.base = 60.0f;
+    clip.modulation["transform/scale_y"] = cfg;
+    cfg.base = 12.0f;
+    clip.modulation["transform/pos_y"] = cfg;
+    applyClipFitMode(clip, 1);
+    CHECK(clip.resize_mode == 1);
+    CHECK(clip.width == 0);
+    CHECK(clip.height == 0);
+    CHECK(clip.scale_y == Catch::Approx(100.0f));
+    CHECK(clip.pos_y == Catch::Approx(0.0f));
+    CHECK(clip.modulation.at("transform/scale_y").base == Catch::Approx(100.0f));
+    CHECK(clip.modulation.at("transform/pos_y").base == Catch::Approx(0.0f));
+}

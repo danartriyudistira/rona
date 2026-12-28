@@ -1981,6 +1981,31 @@ int clipResizeFromFitMode(core::FitMode mode) {
     }
 }
 
+/// Resolume-style diagonal-arrow "Fit clip to canvas" button shared by Clip panel headers.
+QToolButton* makeFitCanvasButton(QWidget* parent) {
+    auto* fit = new QToolButton(parent);
+    fit->setObjectName(QStringLiteral("fitClipToCanvasButton"));
+    fit->setToolTip(QStringLiteral("Fit clip to canvas"));
+    fit->setFixedSize(18, 18);
+    fit->setCursor(Qt::PointingHandCursor);
+    QPixmap icon(16, 16);
+    icon.fill(Qt::transparent);
+    QPainter painter(&icon);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(ui::themedColor("#C8C8CC"), 1.6));
+    painter.drawLine(QPointF(3.5, 12.5), QPointF(12.5, 3.5));
+    painter.drawLine(QPointF(12.5, 3.5), QPointF(8.0, 3.5));
+    painter.drawLine(QPointF(12.5, 3.5), QPointF(12.5, 8.0));
+    painter.drawLine(QPointF(3.5, 12.5), QPointF(8.0, 12.5));
+    painter.drawLine(QPointF(3.5, 12.5), QPointF(3.5, 8.0));
+    fit->setIcon(QIcon(icon));
+    fit->setIconSize(QSize(14, 14));
+    ui::applyStoredStyle(fit, QStringLiteral(
+        "QToolButton{border:none;background:transparent;padding:0;}"
+        "QToolButton:hover{background:#2A4A38;border-radius:3px;}"));
+    return fit;
+}
+
 /// Blank page used when an HTML source is created without a file or URL.
 QString blankHtmlPage() {
     return QStringLiteral(
@@ -8713,39 +8738,9 @@ void MainWindow::setPreviewClipFit(core::FitMode mode) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         core::Clip& clip = *comp_.layers[layer].clips[column];
-        clip.resize_mode = clipResizeFromFitMode(mode);
-        // An explicit Resize box wins over the mode in the renderer, so choosing a mode
-        // clears the box; otherwise Fit/Fill/Stretch would look like nothing happened.
-        clip.width = 0;
-        clip.height = 0;
-        // A manual gizmo resize writes scale, not width/height. Choosing a fit mode means
-        // "size this clip by the mode", so the manual scale is reset to 100% as well.
-        clip.scale_x = 100.0f;
-        clip.scale_y = 100.0f;
-        // Fit modes are canvas-relative: recentre the clip so the mode's rectangle sits on
-        // the canvas instead of at the position left behind by a manual gizmo drag.
-        clip.pos_x = 0.0f;
-        clip.pos_y = 0.0f;
-        clip.anchor_x = 0.0f;
-        clip.anchor_y = 0.0f;
-        for (const char* key : {"transform/scale", "transform/scale_x", "transform/scale_y",
-                                "transform/pos_x", "transform/pos_y"}) {
-            const auto it = clip.modulation.find(key);
-            if (it == clip.modulation.end()) continue;
-            it->second.base =
-                (std::strcmp(key, "transform/scale") == 0 ||
-                 std::strcmp(key, "transform/scale_x") == 0 ||
-                 std::strcmp(key, "transform/scale_y") == 0)
-                    ? 100.0f
-                    : 0.0f;
-        }
-        if (clip.clip_graph) {
-            core::syncClipGraphFromClip(clip);
-            core::syncClipFromClipGraph(clip);
-        } else {
-            core::syncClipTransformNodeFromClip(clip);
-            core::syncClipTransformFromNode(clip);
-        }
+        // Clears the explicit Resize box/manual transform and resets both legacy
+        // `transform/*` and canonical Transform node `param/<id>:*` modulation bases.
+        core::applyClipFitMode(clip, clipResizeFromFitMode(mode));
         uint32_t xformId = 0;
         core::json xformParams = core::json::object();
         if (core::clipTransformNodeParams(clip, xformId, xformParams)) {
@@ -19365,50 +19360,12 @@ void MainWindow::buildMediaClipPanel(
         addChannelButton(QStringLiteral("B"), ui::themedColor("#6EA8FF"), 2);
 
         // Resolume's diagonal-arrow "fit" button, right of the R/G/B toggles: clears the
-        // manual box/scale/position so the clip sits in the canvas by the Fit mode.
-        auto* fit = new QToolButton(card);
-        fit->setToolTip(QStringLiteral("Fit clip to canvas"));
-        fit->setFixedSize(18, 18);
-        fit->setCursor(Qt::PointingHandCursor);
-        {
-            QPixmap icon(16, 16);
-            icon.fill(Qt::transparent);
-            QPainter painter(&icon);
-            painter.setRenderHint(QPainter::Antialiasing, true);
-            painter.setPen(QPen(ui::themedColor("#C8C8CC"), 1.6));
-            painter.drawLine(QPointF(3.5, 12.5), QPointF(12.5, 3.5));
-            painter.drawLine(QPointF(12.5, 3.5), QPointF(8.0, 3.5));
-            painter.drawLine(QPointF(12.5, 3.5), QPointF(12.5, 8.0));
-            painter.drawLine(QPointF(3.5, 12.5), QPointF(8.0, 12.5));
-            painter.drawLine(QPointF(3.5, 12.5), QPointF(3.5, 8.0));
-            fit->setIcon(QIcon(icon));
-            fit->setIconSize(QSize(14, 14));
-        }
-        ui::applyStoredStyle(fit, QStringLiteral(
-            "QToolButton{border:none;background:transparent;padding:0;}"
-            "QToolButton:hover{background:#2A4A38;border-radius:3px;}"));
+        // manual box/scale/position and resets transform modulation bases (incl. canonical
+        // Transform node `param/<id>:*` channels) so the clip sits in the canvas by Fit mode.
+        auto* fit = makeFitCanvasButton(card);
         QObject::connect(fit, &QToolButton::clicked, this, [this, updateClipProps] {
-            updateClipProps([](core::Clip& c) {
-                c.resize_mode = 1; // Fit
-                c.width = 0;
-                c.height = 0;
-                c.scale_x = 100.0f;
-                c.scale_y = 100.0f;
-                c.pos_x = 0.0f;
-                c.pos_y = 0.0f;
-                c.anchor_x = 0.0f;
-                c.anchor_y = 0.0f;
-                for (const char* key : {"transform/scale", "transform/scale_x", "transform/scale_y",
-                                        "transform/pos_x", "transform/pos_y"}) {
-                    const auto it = c.modulation.find(key);
-                    if (it == c.modulation.end()) continue;
-                    it->second.base = (std::strcmp(key, "transform/scale") == 0 ||
-                                       std::strcmp(key, "transform/scale_x") == 0 ||
-                                       std::strcmp(key, "transform/scale_y") == 0)
-                                          ? 100.0f
-                                          : 0.0f;
-                }
-            });
+            updateClipProps([](core::Clip& c) { core::applyClipFitMode(c, 1); });
+            updatePreviewFitButton();
             QTimer::singleShot(0, this, [this] { rebuildInspector(); });
             setStatusNotice(QStringLiteral("Clip fit to canvas"), 2.0);
         });
@@ -19778,9 +19735,10 @@ void MainWindow::buildMediaClipPanel(
                           QStringLiteral("Stretch"), QStringLiteral("Original")});
         resize->setCurrentIndex(std::clamp(clip.resize_mode, 0, 3));
         QObject::connect(resize, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                         [updateClipProps](int index) {
+                         [this, updateClipProps](int index) {
                              updateClipProps(
-                                 [index](core::Clip& c) { c.resize_mode = index; });
+                                 [index](core::Clip& c) { core::applyClipFitMode(c, index); });
+                             updatePreviewFitButton();
                          });
         addComboRow(body, QStringLiteral("Resize"), resize);
 
@@ -20433,13 +20391,27 @@ void MainWindow::rebuildInspector() {
         auto* summaryLayout = new QVBoxLayout(summary);
         summaryLayout->setContentsMargins(2, 0, 2, 5);
         summaryLayout->setSpacing(1);
+        auto* nameRow = new QHBoxLayout();
+        nameRow->setContentsMargins(0, 0, 0, 0);
+        nameRow->setSpacing(4);
         auto* nameLabel = new QLabel(
             clip.name.empty() ? QStringLiteral("Untitled clip")
                               : QString::fromStdString(clip.name),
             summary);
         ui::applyStoredStyle(nameLabel, QStringLiteral("color:#E8E8EC;font-size:12px;font-weight:600;"));
         nameLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        summaryLayout->addWidget(nameLabel);
+        nameRow->addWidget(nameLabel, 1);
+        if (!audioOnly) {
+            auto* fit = makeFitCanvasButton(summary);
+            QObject::connect(fit, &QToolButton::clicked, this, [this, updateClipProps] {
+                updateClipProps([](core::Clip& c) { core::applyClipFitMode(c, 1); });
+                updatePreviewFitButton();
+                QTimer::singleShot(0, this, [this] { rebuildInspector(); });
+                setStatusNotice(QStringLiteral("Clip fit to canvas"), 2.0);
+            });
+            nameRow->addWidget(fit, 0, Qt::AlignRight | Qt::AlignVCenter);
+        }
+        summaryLayout->addLayout(nameRow);
         const QString sourceLabel = sourceTypeLabel(clip.source);
         const QString clipName =
             clip.name.empty() ? QString() : QString::fromStdString(clip.name);
@@ -20621,8 +20593,10 @@ void MainWindow::rebuildInspector() {
         resizeMode->addItem(QStringLiteral("Original"));
         resizeMode->setCurrentIndex(std::clamp(clip.resize_mode, 0, 3));
         connect(resizeMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [updateClipProps](int index) {
-                    updateClipProps([index](core::Clip& c) { c.resize_mode = index; });
+                [this, updateClipProps](int index) {
+                    updateClipProps(
+                        [index](core::Clip& c) { core::applyClipFitMode(c, index); });
+                    updatePreviewFitButton();
                 });
         addRow(target, QStringLiteral("Resize"), resizeMode);
     };

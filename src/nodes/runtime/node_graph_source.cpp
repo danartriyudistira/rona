@@ -2997,11 +2997,40 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                         picture = feed->latest();
                     }
                     if (!picture.isNull()) {
-                        const double sx = static_cast<double>(width) / picture.width();
-                        const double sy = static_cast<double>(height) / picture.height();
-                        const double scale = std::max(sx, sy);
-                        const double w = picture.width() * scale;
-                        const double h = picture.height() * scale;
+                        // Honour the clip's Resize mode / explicit box when this graph is
+                        // rendered by node visuals (same rules as core::clipBaseSize):
+                        // 0 Fill (cover), 1 Fit (contain), 2 Stretch, 3 Original.
+                        const int resizeMode = std::clamp(
+                            static_cast<int>(std::lround(
+                                paramFloat(params, "resize_mode", 1.0f))),
+                            0, 3);
+                        const double boxW =
+                            std::max(0.0, static_cast<double>(paramFloat(params, "box_width", 0.0f)));
+                        const double boxH =
+                            std::max(0.0, static_cast<double>(paramFloat(params, "box_height", 0.0f)));
+                        const double pw = static_cast<double>(picture.width());
+                        const double ph = static_cast<double>(picture.height());
+                        double w = 0.0;
+                        double h = 0.0;
+                        if (boxW > 0.0 || boxH > 0.0) {
+                            w = boxW;
+                            h = boxH;
+                            if (w <= 0.0) w = h * pw / ph;
+                            else if (h <= 0.0) h = w * ph / pw;
+                        } else if (resizeMode == 2) { // Stretch
+                            w = static_cast<double>(width);
+                            h = static_cast<double>(height);
+                        } else if (resizeMode == 3) { // Original (1:1 source pixels)
+                            w = pw;
+                            h = ph;
+                        } else {
+                            const double sx = static_cast<double>(width) / pw;
+                            const double sy = static_cast<double>(height) / ph;
+                            const double scale = resizeMode == 0 ? std::max(sx, sy)
+                                                                 : std::min(sx, sy);
+                            w = pw * scale;
+                            h = ph * scale;
+                        }
                         const QRectF target((width - w) * 0.5, (height - h) * 0.5, w, h);
                         painter.setClipRect(output.rect());
                         painter.drawImage(target, picture);

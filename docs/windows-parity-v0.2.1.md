@@ -52,8 +52,8 @@ Perubahan bersama yang belum ada di build Windows rilis lama:
 | Demo assets | `media/demo/` (audio/video HAP/glTF/image/svg) harus ada di `resources/demo/` dalam paket Windows. Jangan menaruh folder demo di luar folder app. |
 | ffmpeg | `HapConvertJob::ffmpegExecutable()` cross-platform: Windows mencari `ffmpeg.exe` di `Contents/MacOS`/`resources`/PATH; pastikan `ffmpeg.exe` + `ffprobe.exe` bundled di folder `rona.exe`. Pesan error OptimizeJob/CookJob sudah netral. |
 | Fixture smoke | `tests/fixtures/smoke-playback.rona` sudah dikembalikan; `scripts/smoke-playback.sh` / `smoke-release.ps1` harus bisa menjalankannya. |
-| Version | Versi saat ini `0.2.9`: CMake `project(rona VERSION 0.2.9)`, `src/rona.rc` `FileVersion`/`ProductVersion` `0.2.9` (numeric `0,2,9,0`), `update_checker` fallback `0.2.9`, `scripts/package-release.ps1` default `0.2.9`. Pastikan resource `.rc` Windows ikut ter-update. |
-| Release asset | Mulai v0.2.9 Windows dirilis sebagai **installer Inno Setup** `Rona-v0.2.9-win64-setup.exe` + `.sha256` (`installer/windows/Rona.iss`, dikompilasi `scripts/package-release.ps1`), bukan ZIP portable. Upload ke release `v0.2.9` dan update release notes Windows agar sejajar dengan catatan macOS. |
+| Version | Versi saat ini `0.2.10`: CMake `project(rona VERSION 0.2.10)`, `src/rona.rc` `FileVersion`/`ProductVersion` `0.2.10` (numeric `0,2,10,0`), `update_checker` fallback `0.2.10`, `scripts/package-release.ps1` default `0.2.10`. Pastikan resource `.rc` Windows ikut ter-update. |
+| Release asset | Mulai v0.2.10 Windows dirilis sebagai **installer Inno Setup** `Rona-v0.2.10-win64-setup.exe` + `.sha256` (`installer/windows/Rona.iss`, dikompilasi `scripts/package-release.ps1`), bukan ZIP portable. Upload ke release `v0.2.10` dan update release notes Windows agar sejajar dengan catatan macOS. |
 
 ## 3. Perbedaan platform yang perlu dicek visual di Windows
 
@@ -145,7 +145,7 @@ Implementasi Windows (sudah ada di `main`):
   versi file installer): `update smoke ok=1 staged=1 installer=1`.
 
 Yang masih perlu dilakukan divisi Windows:
-- Build & upload installer `Rona-v0.2.9-win64-setup.exe` + `.sha256` ke GitHub Release yang
+- Build & upload installer `Rona-v0.2.10-win64-setup.exe` + `.sha256` ke GitHub Release yang
   sama (aset Windows belum ada di rilis v0.2.2-v0.2.8). Di mesin Windows cukup jalankan
   `.\scripts\release-windows.ps1 -Upload` (bootstrap + build Release OBS ON + test + ctest +
   package installer Inno Setup + smoke + verifikasi SHA-256 + upload `gh release upload
@@ -163,5 +163,5 @@ Yang masih perlu dilakukan divisi Windows:
   dan panel MIDI Clip disembunyikan. Saat on, `midiClipDock_` dipaksa docked di
   `LeftDockWidgetArea` dan di-tabify dengan `clipDock_` (rollback layout floating/terlepas).
 - Windows: sinkronkan perubahan ini (shared code di `main_window.cpp`), rebuild ZIP
-  installer `Rona-v0.2.9-win64-setup.exe` + updater helper; uji toggle MIDI DAW dan layout lama.
+  installer `Rona-v0.2.10-win64-setup.exe` + updater helper; uji toggle MIDI DAW dan layout lama.
 
