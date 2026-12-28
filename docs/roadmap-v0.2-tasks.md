@@ -715,5 +715,5 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `CookJob` mengirim straight RGBA (`Format_RGBA8888`) dan memakai `HapPreset::HapAlpha`
   (`-format hap_alpha`); resep visual lama `hap`/`hapq` dipetakan ke `hap_alpha` agar cook
   opaque menjadi `NeedsRecook` + fallback live; `RONA_COOK_SMOKE` memverifikasi corner
-  alpha 0 / center alpha 255. Test suite 9102 assertions / 213 test cases.
+  alpha 0 / center alpha 255. Test suite 9143 assertions / 215 test cases.
 
