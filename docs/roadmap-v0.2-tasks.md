@@ -522,3 +522,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   untuk ketik, klik kanan reset) dan satu gesture drag = satu langkah undo. Wheel/Ctrl+wheel
   tetap bisa mengubah Intensity/Range dan tersinkron dengan slider.
 
+- **Light intensity via Shift+wheel (28 Des):** di 3D Light Editor, **Shift+scroll mouse**
+  (dan wheel biasa) menaikkan/menurunkan intensitas lampu; Ctrl+scroll tetap Range; slider
+  Intensity ikut tersinkron.
+

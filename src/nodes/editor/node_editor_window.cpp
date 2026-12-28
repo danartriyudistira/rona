@@ -5572,8 +5572,8 @@ public:
                 ? QStringLiteral("Drag: orbit around target  ?  Right-drag / Shift+drag: pan  ?  "
                                  "Wheel: dolly")
                 : QStringLiteral("Drag: move light / aim directional  ?  Right-drag (spot/point): "
-                                 "pan location  ?  Shift+drag: aim spot  ?  Wheel: intensity "
-                                 "(Ctrl: range)"),
+                                 "pan location  ?  Shift+drag: aim spot  ?  Shift+wheel: intensity "
+                                 "(Wheel: intensity, Ctrl+wheel: range)"),
             this);
         ui::applyStoredStyle(hint, QStringLiteral("color:#6E6E73;font-size:9px;"));
         hint->setWordWrap(true);
@@ -6168,6 +6168,7 @@ private:
                     editorJsonFloat(params_, "range", 12.0f) + steps * 0.6f, 0.25f, 40.0f);
                 params_["range"] = static_cast<double>(range);
             } else {
+                // Shift+wheel (and plain wheel) adjusts lamp intensity; slider stays in sync.
                 const float intensity = std::clamp(
                     editorJsonFloat(params_, "intensity", 1.6f) + steps * 0.15f, 0.0f, 8.0f);
                 params_["intensity"] = static_cast<double>(intensity);

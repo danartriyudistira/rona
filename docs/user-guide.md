@@ -192,7 +192,8 @@ Editing scene 3D interaktif di Node Editor:
   (dan point), **klik kanan + drag** di preview
   menggeser lokasi light sejajar bidang pandang (pan lokasi, arah cone tetap) seperti
   memindahkan camera pada 3D Camera View; drag kiri mengorbit posisi light, Shift+drag
-  mengarahkan spot, wheel mengatur intensity (Ctrl: range).
+  mengarahkan spot, **Shift+scroll mouse** (atau wheel biasa) mengatur **intensity** lampu,
+  Ctrl+scroll mengatur range. Slider Intensity selalu tersinkron dengan wheel.
 - Pada node `gltf_mesh`, dropdown **Clip** animasi punya tombol pin (centang) di samping
   labelnya. Saat dicentang, selector clip muncul di **Clip panel** sebagai dropdown
   **Clip** (Rest Pose / daftar animasi dari file glTF) sehingga pergantian animasi bisa
