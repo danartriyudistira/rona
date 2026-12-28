@@ -5569,7 +5569,7 @@ public:
 
         auto* hint = new QLabel(
             mode == Mode::Camera
-                ? QStringLiteral("Drag: orbit around target  ?  Shift+drag: pan  ?  "
+                ? QStringLiteral("Drag: orbit around target  ?  Right-drag / Shift+drag: pan  ?  "
                                  "Wheel: dolly")
                 : QStringLiteral("Drag: move light / aim directional  ?  Shift+drag: aim spot  ?  "
                                  "Wheel: intensity (Ctrl: range)"),
@@ -5609,6 +5609,7 @@ private:
             setAttribute(Qt::WA_OpaquePaintEvent, true);
             setMouseTracking(true);
             setCursor(Qt::CrossCursor);
+            setContextMenuPolicy(Qt::NoContextMenu);
         }
         void setScene(const QImage& image, const render::Preview3DScene& scene) {
             image_ = image;
@@ -5957,11 +5958,15 @@ private:
     }
 
     void canvasPress(const QPointF& pos, Qt::MouseButton button, Qt::KeyboardModifiers modifiers) {
-        if (button != Qt::LeftButton) return;
+        if (dragging_) return;
+        // Camera view: right-button drag pans (same as Shift+drag); left-drag orbits.
+        const bool rightPan = button == Qt::RightButton && mode_ == Mode::Camera;
+        if (button != Qt::LeftButton && !rightPan) return;
         params_ = readParams();
         dragStart_ = pos;
         dragBase_ = params_;
-        panning_ = modifiers.testFlag(Qt::ShiftModifier);
+        dragButton_ = button;
+        panning_ = rightPan || modifiers.testFlag(Qt::ShiftModifier);
         dragging_ = true;
         if (cb_.editGroup) cb_.editGroup(true);
     }
@@ -6060,8 +6065,10 @@ private:
     }
 
     void canvasRelease(Qt::MouseButton button) {
-        if (button != Qt::LeftButton || !dragging_) return;
+        if (!dragging_ || button != dragButton_) return;
         dragging_ = false;
+        dragButton_ = Qt::NoButton;
+        panning_ = false;
         if (cb_.editGroup) cb_.editGroup(false);
         scheduleRefresh(0);
     }
@@ -6117,6 +6124,7 @@ private:
     bool hasClock_ = false;
     bool dragging_ = false;
     bool panning_ = false;
+    Qt::MouseButton dragButton_ = Qt::NoButton;
     QPointF dragStart_;
     core::json dragBase_;
     bool syncingControls_ = false;

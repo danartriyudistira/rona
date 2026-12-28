@@ -179,8 +179,10 @@ Mengeluarkan material dari glTF/GLB:
 
 Editing scene 3D interaktif di Node Editor:
 
-- **Klik kanan node `camera3d` -> Open Camera View...** membuka window sudut pandang camera:
-  drag untuk orbit mengelilingi target, Shift+drag untuk pan, wheel untuk dolly (maju/mundur),
+- **Klik kanan node `camera3d` -> Open Camera View...** (atau tombol **Open Camera View...**
+  di Clip panel) membuka window sudut pandang camera:
+  drag kiri untuk orbit mengelilingi target, **klik kanan + drag untuk pan/pedestal-truck**
+  (camera + target bergeser bersama, bukan orbit; Shift+drag juga pan), wheel untuk dolly (maju/mundur),
   plus kontrol Field of View / Near / Far dan tombol **Look at Origin**. Semua perubahan
   mengubah parameter node secara live dan tercatat sebagai satu langkah undo per gesture.
 - Pada node `gltf_mesh`, dropdown **Clip** animasi punya tombol pin (centang) di samping
