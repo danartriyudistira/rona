@@ -436,6 +436,9 @@ mematikan video, audio FX, atau 3D Engine:
   - video, media playback, audio FX layer/composition, efek, dan 3D tetap berjalan.
 - Preferensi disimpan di `preferences.json` (`daw.enabled`) dan project `.rona` tidak
   diubah; mengaktifkan kembali langsung memulihkan fitur.
+- Saat nonaktif, item **MIDI Clip** juga disembunyikan dari **View > Panels**; saat aktif,
+  panel **MIDI Clip** selalu dikembalikan ke grup tab panel kiri (Composition / Layer /
+  Clip / Audio Clip), tidak lagi terlepas sebagai floating window dari layout lama.
 
 ## Timeline (disembunyikan sementara)
 

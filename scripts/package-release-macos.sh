@@ -8,7 +8,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${1:-$(sed -n 's/^project(rona VERSION \([0-9][0-9.]*\).*/\1/p' "$ROOT/CMakeLists.txt" | head -1)}"
-if [ -z "$VERSION" ]; then VERSION="0.2.2"; fi
+if [ -z "$VERSION" ]; then VERSION="0.2.3"; fi
 
 OUT="$ROOT/dist"
 STAGE_NAME="Rona-v${VERSION}-macos-arm64"

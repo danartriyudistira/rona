@@ -588,3 +588,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   diuji lulus (fake signed app 9.9.9 via file:// URL). Catatan: `RONA_UPDATE_SMOKE` masuk
   `scripts/ci-local-macos.sh` gate 8/8.
 
+- **v0.2.3 — View > Panels / MIDI Clip dock fix (28 Des):** `applyMidiDawEnabled()` kini
+  menyembunyikan toggleViewAction MIDI dari View > Panels saat MIDI DAW off dan saat on
+  memaksa `midiClipDock_` kembali docked di LeftDockArea + tabify dengan Clip/Audio Clip
+  (layout lama yang floating/terlepas diperbaiki otomatis); state DAW diterapkan ulang di
+  akhir buildUi setelah semua dock ada (sebelumnya call awal terjadi sebelum dock dibuat).
+  Evaluasi updater: rilis v0.2.3 disiapkan agar app v0.2.2 bisa auto-update nyata via
+  Help > Check for Updates / splash; gate lokal `scripts/ci-local-macos.sh` 8/8 lulus.
+

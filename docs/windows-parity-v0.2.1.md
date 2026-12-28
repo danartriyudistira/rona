@@ -130,3 +130,12 @@ Yang perlu disiapkan divisi Windows untuk paritas:
 - Jangan lupa versi `.rc`/`package-release.ps1` mengikuti `0.2.2` dan publish aset
   Windows di release yang sama.
 
+## 8. v0.2.3 — MIDI panel / View > Panels
+
+- `applyMidiDawEnabled` dipanggil ulang di akhir `buildUi()` setelah dock dibuat; saat MIDI
+  DAW off, aksi **MIDI Clip** di **View > Panels** ikut disembunyikan (bukan cuma disabled),
+  dan panel MIDI Clip disembunyikan. Saat on, `midiClipDock_` dipaksa docked di
+  `LeftDockWidgetArea` dan di-tabify dengan `clipDock_` (rollback layout floating/terlepas).
+- Windows: sinkronkan perubahan ini (shared code di `main_window.cpp`), rebuild ZIP
+  `Rona-v0.2.3-win64.zip` + updater helper; uji toggle MIDI DAW dan layout lama.
+

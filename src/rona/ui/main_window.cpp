@@ -5134,6 +5134,9 @@ void MainWindow::buildUi() {
         timelineDock_->show();
     }
     refreshTimelinePanel();
+    // Docks now exist: apply the persisted MIDI DAW state (hide the MIDI Clip tab/menu item
+    // when disabled, or dock it into the left panel group when enabled).
+    applyMidiDawEnabled(core::midiDawEnabled(), false);
     syncDashboardPanel();
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
     // If a monitor is reparented (dock move, tab change, float) its native window can be
@@ -15203,15 +15206,27 @@ void MainWindow::applyMidiDawEnabled(bool enabled, bool persist, bool showNotice
         midiDawAction_->setChecked(enabled);
     }
     if (midiClipDock_) {
-        midiClipDock_->toggleViewAction()->setEnabled(enabled);
+        QAction* toggle = midiClipDock_->toggleViewAction();
+        // MIDI Clip belongs to the left inspector tab group (next to Clip / Audio Clip) and
+        // must not appear in View > Panels while the MIDI DAW feature is disabled.
+        toggle->setVisible(enabled);
+        toggle->setEnabled(enabled);
         if (!enabled) {
             midiClipDock_->hide();
-        } else if (!firstApply && !wasEnabled) {
-            if (clipDock_ && !midiClipDock_->isFloating() &&
+        } else {
+            // Repair layouts saved while the dock was floating/undocked (or restored from
+            // an older layout): bring MIDI Clip back into the left dock tab group.
+            if (midiClipDock_->isFloating() ||
                 dockWidgetArea(midiClipDock_) == Qt::NoDockWidgetArea) {
+                midiClipDock_->setFloating(false);
+                addDockWidget(Qt::LeftDockWidgetArea, midiClipDock_);
+            }
+            if (clipDock_ && !midiClipDock_->isFloating() &&
+                dockWidgetArea(midiClipDock_) == dockWidgetArea(clipDock_) &&
+                !tabifiedDockWidgets(clipDock_).contains(midiClipDock_)) {
                 tabifyDockWidget(clipDock_, midiClipDock_);
             }
-            midiClipDock_->show();
+            if (!firstApply && !wasEnabled) midiClipDock_->show();
         }
     }
     if (!enabled && liveMidiPreviewClipId_ != 0) {
