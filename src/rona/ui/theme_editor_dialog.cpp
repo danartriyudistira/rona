@@ -23,7 +23,8 @@ ThemeEditorDialog::ThemeEditorDialog(const QString& baseThemeId,
     : QDialog(parent), existingId_(existingCustomId.trimmed()) {
     const bool editing = !existingId_.isEmpty();
     setWindowTitle(editing ? QStringLiteral("Edit Custom Theme") : QStringLiteral("Custom Theme"));
-    resize(620, 640);
+    resize(660, 660);
+    setMinimumWidth(620);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(10, 10, 10, 10);

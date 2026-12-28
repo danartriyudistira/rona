@@ -1635,7 +1635,7 @@ void buildEffectScopeStack(
                     shapeLayout->setContentsMargins(4, 1, 4, 1);
                     shapeLayout->setSpacing(6);
                     auto* shapeLabel = new QLabel(QStringLiteral("Shape"), shapeRow);
-                    shapeLabel->setFixedWidth(72);
+                    shapeLabel->setMinimumWidth(72);
                     ui::applyStoredStyle(
                         shapeLabel,
                         QStringLiteral("color:%1;font-size:%2px;background:transparent;")
@@ -3214,7 +3214,7 @@ void MainWindow::buildUi() {
 
     auto* presetRow = new QHBoxLayout();
     auto* presetLabel = new QLabel(QStringLiteral("Preset"), compPage);
-    presetLabel->setFixedWidth(76);
+    presetLabel->setMinimumWidth(76);
     ui::applyStoredStyle(presetLabel, QStringLiteral("color:#8E8E93;font-size:10px;"));
     canvasPreset_ = new QComboBox(compPage);
     canvasPreset_->addItem(QStringLiteral("16:9   1920x1080"), QSize(1920, 1080));
@@ -3230,7 +3230,7 @@ void MainWindow::buildUi() {
 
     auto* sizeRow = new QHBoxLayout();
     auto* sizeLabel = new QLabel(QStringLiteral("Size"), compPage);
-    sizeLabel->setFixedWidth(76);
+    sizeLabel->setMinimumWidth(76);
     ui::applyStoredStyle(sizeLabel, QStringLiteral("color:#8E8E93;font-size:10px;"));
     canvasWidth_ = new QSpinBox(compPage);
     canvasWidth_->setRange(16, 7680);
@@ -3248,7 +3248,7 @@ void MainWindow::buildUi() {
 
     auto* masterOutputRow = new QHBoxLayout();
     auto* masterOutputLabel = new QLabel(QStringLiteral("Master Output"), compPage);
-    masterOutputLabel->setFixedWidth(76);
+    masterOutputLabel->setMinimumWidth(76);
     ui::applyStoredStyle(masterOutputLabel, QStringLiteral("color:#8E8E93;font-size:10px;"));
     masterOutputCombo_ = new QComboBox(compPage);
     const auto asioMasterChannels = render::AudioEngine::instance().asioOutputChannels();
@@ -3341,7 +3341,7 @@ void MainWindow::buildUi() {
     busGrid->addWidget(busNameEdit_, 0, 0, 1, 3);
 
     auto* busVolumeText = new QLabel(QStringLiteral("Vol"), compPage);
-    busVolumeText->setFixedWidth(30);
+    busVolumeText->setMinimumWidth(30);
     ui::applyStoredStyle(busVolumeText, smallStyle);
     busVolumeSlider_ = new FlatSlider(Qt::Horizontal, compPage);
     busVolumeSlider_->setRange(0, 100);
@@ -3350,12 +3350,12 @@ void MainWindow::buildUi() {
     busGrid->addWidget(busVolumeSlider_, 1, 1, 1, 2);
 
     auto* busPanText = new QLabel(QStringLiteral("Pan"), compPage);
-    busPanText->setFixedWidth(30);
+    busPanText->setMinimumWidth(30);
     ui::applyStoredStyle(busPanText, smallStyle);
     busPanSlider_ = new FlatSlider(Qt::Horizontal, compPage);
     busPanSlider_->setRange(-100, 100);
     busPanLabel_ = new QLabel(QStringLiteral("C"), compPage);
-    busPanLabel_->setFixedWidth(34);
+    busPanLabel_->setMinimumWidth(34);
     busPanLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     ui::applyStoredStyle(busPanLabel_, smallStyle);
     busGrid->addWidget(busPanText, 2, 0);
@@ -3776,7 +3776,7 @@ void MainWindow::buildUi() {
         auto addSliderRow = [&](int row, const QString& label, QSlider*& slider, int minimum,
                                 int maximum, int value) {
             auto* text = new QLabel(label, layerPanel_);
-            text->setFixedWidth(52);
+            text->setMinimumWidth(52);
             ui::applyStoredStyle(text, labelStyle);
             slider = new FlatSlider(Qt::Horizontal, layerPanel_);
             slider->setRange(minimum, maximum);
@@ -4903,7 +4903,7 @@ void MainWindow::buildUi() {
     ui::applyStoredStyle(hints, QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(hints);
     fpsLabel_ = new QLabel(QStringLiteral("- fps"), this);
-    fpsLabel_->setFixedWidth(48);
+    fpsLabel_->setMinimumWidth(48);
     fpsLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     ui::applyStoredStyle(fpsLabel_, QStringLiteral("color:#6E6E73;font-size:10px;"));
     statusBar()->addPermanentWidget(fpsLabel_);
@@ -6928,7 +6928,7 @@ void MainWindow::rebuildGrid() {
     cornerLayout->addWidget(masterSlider_, 1);
 
     masterPct_ = new QLabel(QStringLiteral("%1%").arg(masterSlider_->value()), corner);
-    masterPct_->setFixedWidth(30);
+    masterPct_->setMinimumWidth(30);
     masterPct_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     ui::applyStoredStyle(masterPct_, 
         QStringLiteral("color:#FFFFFF;font-size:9px;background:transparent;"));
@@ -16352,7 +16352,7 @@ void MainWindow::openHtmlSettings(int layer, int column) {
     auto row = [host, body](const QString& label, QWidget* widget) {
         auto* line = new QHBoxLayout();
         auto* text = new QLabel(label, host);
-        text->setFixedWidth(76);
+        text->setMinimumWidth(76);
         ui::applyStoredStyle(text, QStringLiteral("color:#8E8E93;font-size:10px;"));
         line->addWidget(text);
         line->addWidget(widget, 1);
@@ -17873,7 +17873,7 @@ void MainWindow::buildMediaClipPanel(
         grid->setVerticalSpacing(0);
 
         auto* name = new QLabel(label, wrap);
-        name->setFixedWidth(64);
+        name->setMinimumWidth(64);
         name->setFixedHeight(18);
         ui::applyStoredStyle(name, QStringLiteral("color:#8E8E93;font-size:10px;"));
         auto format = [suffix, step](double v) {
@@ -17882,7 +17882,7 @@ void MainWindow::buildMediaClipPanel(
         };
         auto* valueLabel = new QLabel(format(value), wrap);
         valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        valueLabel->setFixedWidth(52);
+        valueLabel->setMinimumWidth(52);
         ui::applyStoredStyle(valueLabel, QStringLiteral("color:#E8E8EC;font-size:10px;"));
 
         auto* minus = compactButton(wrap, QStringLiteral("\u2212"), label, smallButtonStyle);
@@ -18201,7 +18201,7 @@ void MainWindow::buildMediaClipPanel(
         auto* cueStartRow = new QHBoxLayout();
         cueStartRow->setSpacing(4);
         auto* startLabel = new QLabel(QStringLiteral("Start"), clipBody_);
-        startLabel->setFixedWidth(34);
+        startLabel->setMinimumWidth(34);
         startLabel->setToolTip(QStringLiteral(
             "Where playback begins when the clip is triggered. Independent from trim In/Out; "
             "the loop still plays the whole In-to-Out region."));
@@ -18451,7 +18451,7 @@ void MainWindow::buildMediaClipPanel(
         grid->setHorizontalSpacing(4);
         grid->setVerticalSpacing(0);
         auto* label = new QLabel(QStringLiteral("Duration"), durationWrap);
-        label->setFixedWidth(64);
+        label->setMinimumWidth(64);
         ui::applyStoredStyle(label, QStringLiteral("color:#8E8E93;font-size:10px;"));
         const double beatSecondsAtBuild = core::clipBeatSeconds(clip, comp_.bpm);
         const double projectBpmAtBuild = std::max(1.0, static_cast<double>(comp_.bpm));
@@ -18480,7 +18480,7 @@ void MainWindow::buildMediaClipPanel(
                                              : durationText(initialDuration),
                                       durationWrap);
         valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        valueLabel->setFixedWidth(warped ? 126 : 94);
+        valueLabel->setMinimumWidth(warped ? 126 : 94);
         valueLabel->setToolTip(warped
                                    ? QStringLiteral(
                                          "Warp loop cycle in bars/beats; wall time follows "
@@ -18764,7 +18764,7 @@ void MainWindow::buildMediaClipPanel(
                          });
         auto* blendRow = new QHBoxLayout();
         auto* blendLabel = new QLabel(QStringLiteral("Blend Mode"), clipBody_);
-        blendLabel->setFixedWidth(64);
+        blendLabel->setMinimumWidth(64);
         ui::applyStoredStyle(blendLabel, QStringLiteral("color:#8E8E93;font-size:10px;"));
         blendRow->addWidget(blendLabel);
         blendRow->addWidget(blend, 1);
@@ -18776,13 +18776,13 @@ void MainWindow::buildMediaClipPanel(
         grid->setHorizontalSpacing(4);
         grid->setVerticalSpacing(0);
         auto* label = new QLabel(QStringLiteral("Duration"), durationWrap);
-        label->setFixedWidth(64);
+        label->setMinimumWidth(64);
         ui::applyStoredStyle(label, QStringLiteral("color:#8E8E93;font-size:10px;"));
         const bool layerDefault = clip.transition_secs < 0.0f;
         auto* valueLabel =
             new QLabel(secondsText(layerDefault ? 0.0 : clip.transition_secs), durationWrap);
         valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        valueLabel->setFixedWidth(56);
+        valueLabel->setMinimumWidth(56);
         ui::applyStoredStyle(valueLabel, QStringLiteral("color:#E8E8EC;font-size:10px;"));
         auto* minus = compactButton(durationWrap, QStringLiteral("\u2212"),
                                     QStringLiteral("Shorter"), smallButtonStyle);
@@ -19130,7 +19130,7 @@ void MainWindow::buildMediaClipPanel(
                          });
         auto* blendRow = new QHBoxLayout();
         auto* blendLabel = new QLabel(QStringLiteral("Blend Mode"), clipBody_);
-        blendLabel->setFixedWidth(64);
+        blendLabel->setMinimumWidth(64);
         ui::applyStoredStyle(blendLabel, QStringLiteral("color:#8E8E93;font-size:10px;"));
         blendRow->addWidget(blendLabel);
         blendRow->addWidget(blend, 1);
@@ -19373,7 +19373,7 @@ void MainWindow::buildMediaClipPanel(
             auto* row = new QHBoxLayout();
             row->setSpacing(4);
             auto* text = new QLabel(label, clipBody_);
-            text->setFixedWidth(64);
+            text->setMinimumWidth(64);
             ui::applyStoredStyle(text, QStringLiteral("color:#8E8E93;font-size:10px;"));
             row->addWidget(text);
             row->addWidget(combo, 1);
@@ -19571,7 +19571,7 @@ void MainWindow::rebuildInspector() {
     auto addRow = [this](QVBoxLayout* target, const QString& label, QWidget* widget) {
         auto* row = new QHBoxLayout();
         auto* text = new QLabel(label, clipBody_);
-        text->setFixedWidth(76);
+        text->setMinimumWidth(76);
         ui::applyStoredStyle(text, QStringLiteral("color:#8E8E93;font-size:10px;"));
         row->addWidget(text);
         row->addWidget(widget, 1);

@@ -106,7 +106,8 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
                                      std::function<void(const QString&)> onThemeChanged)
     : QDialog(parent), onThemeChanged_(std::move(onThemeChanged)) {
     setWindowTitle(QStringLiteral("Preferences"));
-    resize(640, 480);
+    resize(760, 600);
+    setMinimumSize(640, 480);
 
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(10, 10, 10, 10);
@@ -118,7 +119,15 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     root->addWidget(title);
 
     tabs_ = new QTabWidget(this);
-    auto* audioPage = new QWidget(tabs_);
+    // Audio settings are taller than a small laptop window: scroll the whole tab instead of
+    // squeezing rows together (which clipped labels and controls).
+    auto* audioScroll = new QScrollArea(tabs_);
+    audioScroll->setWidgetResizable(true);
+    audioScroll->setFrameShape(QFrame::NoFrame);
+    audioScroll->setStyleSheet(QStringLiteral(
+        "QScrollArea{background:transparent;border:none;}"
+        "QScrollArea > QWidget > QWidget{background:transparent;}"));
+    auto* audioPage = new QWidget(audioScroll);
     auto* audioLayout = new QVBoxLayout(audioPage);
     audioLayout->setContentsMargins(10, 10, 10, 10);
     audioLayout->setSpacing(8);
@@ -126,6 +135,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     auto* form = new QFormLayout();
     form->setLabelAlignment(Qt::AlignLeft);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
 
     monitorDevice_ = new QComboBox(audioPage);
     monitorDevice_->setMinimumWidth(340);
@@ -208,9 +218,8 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     audioLayout->addWidget(monitoringState_);
 
     auto* note = new QLabel(
-        QStringLiteral("This selects the device OBS monitoring plays through, which is "
-                       "what you hear from Rona. Audio inputs will be added as a separate "
-                       "device choice when the audio-input source lands."),
+        QStringLiteral("Monitor / output device is what you hear from Rona. Use Audio input "
+                       "device to pick the capture source used by Audio Input clips."),
         audioPage);
     note->setWordWrap(true);
     ui::applyStoredStyle(note, QStringLiteral("color:#6E6E73;font-size:10px;"));
@@ -222,7 +231,8 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     ui::applyStoredStyle(status_, QStringLiteral("color:#80FFD2;font-size:10px;"));
     audioLayout->addWidget(status_);
 
-    tabs_->addTab(audioPage, QStringLiteral("Audio"));
+    audioScroll->setWidget(audioPage);
+    tabs_->addTab(audioScroll, QStringLiteral("Audio"));
 
     // --- Features: Appearance + core/add-on modules + future analyzer --------
     // One place for feature tuning (theme, optional engines, and future performance
@@ -255,6 +265,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     auto* appearanceForm = new QFormLayout();
     appearanceForm->setLabelAlignment(Qt::AlignLeft);
     appearanceForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    appearanceForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
     appearanceForm->setContentsMargins(0, 0, 0, 0);
     themeBox_ = new QComboBox(featuresPage_);
     themeBox_->setMinimumWidth(340);
@@ -367,6 +378,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     auto* videoForm = new QFormLayout();
     videoForm->setLabelAlignment(Qt::AlignLeft);
     videoForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    videoForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
 
 #if defined(__APPLE__)
     const QString shareLabel = QStringLiteral("Syphon");
@@ -454,7 +466,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     monitoringState_->setText(
         available ? QStringLiteral("Audio monitoring is available.")
                   : QStringLiteral("Audio monitoring is not available on this machine. "
-                                   "Check the Windows output device."));
+                                   "Check the selected output device."));
     test->setEnabled(available && monitorDevice_->count() > 0);
     connect(monitorDevice_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this, test](int) {

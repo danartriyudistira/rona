@@ -547,3 +547,14 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   dipakai untuk param, preview Light POV, dan slider. Berlaku dari Clip panel maupun Node
   Editor.
 
+- **UI anti-terpotong / anti-menumpuk (28 Des):** tab **Preferences > Audio** dibungkus
+  `QScrollArea` (sebelumnya konten setinggi >600px dipaksa masuk dialog 480px sehingga baris
+  tertekan/terpotong) dan ukuran default dialog diperbesar (760x600, min 640x480); form
+  Audio/Appearance/Video memakai `QFormLayout::WrapLongRows`; pesan monitoring tidak lagi
+  menyebut "Windows output device" dan catatan audio input yang usang diperbarui. Label-label
+  nilai di panel Composition/Layer/Clip/MIDI/Warp/Transisi/Inspector yang sebelumnya
+  `setFixedWidth` (mis. "Master Output", "Instrument", "Blend Mode", "Duration", value label)
+  kini `setMinimumWidth` sehingga melebar bila font butuh ruang dan teks tidak terpotong.
+  Theme Editor diberi lebar minimum 620 + default 660x660 agar grid 2 kolom tidak menekan
+  label/swatch.
+
