@@ -29,6 +29,7 @@
 #include "rona/platform/preferences.h"
 #include "rona/platform/spout_sender.h"
 #include "rona/ui/theme.h"
+#include "rona/ui/theme_editor_dialog.h"
 #include "rona/engine/audio_engine.h"
 
 #if defined(RONA_HAVE_OBS)
@@ -257,35 +258,23 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     appearanceForm->setContentsMargins(0, 0, 0, 0);
     themeBox_ = new QComboBox(featuresPage_);
     themeBox_->setMinimumWidth(340);
-    const QString activeTheme = currentThemeId();
-    int themeSelected = 0;
-    const auto& themes = availableThemes();
-    for (size_t i = 0; i < themes.size(); ++i) {
-        QPixmap swatch(14, 14);
-        swatch.fill(Qt::transparent);
-        {
-            QPainter p(&swatch);
-            p.setRenderHint(QPainter::Antialiasing, true);
-            p.setPen(QPen(ui::themedColor("#2E2E34"), 1.0));
-            p.setBrush(QColor(QLatin1String(themes[i].accentHex)));
-            p.drawRoundedRect(QRectF(1.0, 1.0, 12.0, 12.0), 3.0, 3.0);
-        }
-        const QString id = QString::fromLatin1(themes[i].id);
-        const QString label = (i == 0)
-                                  ? QStringLiteral("%1 (Default)")
-                                        .arg(QString::fromLatin1(themes[i].name))
-                                  : QString::fromLatin1(themes[i].name);
-        themeBox_->addItem(QIcon(swatch), label, id);
-        if (id.compare(activeTheme, Qt::CaseInsensitive) == 0)
-            themeSelected = static_cast<int>(i);
-    }
-    themeBox_->setCurrentIndex(themeSelected);
+    refreshThemeCombo(QString());
     appearanceForm->addRow(QStringLiteral("Application theme"), themeBox_);
     featuresLayout->addLayout(appearanceForm);
+    auto* themeButtonRow = new QHBoxLayout();
+    themeButtonRow->setSpacing(6);
+    auto* customizeTheme = new QPushButton(QStringLiteral("Customize Theme..."), featuresPage_);
+    customizeTheme->setToolTip(QStringLiteral(
+        "Edit warna tema aktif menjadi tema custom milik Anda, atau pilih tema bawaan lalu "
+        "buat versi custom baru. Tema custom disimpan di themes.json dan muncul di menu Theme."));
+    themeButtonRow->addWidget(customizeTheme);
+    themeButtonRow->addStretch();
+    featuresLayout->addLayout(themeButtonRow);
     addFeatureNote(QStringLiteral(
-        "Rona Monochrome is the default theme (pure monochrome grayscale). You can switch "
-        "to Resolume Arena or other workstation themes; panels, faders, clip cells and "
-        "controls update immediately and the choice is saved in preferences.json."));
+        "Rona Monochrome is the default theme. Switch to Resolume Arena, Ableton, or another "
+        "built-in palette, or click Customize Theme to create/edit your own colour version "
+        "(saved in themes.json). Theme changes apply immediately and are saved in "
+        "preferences.json; built-in themes are never modified."));
     featuresLayout->addSpacing(6);
 
     addFeatureSectionTitle(QStringLiteral("Core Foundation ? always on"));
@@ -352,6 +341,22 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
                     setTheme(chosenId);
                 }
             });
+    connect(customizeTheme, &QPushButton::clicked, this, [this] {
+        const QString currentId =
+            themeBox_ ? themeBox_->currentData().toString() : currentThemeId();
+        const QString existing = isCustomTheme(currentId) ? currentId : QString();
+        ThemeEditorDialog editor(currentId, existing, this);
+        if (editor.exec() != QDialog::Accepted) return;
+        const QString savedId = editor.savedThemeId();
+        if (savedId.isEmpty()) return;
+        refreshThemeCombo(savedId);
+        Preferences::instance().theme = savedId.toStdString();
+        Preferences::instance().save();
+        if (onThemeChanged_)
+            onThemeChanged_(savedId);
+        else
+            setTheme(savedId);
+    });
 
     // --- Video output / Spout (Windows) or Syphon (macOS) -------------------
     videoPage_ = new QWidget(tabs_);
@@ -466,6 +471,37 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     if (qEnvironmentVariableIsSet("RONA_PREF_APPLY")) {
         QTimer::singleShot(1200, this, [this] { apply(); });
     }
+}
+
+void PreferencesDialog::refreshThemeCombo(const QString& selectId) {
+    if (!themeBox_) return;
+    const QSignalBlocker blocker(themeBox_);
+    themeBox_->clear();
+    const QString active =
+        selectId.trimmed().isEmpty() ? currentThemeId() : selectId.trimmed();
+    const auto& themes = availableThemes();
+    int selected = 0;
+    for (size_t i = 0; i < themes.size(); ++i) {
+        QPixmap swatch(14, 14);
+        swatch.fill(Qt::transparent);
+        {
+            QPainter p(&swatch);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(QPen(ui::themedColor("#2E2E34"), 1.0));
+            p.setBrush(QColor(QLatin1String(themes[i].accentHex)));
+            p.drawRoundedRect(QRectF(1.0, 1.0, 12.0, 12.0), 3.0, 3.0);
+        }
+        const QString id = QString::fromLatin1(themes[i].id);
+        QString label = QString::fromLatin1(themes[i].name);
+        if (isCustomTheme(id))
+            label += QStringLiteral(" (Custom)");
+        else if (i == 0)
+            label += QStringLiteral(" (Default)");
+        themeBox_->addItem(QIcon(swatch), label, id);
+        if (id.compare(active, Qt::CaseInsensitive) == 0)
+            selected = static_cast<int>(i);
+    }
+    if (themeBox_->count() > 0) themeBox_->setCurrentIndex(selected);
 }
 
 void PreferencesDialog::refreshDevices() {

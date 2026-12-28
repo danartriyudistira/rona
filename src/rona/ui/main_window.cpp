@@ -4988,30 +4988,37 @@ void MainWindow::buildUi() {
     themeMenu->setObjectName(QStringLiteral("ronaThemeMenu"));
     auto* themeGroup = new QActionGroup(this);
     themeGroup->setExclusive(true);
-    const QString activeTheme = ui::currentThemeId();
-    const auto& themes = ui::availableThemes();
-    for (size_t i = 0; i < themes.size(); ++i) {
-        const QString id = QString::fromLatin1(themes[i].id);
-        const QString label = (i == 0)
-                                  ? QStringLiteral("%1 (Default)")
-                                        .arg(QString::fromLatin1(themes[i].name))
-                                  : QString::fromLatin1(themes[i].name);
-        QPixmap swatch(12, 12);
-        swatch.fill(Qt::transparent);
-        {
-            QPainter p(&swatch);
-            p.setRenderHint(QPainter::Antialiasing, true);
-            p.setPen(Qt::NoPen);
-            p.setBrush(QColor(QLatin1String(themes[i].accentHex)));
-            p.drawEllipse(QPointF(6.0, 6.0), 4.5, 4.5);
+    auto populateThemeMenu = [this, themeMenu, themeGroup] {
+        for (QAction* oldAct : themeGroup->actions()) themeGroup->removeAction(oldAct);
+        themeMenu->clear();
+        const QString activeTheme = ui::currentThemeId();
+        const auto& themes = ui::availableThemes();
+        for (size_t i = 0; i < themes.size(); ++i) {
+            const QString id = QString::fromLatin1(themes[i].id);
+            QString label = QString::fromLatin1(themes[i].name);
+            if (i == 0)
+                label += QStringLiteral(" (Default)");
+            else if (ui::isCustomTheme(id))
+                label += QStringLiteral(" (Custom)");
+            QPixmap swatch(12, 12);
+            swatch.fill(Qt::transparent);
+            {
+                QPainter p(&swatch);
+                p.setRenderHint(QPainter::Antialiasing, true);
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor(QLatin1String(themes[i].accentHex)));
+                p.drawEllipse(QPointF(6.0, 6.0), 4.5, 4.5);
+            }
+            QAction* act = themeMenu->addAction(QIcon(swatch), label);
+            act->setCheckable(true);
+            act->setData(id);
+            act->setChecked(id.compare(activeTheme, Qt::CaseInsensitive) == 0);
+            themeGroup->addAction(act);
+            connect(act, &QAction::triggered, this, [this, id] { applyAppTheme(id); });
         }
-        QAction* act = themeMenu->addAction(QIcon(swatch), label);
-        act->setCheckable(true);
-        act->setData(id);
-        act->setChecked(id.compare(activeTheme, Qt::CaseInsensitive) == 0);
-        themeGroup->addAction(act);
-        connect(act, &QAction::triggered, this, [this, id] { applyAppTheme(id); });
-    }
+    };
+    connect(themeMenu, &QMenu::aboutToShow, this, [populateThemeMenu] { populateThemeMenu(); });
+    populateThemeMenu();
     midiDawAction_ = viewMenu->addAction(QStringLiteral("MIDI DAW"));
     midiDawAction_->setObjectName(QStringLiteral("midiDawAction"));
     midiDawAction_->setCheckable(true);
@@ -5039,7 +5046,17 @@ void MainWindow::buildUi() {
     dashboardPerformanceAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")));
     connect(dashboardPerformanceAction_, &QAction::triggered, this,
             [this](bool on) { setDashboardPerformanceMode(on); });
-    auto* reset = viewMenu->addAction(QStringLiteral("Reset layout"));
+    auto* saveLayoutAct = viewMenu->addAction(QStringLiteral("Save Layout"));
+    saveLayoutAct->setObjectName(QStringLiteral("saveLayoutAction"));
+    saveLayoutAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+L")));
+    saveLayoutAct->setToolTip(QStringLiteral(
+        "Simpan posisi panel/dock, ukuran jendela, dan layout workspace saat ini ke layout.ini."));
+    connect(saveLayoutAct, &QAction::triggered, this, [this] {
+        saveLayout();
+        setStatusNotice(
+            QStringLiteral("Layout tersimpan: posisi panel & ukuran jendela disimpan"), 3.0);
+    });
+    auto* reset = viewMenu->addAction(QStringLiteral("Reset Layout"));
     connect(reset, &QAction::triggered, this, &MainWindow::resetLayout);
     viewMenu->addSeparator();
     auto* aboutAction = viewMenu->addAction(QStringLiteral("About RONA..."));
@@ -5674,6 +5691,7 @@ void MainWindow::saveLayout() {
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
     settings.setValue(QStringLiteral("stateVersion"), kLayoutStateVersion);
     settings.setValue(QStringLiteral("state"), saveState(kLayoutStateVersion));
+    settings.sync();
 }
 
 void MainWindow::restoreLayout() {

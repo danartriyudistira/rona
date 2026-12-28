@@ -279,6 +279,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/rona/ui/svg_live_editor.cpp
     src/rona/ui/svg_live_editor.h
     src/rona/ui/theme.cpp
+    src/rona/ui/theme_editor_dialog.cpp
+    src/rona/ui/theme_editor_dialog.h
     src/rona/ui/trim_bar.cpp
 )
 

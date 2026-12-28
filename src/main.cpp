@@ -39,6 +39,7 @@
 #include "rona/ui/main_window.h"
 #include "rona/ui/splash_screen.h"
 #include "rona/ui/theme.h"
+#include "rona/ui/theme_editor_dialog.h"
 
 #if defined(RONA_HAVE_OBS)
 #include <obs.h>
@@ -455,6 +456,73 @@ int runCookAudioSmoke(QApplication& app) {
             graphAudioOk && graphFileOk && graphPcmOk) ? 0 : 1;
 }
 
+/// Headless custom-theme persistence check (uses the process APPDATA/settings dir, so a
+/// temporary APPDATA keeps the real user themes.json untouched).
+int runThemeSmoke() {
+    const QString baseId = QStringLiteral("resolume_arena");
+    std::map<std::string, QString> colors;
+    for (const rona::ui::ThemeColorRole& role : rona::ui::themeColorRoles()) {
+        const QColor c = rona::ui::themeRoleColor(baseId, role.key);
+        if (c.isValid()) colors[role.key] = c.name();
+    }
+    colors["accent"] = QStringLiteral("#112233");
+    colors["text"] = QStringLiteral("#F0F0F0");
+    QString error;
+    const QString id = rona::ui::saveCustomTheme(QString(), QStringLiteral("Smoke Theme"),
+                                                 baseId, colors, &error);
+    bool ok = !id.isEmpty() && rona::ui::isCustomTheme(id) &&
+              rona::ui::themeRoleColor(id, "accent") == QColor(QStringLiteral("#112233"));
+    bool listed = false;
+    if (!id.isEmpty()) {
+        for (const rona::ui::ThemeInfo& info : rona::ui::availableThemes()) {
+            if (id == QLatin1String(info.id) && QLatin1String(info.name) == QStringLiteral("Smoke Theme"))
+                listed = true;
+        }
+    }
+    ok = ok && listed;
+    QString storedName;
+    QString storedBase;
+    std::map<std::string, QString> storedColors;
+    ok = ok && rona::ui::customThemeDefinition(id, storedName, storedBase, storedColors) &&
+         storedName == QStringLiteral("Smoke Theme") &&
+         storedBase == baseId &&
+         storedColors.count("accent") && storedColors["accent"] == QStringLiteral("#112233");
+    rona::ui::setTheme(id);
+    ok = ok && rona::ui::currentThemeId() == id &&
+         rona::ui::token("accent") == QColor(QStringLiteral("#112233"));
+
+    colors["accent"] = QStringLiteral("#445566");
+    error.clear();
+    const QString updated = rona::ui::saveCustomTheme(
+        id, QStringLiteral("Smoke Theme 2"), baseId, colors, &error);
+    ok = ok && updated == id && rona::ui::themeRoleColor(id, "accent") ==
+                                      QColor(QStringLiteral("#445566"));
+    bool updatedListed = false;
+    for (const rona::ui::ThemeInfo& info : rona::ui::availableThemes()) {
+        if (id == QLatin1String(info.id) &&
+            QLatin1String(info.name) == QStringLiteral("Smoke Theme 2")) {
+            updatedListed = true;
+        }
+    }
+    ok = ok && updatedListed;
+    const QString file = QString::fromStdString(rona::Paths::settingsDir().toStdString()) +
+                         QStringLiteral("/themes.json");
+    ok = ok && QFile::exists(file);
+
+    error.clear();
+    const bool builtinDelete = rona::ui::deleteCustomTheme(QStringLiteral("rona_monochrome"), &error);
+    ok = ok && !builtinDelete;
+    error.clear();
+    const bool deleted = rona::ui::deleteCustomTheme(id, &error);
+    ok = ok && deleted && !rona::ui::isCustomTheme(id) &&
+         rona::ui::currentThemeId() == QStringLiteral("rona_monochrome");
+    rona::ui::setTheme(QStringLiteral("rona_monochrome"));
+    std::printf("rona: theme smoke ok=%d id=%s error=%s\n", ok ? 1 : 0, id.toUtf8().constData(),
+                error.isEmpty() ? "" : error.toUtf8().constData());
+    std::fflush(stdout);
+    return ok ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -481,6 +549,7 @@ int main(int argc, char** argv) {
     if (qEnvironmentVariableIsSet("RONA_TEST_CRASH")) std::abort(); // crash-log test hook
     rona::Preferences::instance().load();
     rona::ui::applyTheme(app, QString::fromStdString(rona::Preferences::instance().theme));
+    if (qEnvironmentVariableIsSet("RONA_THEME_SMOKE")) return runThemeSmoke();
     rona::platform::SpoutSender::instance().configure(
         rona::Preferences::instance().video.spoutEnabled,
         rona::Preferences::instance().video.spoutSenderName);

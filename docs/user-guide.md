@@ -380,14 +380,39 @@ pertama akan membawa cache-nya (termasuk sidecar audio) saat Save/Save As.
 
 Semua pengaturan fitur RONA dikumpulkan di **Preferences > Features**:
 
-- **Appearance** ? pilih tema aplikasi (default Rona Monochrome).
-- **Core Foundation ? always on** ? Audio & Video Mixer dan Visual Effects adalah fondasi
+- **Appearance** - pilih tema aplikasi (default Rona Monochrome, Resolume Arena, Ableton
+  Live Slate, TouchDesigner Dark, Cyberpunk Neon, Carbon Mono OLED, Daylight Studio, atau
+  tema custom Anda).
+- **Core Foundation - always on** - Audio & Video Mixer dan Visual Effects adalah fondasi
   dasar RONA dan tidak bisa dinonaktifkan.
-- **Additional Features** ? toggle **Enable 3D Engine** dan **Enable MIDI DAW** untuk
+- **Additional Features** - toggle **Enable 3D Engine** dan **Enable MIDI DAW** untuk
   menyesuaikan performa mesin.
-- **Performance & Add-ons** ? area untuk sistem analisis komputer (CPU/RAM/GPU/audio) dan
+- **Performance & Add-ons** - area untuk sistem analisis komputer (CPU/RAM/GPU/audio) dan
   manajemen add-on/plugin di masa depan; analyzer akan merekomendasikan fitur tambahan
   mana yang sebaiknya aktif/nonaktif sesuai spesifikasi laptop.
+
+### Custom Theme (warna tema milik pengguna)
+
+1. Buka **Preferences > Features > Appearance**.
+2. Pilih tema bawaan sebagai basis, lalu klik **Customize Theme...** (atau pilih tema
+   custom yang sudah ada untuk mengeditnya).
+3. Isi **Theme name**, lalu klik tombol warna untuk tiap peran (window, panel, header,
+   border, text, accent, preview/queue/error, fader, dll) dan pilih warna lewat color
+   picker. Preview strip di atas daftar warna ikut berubah.
+4. Klik **Save Theme** untuk menyimpan tema baru, **Save as New** untuk membuat salinan
+   dari tema custom yang sedang diedit, atau **Delete Theme** untuk menghapus tema custom.
+5. Tema custom langsung muncul di dropdown Appearance dan menu **View > Theme**, tersimpan
+   di `<settingsDir>/themes.json` (`%APPDATA%\Rona\themes.json` di Windows), dan tema
+   bawaan tidak diubah. Pilihan tema aktif tetap disimpan di `preferences.json`.
+
+## Layout: Save Layout & Reset
+
+- **View > Save Layout** (`Ctrl+Alt+L`) menyimpan posisi panel/dock, susunan tab, ukuran
+  jendela, dan state workspace saat ini ke `<settingsDir>/layout.ini` tanpa harus menutup
+  aplikasi. Layout juga tetap otomatis disimpan saat aplikasi ditutup.
+- **View > Reset Layout** menghapus layout tersimpan dan mengembalikan susunan panel
+  default pabrik; layout baru akan tersimpan lagi saat Anda menekan **Save Layout** atau
+  menutup aplikasi.
 
 ## Enable / Disable MIDI DAW
 

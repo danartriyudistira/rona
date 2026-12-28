@@ -34,8 +34,14 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <deque>
 #include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
 #include <string_view>
+
+#include <nlohmann/json.hpp>
 
 namespace rona::ui {
 
@@ -259,15 +265,307 @@ constexpr ThemePalette kThemes[] = {
     },
 };
 
+using ThemeFieldPtr = const char* ThemePalette::*;
+
+struct ThemeRoleDef {
+    const char* key;
+    const char* label;
+    std::vector<ThemeFieldPtr> fields;
+};
+
+const std::vector<ThemeRoleDef>& themeRoleDefs() {
+    static const std::vector<ThemeRoleDef> roles = {
+        {"window", "Window background",
+         {&ThemePalette::windowBg, &ThemePalette::resWindow}},
+        {"panel", "Panel background",
+         {&ThemePalette::tabPaneBg, &ThemePalette::resPanel, &ThemePalette::bgPanel,
+          &ThemePalette::bgGrid}},
+        {"header", "Header / toolbar",
+         {&ThemePalette::toolbarBg, &ThemePalette::resPanelHeader, &ThemePalette::bgMenu,
+          &ThemePalette::bgMonitorFooter}},
+        {"headerSelected", "Active tab / header",
+         {&ThemePalette::tabSelectedBg, &ThemePalette::resPanelHeaderSelected}},
+        {"section", "Section background", {&ThemePalette::resSection}},
+        {"control", "Control background", {&ThemePalette::controlBg}},
+        {"controlBorder", "Control border", {&ThemePalette::controlBorder}},
+        {"controlHover", "Control hover", {&ThemePalette::controlHover}},
+        {"border", "Borders / dividers",
+         {&ThemePalette::toolbarBorder, &ThemePalette::resBorder,
+          &ThemePalette::resSectionBorder, &ThemePalette::lineEdge,
+          &ThemePalette::lineSubtle, &ThemePalette::divider}},
+        {"cell", "Clip cell background",
+         {&ThemePalette::resRowAlt, &ThemePalette::bgCell, &ThemePalette::bgHeaderTrigger}},
+        {"row", "Row background", {&ThemePalette::resRow}},
+        {"text", "Primary text", {&ThemePalette::textMain, &ThemePalette::textPrimary}},
+        {"textDim", "Secondary text",
+         {&ThemePalette::labelMuted, &ThemePalette::resLabel, &ThemePalette::textDim}},
+        {"textMuted", "Muted hint text",
+         {&ThemePalette::resHint, &ThemePalette::textMuted}},
+        {"textValue", "Value text", {&ThemePalette::resValue}},
+        {"headerText", "Header text", {&ThemePalette::resPanelHeaderText}},
+        {"sectionText", "Section text", {&ThemePalette::resSectionText}},
+        {"textOnAccent", "Text on accent",
+         {&ThemePalette::textOnAccent, &ThemePalette::tabSelectedText}},
+        {"accent", "Accent", {&ThemePalette::accent}},
+        {"accentHover", "Accent hover", {&ThemePalette::accentHover}},
+        {"preview", "Preview marker", {&ThemePalette::preview}},
+        {"queue", "Queue marker", {&ThemePalette::queue}},
+        {"error", "Error marker", {&ThemePalette::error}},
+        {"faderTrack", "Fader track", {&ThemePalette::faderTrack}},
+        {"faderMaster", "Fader master", {&ThemePalette::faderMaster}},
+        {"faderAudio", "Fader audio", {&ThemePalette::faderAudio}},
+        {"faderVideo", "Fader video", {&ThemePalette::faderVideo}},
+    };
+    return roles;
+}
+
+struct CustomThemeRecord {
+    std::string id;
+    std::string name;
+    std::string baseId;
+    std::map<std::string, std::string> colors;
+};
+
+struct CustomThemeRuntime {
+    CustomThemeRecord record;
+    ThemePalette palette{};
+    std::deque<std::string> storage;
+};
+
 const ThemePalette* g_activeTheme = &kThemes[0];
 bool g_fontsLoaded = false;
+bool g_customThemesLoaded = false;
+std::vector<CustomThemeRecord> g_customRecords;
+std::vector<std::unique_ptr<CustomThemeRuntime>> g_customRuntime;
+std::vector<ThemeInfo> g_themeInfos;
+
+std::filesystem::path customThemesPath() {
+    return std::filesystem::path(Paths::settingsDir().toStdString()) / "themes.json";
+}
+
+const ThemePalette& findBuiltinPalette(const std::string& id) {
+    const QByteArray utf8 = QString::fromStdString(id).trimmed().toUtf8();
+    for (const ThemePalette& p : kThemes) {
+        if (utf8.compare(p.id, Qt::CaseInsensitive) == 0 ||
+            utf8.compare(p.name, Qt::CaseInsensitive) == 0) {
+            return p;
+        }
+    }
+    return kThemes[0];
+}
+
+const ThemePalette& findPaletteNoLoad(const std::string& id) {
+    const QByteArray utf8 = QString::fromStdString(id).trimmed().toUtf8();
+    for (const ThemePalette& p : kThemes) {
+        if (utf8.compare(p.id, Qt::CaseInsensitive) == 0 ||
+            utf8.compare(p.name, Qt::CaseInsensitive) == 0) {
+            return p;
+        }
+    }
+    for (const auto& rt : g_customRuntime) {
+        if (!rt) continue;
+        if (utf8.compare(rt->record.id.c_str(), Qt::CaseInsensitive) == 0 ||
+            utf8.compare(rt->record.name.c_str(), Qt::CaseInsensitive) == 0) {
+            return rt->palette;
+        }
+    }
+    return kThemes[0];
+}
+
+std::string normalizeHexColor(const std::string& raw) {
+    const QColor c(QString::fromStdString(raw).trimmed());
+    if (!c.isValid()) return {};
+    return c.name(QColor::HexRgb).toUpper().toStdString();
+}
+
+std::unique_ptr<CustomThemeRuntime> buildCustomRuntime(const CustomThemeRecord& record) {
+    auto rt = std::make_unique<CustomThemeRuntime>();
+    rt->record = record;
+    rt->palette = findBuiltinPalette(record.baseId);
+    rt->palette.id = rt->record.id.c_str();
+    rt->palette.name = rt->record.name.c_str();
+    auto intern = [&](std::string text) -> const char* {
+        rt->storage.push_back(std::move(text));
+        return rt->storage.back().c_str();
+    };
+    for (const ThemeRoleDef& role : themeRoleDefs()) {
+        const auto it = record.colors.find(role.key);
+        if (it == record.colors.end()) continue;
+        const std::string hex = normalizeHexColor(it->second);
+        if (hex.empty()) continue;
+        for (ThemeFieldPtr field : role.fields) rt->palette.*field = intern(hex);
+        if (std::string_view(role.key) == "accent")
+            rt->palette.accentAlpha = intern(hex + "22");
+    }
+    return rt;
+}
+
+void rebuildThemeRuntime(const std::string& preferActiveId) {
+    g_customRuntime.clear();
+    g_customRuntime.reserve(g_customRecords.size());
+    for (const CustomThemeRecord& record : g_customRecords)
+        g_customRuntime.push_back(buildCustomRuntime(record));
+    g_themeInfos.clear();
+    for (const ThemePalette& p : kThemes)
+        g_themeInfos.push_back(ThemeInfo{p.id, p.name, p.accent});
+    for (const auto& rt : g_customRuntime) {
+        g_themeInfos.push_back(ThemeInfo{rt->record.id.c_str(), rt->record.name.c_str(),
+                                         rt->palette.accent});
+    }
+    g_activeTheme = &findPaletteNoLoad(preferActiveId);
+}
+
+bool saveCustomThemesFile(std::string& error) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path path = customThemesPath();
+    fs::create_directories(path.parent_path(), ec);
+    if (ec) {
+        error = "Cannot create settings directory: " + ec.message();
+        return false;
+    }
+    nlohmann::json root = nlohmann::json::object();
+    root["version"] = 1;
+    nlohmann::json themes = nlohmann::json::array();
+    for (const CustomThemeRecord& rec : g_customRecords) {
+        nlohmann::json colors = nlohmann::json::object();
+        for (const auto& [key, value] : rec.colors) colors[key] = value;
+        themes.push_back(nlohmann::json{{"id", rec.id},
+                                        {"name", rec.name},
+                                        {"base", rec.baseId},
+                                        {"colors", std::move(colors)}});
+    }
+    root["themes"] = std::move(themes);
+    const fs::path temp = fs::path(path.string() + ".tmp");
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            error = "Cannot write " + temp.string();
+            return false;
+        }
+        out << root.dump(2) << '\n';
+        out.flush();
+        if (!out) {
+            error = "Write error for " + temp.string();
+            return false;
+        }
+    }
+    fs::remove(path, ec);
+    fs::rename(temp, path, ec);
+    if (ec) {
+        error = "Cannot replace themes.json: " + ec.message();
+        fs::remove(temp, ec);
+        return false;
+    }
+    return true;
+}
+
+bool isBuiltinThemeId(const std::string& id) {
+    for (const ThemePalette& p : kThemes) {
+        if (id == p.id) return true;
+    }
+    return false;
+}
+
+std::string makeUniqueCustomId(const std::string& name) {
+    std::string slug;
+    for (unsigned char c : name) {
+        if (std::isalnum(c)) {
+            slug.push_back(static_cast<char>(std::tolower(c)));
+        } else if (!slug.empty() && slug.back() != '_') {
+            slug.push_back('_');
+        }
+    }
+    while (!slug.empty() && slug.back() == '_') slug.pop_back();
+    if (slug.empty()) slug = "theme";
+    if (slug.size() > 28) slug.resize(28);
+    std::string base = "custom_" + slug;
+    std::string candidate = base;
+    int suffix = 2;
+    auto exists = [&](const std::string& id) {
+        if (isBuiltinThemeId(id)) return true;
+        for (const CustomThemeRecord& rec : g_customRecords) {
+            if (rec.id == id) return true;
+        }
+        return false;
+    };
+    while (exists(candidate)) {
+        candidate = base + "_" + std::to_string(suffix++);
+    }
+    return candidate;
+}
+
+void ensureCustomThemesLoaded() {
+    if (g_customThemesLoaded) return;
+    g_customThemesLoaded = true;
+    const std::string activeId =
+        g_activeTheme ? std::string(g_activeTheme->id) : std::string("rona_monochrome");
+    g_customRecords.clear();
+    const std::filesystem::path path = customThemesPath();
+    std::ifstream input(path, std::ios::binary);
+    if (input) {
+        try {
+            nlohmann::json root;
+            input >> root;
+            if (root.is_object()) {
+                const auto themesIt = root.find("themes");
+                if (themesIt != root.end() && themesIt->is_array()) {
+                    for (const nlohmann::json& item : *themesIt) {
+                        if (!item.is_object()) continue;
+                        CustomThemeRecord rec;
+                        const auto idIt = item.find("id");
+                        const auto nameIt = item.find("name");
+                        const auto baseIt = item.find("base");
+                        if (idIt == item.end() || !idIt->is_string()) continue;
+                        if (nameIt == item.end() || !nameIt->is_string()) continue;
+                        rec.id = idIt->get<std::string>();
+                        rec.name = nameIt->get<std::string>();
+                        rec.baseId = baseIt != item.end() && baseIt->is_string()
+                                         ? baseIt->get<std::string>()
+                                         : std::string("rona_monochrome");
+                        if (rec.id.empty() || rec.name.empty() ||
+                            isBuiltinThemeId(rec.id))
+                            continue;
+                        bool duplicate = false;
+                        for (const CustomThemeRecord& existing : g_customRecords)
+                            duplicate = duplicate || existing.id == rec.id;
+                        if (duplicate) continue;
+                        if (const auto colorsIt = item.find("colors");
+                            colorsIt != item.end() && colorsIt->is_object()) {
+                            for (const ThemeRoleDef& role : themeRoleDefs()) {
+                                const auto cit = colorsIt->find(role.key);
+                                if (cit == colorsIt->end() || !cit->is_string()) continue;
+                                const std::string hex =
+                                    normalizeHexColor(cit->get<std::string>());
+                                if (!hex.empty()) rec.colors[role.key] = hex;
+                            }
+                        }
+                        if (rec.colors.empty()) continue;
+                        g_customRecords.push_back(std::move(rec));
+                    }
+                }
+            }
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "rona: themes.json load failed: %s\n", error.what());
+        }
+    }
+    rebuildThemeRuntime(activeId);
+}
 
 const ThemePalette& findPalette(const QString& id) {
+    ensureCustomThemesLoaded();
     const QByteArray utf8 = id.trimmed().toUtf8();
     for (const ThemePalette& p : kThemes) {
         if (utf8.compare(p.id, Qt::CaseInsensitive) == 0 ||
             utf8.compare(p.name, Qt::CaseInsensitive) == 0) {
             return p;
+        }
+    }
+    for (const auto& rt : g_customRuntime) {
+        if (!rt) continue;
+        if (utf8.compare(rt->record.id.c_str(), Qt::CaseInsensitive) == 0 ||
+            utf8.compare(rt->record.name.c_str(), Qt::CaseInsensitive) == 0) {
+            return rt->palette;
         }
     }
     return kThemes[0];
@@ -532,14 +830,161 @@ public:
 };
 
 const std::vector<ThemeInfo>& availableThemes() {
-    static const std::vector<ThemeInfo> list = [] {
-        std::vector<ThemeInfo> out;
-        for (const ThemePalette& p : kThemes) {
-            out.push_back(ThemeInfo{p.id, p.name, p.accent});
-        }
+    ensureCustomThemesLoaded();
+    return g_themeInfos;
+}
+
+const std::vector<ThemeColorRole>& themeColorRoles() {
+    static const std::vector<ThemeColorRole> roles = [] {
+        std::vector<ThemeColorRole> out;
+        for (const ThemeRoleDef& role : themeRoleDefs())
+            out.push_back(ThemeColorRole{role.key, role.label});
         return out;
     }();
-    return list;
+    return roles;
+}
+
+QColor themeRoleColor(const QString& themeId, const char* roleKey) {
+    ensureCustomThemesLoaded();
+    if (!roleKey) return {};
+    const ThemePalette& p =
+        themeId.trimmed().isEmpty()
+            ? (g_activeTheme ? *g_activeTheme : kThemes[0])
+            : findPalette(themeId);
+    for (const ThemeRoleDef& role : themeRoleDefs()) {
+        if (std::string_view(role.key) != std::string_view(roleKey)) continue;
+        if (role.fields.empty()) return {};
+        const char* hex = p.*(role.fields.front());
+        return hex ? QColor(QString::fromLatin1(hex)) : QColor();
+    }
+    return {};
+}
+
+bool isCustomTheme(const QString& id) {
+    ensureCustomThemesLoaded();
+    const std::string key = id.trimmed().toStdString();
+    if (key.empty()) return false;
+    for (const CustomThemeRecord& rec : g_customRecords) {
+        if (rec.id == key) return true;
+    }
+    return false;
+}
+
+bool customThemeDefinition(const QString& id, QString& name, QString& baseThemeId,
+                           std::map<std::string, QString>& colors) {
+    ensureCustomThemesLoaded();
+    const std::string key = id.trimmed().toStdString();
+    for (const CustomThemeRecord& rec : g_customRecords) {
+        if (rec.id != key) continue;
+        name = QString::fromStdString(rec.name);
+        baseThemeId = QString::fromStdString(rec.baseId);
+        colors.clear();
+        for (const auto& [roleKey, hex] : rec.colors)
+            colors[roleKey] = QString::fromStdString(hex);
+        return true;
+    }
+    return false;
+}
+
+QString saveCustomTheme(const QString& existingId, const QString& name,
+                        const QString& baseThemeId,
+                        const std::map<std::string, QString>& colors,
+                        QString* error) {
+    ensureCustomThemesLoaded();
+    const QString cleanName = name.trimmed();
+    if (cleanName.isEmpty()) {
+        if (error) *error = QStringLiteral("Theme name cannot be empty.");
+        return {};
+    }
+    std::string baseId = baseThemeId.trimmed().toStdString();
+    bool baseIsBuiltin = false;
+    for (const ThemePalette& p : kThemes) {
+        if (baseId.compare(p.id) == 0 || baseId == p.name) {
+            baseId = p.id;
+            baseIsBuiltin = true;
+            break;
+        }
+    }
+    if (!baseIsBuiltin) {
+        if (error) *error = QStringLiteral("Base theme must be a built-in theme.");
+        return {};
+    }
+    std::map<std::string, std::string> normalized;
+    for (const ThemeRoleDef& role : themeRoleDefs()) {
+        const auto it = colors.find(role.key);
+        if (it == colors.end()) continue;
+        const std::string hex = normalizeHexColor(it->second.toStdString());
+        if (!hex.empty()) normalized[role.key] = hex;
+    }
+    const std::string wantedId = existingId.trimmed().toStdString();
+    int existingIndex = -1;
+    for (size_t i = 0; i < g_customRecords.size(); ++i) {
+        if (g_customRecords[i].id == wantedId) {
+            existingIndex = static_cast<int>(i);
+            break;
+        }
+    }
+    CustomThemeRecord record;
+    record.name = cleanName.toStdString();
+    record.baseId = baseId;
+    record.colors = std::move(normalized);
+    if (existingIndex >= 0) {
+        record.id = g_customRecords[static_cast<size_t>(existingIndex)].id;
+    } else {
+        record.id = makeUniqueCustomId(record.name);
+    }
+    const std::string activeId =
+        g_activeTheme ? std::string(g_activeTheme->id) : std::string("rona_monochrome");
+    CustomThemeRecord previousRecord;
+    if (existingIndex >= 0) {
+        previousRecord = g_customRecords[static_cast<size_t>(existingIndex)];
+        g_customRecords[static_cast<size_t>(existingIndex)] = record;
+    } else {
+        g_customRecords.push_back(record);
+    }
+    std::string fileError;
+    if (!saveCustomThemesFile(fileError)) {
+        if (existingIndex >= 0)
+            g_customRecords[static_cast<size_t>(existingIndex)] = previousRecord;
+        else
+            g_customRecords.pop_back();
+        if (error) *error = QString::fromStdString(fileError);
+        return {};
+    }
+    rebuildThemeRuntime(activeId);
+    const std::string savedId = record.id;
+    if (activeId == savedId) syncResolumeTokens(*g_activeTheme);
+    return QString::fromStdString(savedId);
+}
+
+bool deleteCustomTheme(const QString& id, QString* error) {
+    ensureCustomThemesLoaded();
+    const std::string key = id.trimmed().toStdString();
+    int index = -1;
+    for (size_t i = 0; i < g_customRecords.size(); ++i) {
+        if (g_customRecords[i].id == key) {
+            index = static_cast<int>(i);
+            break;
+        }
+    }
+    if (index < 0) {
+        if (error) *error = QStringLiteral("Only custom themes can be deleted.");
+        return false;
+    }
+    const std::string activeId =
+        g_activeTheme ? std::string(g_activeTheme->id) : std::string("rona_monochrome");
+    const CustomThemeRecord removed = g_customRecords[static_cast<size_t>(index)];
+    g_customRecords.erase(g_customRecords.begin() + index);
+    std::string fileError;
+    if (!saveCustomThemesFile(fileError)) {
+        g_customRecords.insert(g_customRecords.begin() + index, removed);
+        if (error) *error = QString::fromStdString(fileError);
+        return false;
+    }
+    const bool wasActive = activeId == key;
+    rebuildThemeRuntime(wasActive ? std::string("rona_monochrome") : activeId);
+    if (wasActive) syncResolumeTokens(*g_activeTheme);
+    return true;
 }
 
 QString currentThemeId() {

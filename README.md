@@ -54,6 +54,9 @@ for uses outside its intended personal capacity.*
   tanpa mematikan video, audio FX, atau 3D.
 - **Freeze / Cook:** bake visual node graph ke HAP dan audio (node graph audio, MIDI +
   instrumen internal/VST) ke sidecar PCM 48 kHz; clip effect tetap live.
+- **Layout & tema:** **View > Save Layout** (`Ctrl+Alt+L`) untuk menyimpan workspace;
+  **Preferences > Features > Appearance > Customize Theme** untuk membuat tema warna
+  custom sendiri (tersimpan di `themes.json`) di samping tema bawaan.
 - **Kontrol live:** MIDI, Dashboard, OSC/Resolume Link, MCP lokal.
 - **Output:** monitor layar penuh, multi-output, Spout2.
 - **Project `.rona`:** paket project + media, autosave, recovery, crash log.

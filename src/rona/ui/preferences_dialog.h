@@ -26,6 +26,7 @@ public:
 
 private:
     void refreshDevices();
+    void refreshThemeCombo(const QString& selectId = {});
     void refreshLatencyEstimate();
     void refreshSpoutStatus();
     bool apply();

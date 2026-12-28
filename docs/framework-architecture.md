@@ -192,6 +192,12 @@ media.audio (asset, trim, gain, mute, ...) ??? clip_output.audio
 - The Preferences **Features** tab groups Appearance (theme), core foundation (always-on
   Audio & Video Mixer + Visual Effects), additional feature toggles (3D Engine, MIDI DAW),
   and the future Performance & Add-ons area (system analyzer + add-on/plugin manager).
+- Custom themes (`src/rona/ui/theme_editor_dialog.*`, `ui::saveCustomTheme` /
+  `deleteCustomTheme`) edit semantic colour roles on top of a built-in base and persist to
+  `<settingsDir>/themes.json`; built-in `kThemes` stay immutable, custom palettes are
+  rebuilt dynamically and exposed through `availableThemes()` / View > Theme.
+- **View > Save Layout** calls `MainWindow::saveLayout()` explicitly (same `layout.ini`
+  written on close); **Reset Layout** clears it and restores the factory dock layout.
 - Disabled behavior: `core::isMidiDawNodeType()` classifies DAW-only modules; the palette
   hides them (legacy `findNodeType()` still resolves them so old graphs compile) while basic
   audio generators (`oscillator`, `audio_noise`) and `media.audio` stay available;
