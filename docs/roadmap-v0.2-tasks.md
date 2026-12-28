@@ -662,7 +662,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   lewat callback `onCanvasChanged`; Cancel tidak mengubah canvas. Tab Video dibungkus
   QScrollArea agar tetap muat di jendela kecil.
 
-- **v0.2.9 — Windows installer (Inno Setup) + updater setup.exe (28 Des):** rilis Windows
+- **v0.2.9 - Windows installer (Inno Setup) + updater setup.exe (28 Des):** rilis Windows
   kini berupa installer per-user `Rona-v<versi>-win64-setup.exe` (`installer/windows/Rona.iss`,
   dikompilasi `scripts/package-release.ps1` lewat ISCC; shortcut Start Menu + opsi Desktop +
   uninstaller; data pengguna tidak disentuh), bukan ZIP portable. `scripts/release-windows.ps1`
@@ -670,6 +670,13 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   SHA-256, dan upload ke GitHub Release. In-app updater Windows kini memilih aset
   `-win64-setup.exe` (fallback `-win64.zip` lama): verifikasi versi file installer, lalu helper
   PowerShell menjalankan installer senyap dengan backup/rollback folder aplikasi.
+- **Windows parity v0.2.9 (28 Des):** `scripts/release-windows.ps1` diperbaiki untuk Windows
+  PowerShell (named splatting hashtable untuk `build.ps1`/`test.ps1`/`package-release.ps1`,
+  `gh release view` tidak lagi melempar exception saat release belum ada sehingga `gh release
+  create` jalan); `Edit > Settings...` memakai fallback `Ctrl+,` karena
+  `QKeySequence::Preferences` kosong di Qt Windows; `RONA_UPDATE_SMOKE=1` menguji mode ZIP
+  dan `setup.exe` (`installer=1`). Installer `dist/Rona-v0.2.9-win64-setup.exe` berhasil
+  dibangun dan diuji silent install/uninstall di Windows.
 
 - **Paritas Windows shortcut Settings (28 Des):** `QKeySequence::Preferences` kosong di Qt
   Windows (hanya terisi `Cmd+,` di macOS), sementara shortcut tombol toolbar sudah dihapus

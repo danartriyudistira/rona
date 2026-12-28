@@ -140,7 +140,9 @@ Implementasi Windows (sudah ada di `main`):
   fallback.
 - Smoke Windows (`RONA_UPDATE_SMOKE=1`) membangun ZIP palsu `Rona-v9.9.9-win64.zip`
   berisi `rona.exe` build saat ini + file dummy, `.sha256`, dan folder app sementara
-  lewat `RONA_UPDATE_TEST_APP_DIR`, lalu memverifikasi hasil staging (`ok=1 staged=1`).
+  lewat `RONA_UPDATE_TEST_APP_DIR`, lalu memverifikasi mode ZIP lama (`staged=1`) dan
+  mode installer `Rona-v9.9.9-win64-setup.exe` (`installer=1`, verifikasi checksum +
+  versi file installer): `update smoke ok=1 staged=1 installer=1`.
 
 Yang masih perlu dilakukan divisi Windows:
 - Build & upload installer `Rona-v0.2.9-win64-setup.exe` + `.sha256` ke GitHub Release yang
