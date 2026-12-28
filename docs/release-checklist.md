@@ -1,6 +1,6 @@
 ﻿# RONA Public Release Checklist
 
-Versi: 0.2.8 (Early Alpha) - RONA Live VJ Mixer
+Versi: 0.2.9 (Early Alpha) - RONA Live VJ Mixer
 
 ## Sudah diverifikasi otomatis / lokal
 
@@ -9,12 +9,14 @@ Versi: 0.2.8 (Early Alpha) - RONA Live VJ Mixer
 - [x] `README.md`, `docs/user-guide.md`, dan `THIRD_PARTY_NOTICES.md` memuat
       requirements, quick start, known limitations, privacy, dan path cache/log.
 - [x] Path personal dan referensi repo private/token dihapus dari source/dokumen utama.
-- [x] `src/rona.rc` memuat version info (ProductName RONA, FileVersion 0.2.8 / numeric 0,2,8,0).
-- [x] `scripts/package-release.ps1` membuat ZIP bersih + SHA-256, menolak build dengan
+- [x] `src/rona.rc` memuat version info (ProductName RONA, FileVersion 0.2.9 / numeric 0,2,9,0).
+- [x] `scripts/package-release.ps1` membuat installer Inno Setup bersih + SHA-256, menolak build dengan
       Steinberg ASIO SDK secara default, mendukung signing opsional.
-- [ ] Paket `dist/Rona-v0.2.8-win64.zip` dibangun & diuji di mesin Windows (headless OBS
-      smoke + open demo project + trigger + output frames advance). Aset Windows terakhir di
-      GitHub Release masih v0.2.0; v0.2.1-v0.2.8 belum punya paket Windows.
+- [ ] Installer `dist/Rona-v0.2.9-win64-setup.exe` dibangun & diuji di mesin Windows (headless
+      OBS smoke + open demo project + trigger + output frames advance + upgrade dari installer
+      sebelumnya). Aset Windows terakhir di GitHub Release masih v0.2.0 (ZIP portable);
+      v0.2.1-v0.2.8 belum punya paket Windows. Mulai v0.2.9 Windows memakai installer
+      Inno Setup, bukan ZIP portable.
 - [x] Keputusan bundling: OBS runtime dan FFmpeg CLI 9.1 (GPLv3, pinned SHA-256)
       disertakan langsung bersama lisensi/notices.
 - [x] Hak aset demo dikonfirmasi project owner; sample 808 diatribusikan ke
@@ -25,7 +27,9 @@ Versi: 0.2.8 (Early Alpha) - RONA Live VJ Mixer
 ## Verifikasi manual sebelum upload / publish
 
 1. **Windows VM bersih** (Windows 11 x64 baru, tanpa MSVC/Qt/OBS/Python):
-   - Extract `Rona-v0.2.8-win64.zip`.
+   - Jalankan `Rona-v0.2.9-win64-setup.exe` (per-user, tanpa admin).
+   - Upgrade test: jalankan installer versi lebih baru di atas instalasi lama; cek file
+     terganti dan shortcut/uninstaller tetap satu entri.
    - Jalankan `rona.exe`.
    - Buka `Project\Rona Demo V020.rona`.
    - Trigger video clip dan column; cek output monitor/fullscreen.
@@ -38,13 +42,13 @@ Versi: 0.2.8 (Early Alpha) - RONA Live VJ Mixer
    requirement AVX2 di halaman rilis.
 3. **Code signing** (jika punya sertifikat):
    ```powershell
-   .\scripts\package-release.ps1 -BuildDir build-release -Version 0.2.8 `
+   .\scripts\package-release.ps1 -BuildDir build-release -Version 0.2.9 `
      -SignPfx C:\path\cert.pfx -SignPassword <secret>
    ```
    atau `-SignThumbprint <sha1>`.
 4. **Kanal distribusi**:
-   - Upload ZIP + `.sha256` ke GitHub Releases (`gh release upload v0.2.8 ... --clobber`).
-   - Jangan upload `build/`, `build-release/`, `dist/Rona-v0.2.8-win64/` stage folder,
+   - Upload installer `Rona-v0.2.9-win64-setup.exe` + `.sha256` ke GitHub Releases (`gh release upload v0.2.9 ... --clobber`).
+   - Jangan upload `build/`, `build-release/`, `dist/Rona-v0.2.9-win64/` stage folder,
      atau binary test.
    - Cara cepat (Windows, dari commit rilis di `main`):
      `.\scripts\release-windows.ps1` (tambah `-Upload` untuk langsung unggah ke release

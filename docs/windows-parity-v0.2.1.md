@@ -9,7 +9,7 @@
 > menghapus flag ini saat membangun rilis berikutnya.
 
 
-Dokumen ini untuk tim build Windows (`rona.exe` / `Rona-v0.2.2-win64.zip`). Semua perubahan
+Dokumen ini untuk tim build Windows (`rona.exe` / `Rona-v0.2.2-win64-setup.exe`). Semua perubahan
 di bawah sudah ada di `main` (dan `macos`) per commit `903a0f8` + pekerjaan v0.2.2
 (`timeline_playback`, `timeline_panel`, demo `.rona`, release v0.2.1). Tujuannya agar fitur
 Windows dan macOS seimbang.
@@ -52,8 +52,8 @@ Perubahan bersama yang belum ada di build Windows rilis lama:
 | Demo assets | `media/demo/` (audio/video HAP/glTF/image/svg) harus ada di `resources/demo/` dalam paket Windows. Jangan menaruh folder demo di luar folder app. |
 | ffmpeg | `HapConvertJob::ffmpegExecutable()` cross-platform: Windows mencari `ffmpeg.exe` di `Contents/MacOS`/`resources`/PATH; pastikan `ffmpeg.exe` + `ffprobe.exe` bundled di folder `rona.exe`. Pesan error OptimizeJob/CookJob sudah netral. |
 | Fixture smoke | `tests/fixtures/smoke-playback.rona` sudah dikembalikan; `scripts/smoke-playback.sh` / `smoke-release.ps1` harus bisa menjalankannya. |
-| Version | Versi saat ini `0.2.8`: CMake `project(rona VERSION 0.2.8)`, `src/rona.rc` `FileVersion`/`ProductVersion` `0.2.8` (numeric `0,2,8,0`), `update_checker` fallback `0.2.8`, `scripts/package-release.ps1` default `0.2.8`. Pastikan resource `.rc` Windows ikut ter-update. |
-| Release asset | Rebuild `Rona-v0.2.8-win64.zip` + `.sha256`, upload ke release `v0.2.8` dan update release notes Windows agar sejajar dengan catatan macOS. |
+| Version | Versi saat ini `0.2.9`: CMake `project(rona VERSION 0.2.9)`, `src/rona.rc` `FileVersion`/`ProductVersion` `0.2.9` (numeric `0,2,9,0`), `update_checker` fallback `0.2.9`, `scripts/package-release.ps1` default `0.2.9`. Pastikan resource `.rc` Windows ikut ter-update. |
+| Release asset | Mulai v0.2.9 Windows dirilis sebagai **installer Inno Setup** `Rona-v0.2.9-win64-setup.exe` + `.sha256` (`installer/windows/Rona.iss`, dikompilasi `scripts/package-release.ps1`), bukan ZIP portable. Upload ke release `v0.2.9` dan update release notes Windows agar sejajar dengan catatan macOS. |
 
 ## 3. Perbedaan platform yang perlu dicek visual di Windows
 
@@ -120,8 +120,8 @@ ukuran & SHA-256 → ekstrak → validasi paket/versi → swap aplikasi → rela
 Smoke: `RONA_UPDATE_SMOKE=1` (kini berjalan di macOS dan Windows).
 
 Implementasi Windows (sudah ada di `main`):
-- `UpdateChecker` memilih aset `Rona-<tag>-win64.zip` + `.sha256` pada build Windows
-  (`_WIN32`), dengan fallback ke aset `-win64.zip` lain bila nama persis tidak ada.
+- `UpdateChecker` memilih aset `Rona-<tag>-win64-setup.exe` + `.sha256` pada build Windows
+  (`_WIN32`), dengan fallback ke aset `-win64.zip` lama bila nama persis tidak ada.
 - `UpdateInstaller` mengekstrak ZIP memakai `miniz` dengan validasi path anti zip-slip
   (termasuk komponen berakhiran titik/spasi dan nama device Windows), memeriksa kelengkapan
   `rona.exe`, `ffmpeg.exe`, `obs.dll`, `Qt6Core.dll`, dan folder `resources`, `core`,
@@ -131,15 +131,23 @@ Implementasi Windows (sudah ada di `main`):
   `rona.exe` keluar, memindahkan folder lama ke backup, memindahkan folder staging ke
   lokasi aplikasi, menjalankan `rona.exe`, menghapus backup/staging/script; bila gagal,
   folder backup dikembalikan dan `rona.exe` lama dijalankan ulang.
+- Paket installer Windows (`Rona-<tag>-win64-setup.exe`): SHA-256 + ukuran diverifikasi,
+  versi file installer (`VersionInfoVersion`, `GetFileVersionInfo`) dicocokkan dengan versi
+  rilis, lalu helper PowerShell menunggu RONA keluar, mem-backup folder aplikasi, menjalankan
+  installer senyap (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR=<folder aplikasi>`),
+  memverifikasi `rona.exe` baru + versinya, menjalankan ulang, dan menghapus backup; bila
+  gagal folder lama dikembalikan. Update checker tetap menerima ZIP Windows lama sebagai
+  fallback.
 - Smoke Windows (`RONA_UPDATE_SMOKE=1`) membangun ZIP palsu `Rona-v9.9.9-win64.zip`
   berisi `rona.exe` build saat ini + file dummy, `.sha256`, dan folder app sementara
   lewat `RONA_UPDATE_TEST_APP_DIR`, lalu memverifikasi hasil staging (`ok=1 staged=1`).
 
 Yang masih perlu dilakukan divisi Windows:
-- Build & upload `Rona-v0.2.8-win64.zip` + `.sha256` ke GitHub Release yang sama (aset
-  Windows belum ada di rilis v0.2.2-v0.2.8). Di mesin Windows cukup jalankan
+- Build & upload installer `Rona-v0.2.9-win64-setup.exe` + `.sha256` ke GitHub Release yang
+  sama (aset Windows belum ada di rilis v0.2.2-v0.2.8). Di mesin Windows cukup jalankan
   `.\scripts\release-windows.ps1 -Upload` (bootstrap + build Release OBS ON + test + ctest +
-  package + smoke + verifikasi SHA-256 + upload `gh release upload --clobber`).
+  package installer Inno Setup + smoke + verifikasi SHA-256 + upload `gh release upload
+  --clobber`; Inno Setup 6 dipasang otomatis via winget/choco).
 - Uji manual **Help > Check for Updates...** dan tombol **Update Sekarang** di splash/About
   pada DPI 100/125/150%, termasuk skenario gagal (folder tidak writable, checksum salah,
   versi tidak cocok) untuk memastikan rollback.
@@ -153,5 +161,5 @@ Yang masih perlu dilakukan divisi Windows:
   dan panel MIDI Clip disembunyikan. Saat on, `midiClipDock_` dipaksa docked di
   `LeftDockWidgetArea` dan di-tabify dengan `clipDock_` (rollback layout floating/terlepas).
 - Windows: sinkronkan perubahan ini (shared code di `main_window.cpp`), rebuild ZIP
-  `Rona-v0.2.8-win64.zip` + updater helper; uji toggle MIDI DAW dan layout lama.
+  installer `Rona-v0.2.9-win64-setup.exe` + updater helper; uji toggle MIDI DAW dan layout lama.
 

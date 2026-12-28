@@ -13,11 +13,12 @@ class QNetworkReply;
 
 namespace rona {
 
-/// Phase 2 in-app updater (macOS + Windows): downloads the release ZIP + .sha256, verifies
-/// SHA-256, extracts the package, validates its platform contents/version, then swaps the
-/// installed app through a detached helper script and relaunches (with rollback on failure).
-/// Settings/projects/cache live outside the app folder/bundle, so no reinstall and no user
-/// data migration is needed.
+/// Phase 2 in-app updater (macOS + Windows): downloads the release asset + .sha256, verifies
+/// SHA-256, validates its platform contents/version, then installs through a detached helper
+/// script and relaunches (with rollback on failure). macOS extracts the release ZIP and swaps
+/// Rona.app; Windows runs the Inno Setup installer silently (legacy ZIP packages are still
+/// extracted and swapped). Settings/projects/cache live outside the app folder/bundle, so no
+/// user data migration is needed.
 class UpdateInstaller : public QObject {
     Q_OBJECT
 public:
@@ -66,6 +67,7 @@ private:
     bool ready_ = false;
     bool cancelled_ = false;
     bool handedOff_ = false;
+    bool installerMode_ = false; ///< Windows: downloaded asset is an Inno Setup .exe installer
     qint64 downloadTotal_ = 0;
     qint64 downloadReceived_ = 0;
 };

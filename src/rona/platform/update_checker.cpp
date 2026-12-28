@@ -83,9 +83,11 @@ int compareVersions(const QString& a, const QString& b) {
     return 0;
 }
 
-bool assetIsPlatformZip(const QString& name) {
+bool assetIsPlatformPackage(const QString& name) {
 #if defined(_WIN32)
-    return name.endsWith(QStringLiteral("-win64.zip"), Qt::CaseInsensitive);
+    // Windows releases ship an Inno Setup installer; legacy releases used a portable ZIP.
+    return name.endsWith(QStringLiteral("-win64-setup.exe"), Qt::CaseInsensitive) ||
+           name.endsWith(QStringLiteral("-win64.zip"), Qt::CaseInsensitive);
 #else
     return name.endsWith(QStringLiteral("-macos-arm64.zip"), Qt::CaseInsensitive);
 #endif
@@ -93,7 +95,7 @@ bool assetIsPlatformZip(const QString& name) {
 
 QString preferredPlatformAssetName(const QString& tag) {
 #if defined(_WIN32)
-    return QStringLiteral("Rona-%1-win64.zip").arg(tag);
+    return QStringLiteral("Rona-%1-win64-setup.exe").arg(tag);
 #else
     return QStringLiteral("Rona-%1-macos-arm64.zip").arg(tag);
 #endif
@@ -130,7 +132,7 @@ QString UpdateChecker::currentVersion() {
 #if defined(RONA_VERSION)
     return QString::fromLatin1(RONA_VERSION);
 #else
-    return QStringLiteral("0.2.8");
+    return QStringLiteral("0.2.9");
 #endif
 }
 
@@ -491,7 +493,7 @@ void UpdateChecker::onReleaseResponse(int status, const QByteArray& body) {
         if (info_.assetUrl.isEmpty()) {
             for (const auto& asset : *assets) {
                 if (!asset.is_object()) continue;
-                if (assetIsPlatformZip(jsonString(asset, "name"))) {
+                if (assetIsPlatformPackage(jsonString(asset, "name"))) {
                     considerAsset(asset);
                     break;
                 }

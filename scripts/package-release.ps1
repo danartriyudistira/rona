@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = '0.2.8',
+    [string]$Version = '0.2.9',
     [string]$BuildDir = '',
     [string]$OutDir = '',
     [switch]$SkipSmoke,
@@ -50,11 +50,12 @@ if ((Test-Path $cache) -and -not $AllowAsio) {
 
 $stageName = "Rona-v$Version-win64"
 $stageDir = Join-Path $OutDir $stageName
-$zipPath = Join-Path $OutDir "$stageName.zip"
-$shaPath = "$zipPath.sha256"
+$setupName = "Rona-v$Version-win64-setup"
+$setupPath = Join-Path $OutDir "$setupName.exe"
+$shaPath = "$setupPath.sha256"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
-if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+if (Test-Path $setupPath) { Remove-Item $setupPath -Force }
 if (Test-Path $shaPath) { Remove-Item $shaPath -Force }
 
 Write-Host "Staging runtime from $binDir"
@@ -120,27 +121,34 @@ foreach ($dir in 'library') {
 # Ensure the demo drum asset license-adjacent README does not reference machine paths.
 $env:RONA_AUTOSAVE_DISABLE = '1'
 
+$signtool = $null
 if ($SignPfx -or $SignThumbprint) {
-    $signtool = Get-Command 'signtool.exe' -ErrorAction SilentlyContinue
-    if (-not $signtool) {
+    $found = Get-Command 'signtool.exe' -ErrorAction SilentlyContinue
+    if (-not $found) {
         $kits = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
         if ($kits) { $signtool = $kits.FullName }
-    } else { $signtool = $signtool.Source }
+    } else { $signtool = $found.Source }
     if (-not $signtool) { throw 'signtool.exe not found; install Windows SDK or omit signing parameters.' }
-    $target = Join-Path $stageDir 'rona.exe'
-    $args = @('sign', '/fd', 'SHA256', '/tr', $TimestampUrl, '/td', 'SHA256')
-    if ($SignThumbprint) { $args += @('/sha1', $SignThumbprint) }
+}
+function Invoke-SignFile {
+    param([string]$Target)
+    if (-not $signtool) { return }
+    $signArgs = @('sign', '/fd', 'SHA256', '/tr', $TimestampUrl, '/td', 'SHA256')
+    if ($SignThumbprint) { $signArgs += @('/sha1', $SignThumbprint) }
     else {
-        $args += @('/f', $SignPfx)
-        if ($SignPassword) { $args += @('/p', $SignPassword) }
+        $signArgs += @('/f', $SignPfx)
+        if ($SignPassword) { $signArgs += @('/p', $SignPassword) }
     }
-    $args += $target
-    Write-Host "Signing rona.exe..."
-    & $signtool @args
+    $signArgs += $Target
+    Write-Host "Signing $Target..."
+    & $signtool @signArgs
     if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
+}
+if ($signtool) {
+    Invoke-SignFile (Join-Path $stageDir 'rona.exe')
 } else {
-    Write-Host 'NOTE: rona.exe is unsigned (pass -SignPfx/-SignThumbprint for signed releases).'
+    Write-Host 'NOTE: rona.exe and the installer are unsigned (pass -SignPfx/-SignThumbprint for signed releases).'
 }
 
 if (-not $SkipSmoke) {
@@ -153,13 +161,37 @@ if (-not $SkipSmoke) {
     }
 }
 
-Write-Host "Creating $zipPath"
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory(
-    $stageDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
-$hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash
-"$hash *$(Split-Path -Leaf $zipPath)" | Set-Content -Path $shaPath -Encoding ASCII
+# Windows release artifact is an Inno Setup installer (per-user install, Start Menu/desktop
+# shortcuts, uninstaller), not a portable ZIP. The staged folder is kept only during compile.
+$iscc = $env:RONA_ISCC
+if (-not $iscc -or -not (Test-Path $iscc)) {
+    $cmd = Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue
+    if ($cmd) {
+        $iscc = $cmd.Source
+    } else {
+        $candidates = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+        )
+        foreach ($candidate in $candidates) {
+            if ($candidate -and (Test-Path $candidate)) { $iscc = $candidate; break }
+        }
+    }
+}
+if (-not $iscc -or -not (Test-Path $iscc)) {
+    throw 'Inno Setup 6 (ISCC.exe) not found. Install with: winget install JRSoftware.InnoSetup (release-windows.ps1 does this automatically) or set RONA_ISCC to ISCC.exe.'
+}
+$issPath = Join-Path $repo 'installer\windows\Rona.iss'
+if (-not (Test-Path $issPath)) { throw "Installer script missing: $issPath" }
+Write-Host "Compiling installer with $iscc"
+& $iscc "/DAppVersion=$Version" "/DSourceDir=$stageDir" "/DOutputDir=$OutDir" "/DOutputBaseFilename=$setupName" $issPath
+if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+if (-not (Test-Path $setupPath)) { throw "Installer output missing: $setupPath" }
+if ($signtool) { Invoke-SignFile $setupPath }
+$hash = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash
+"$hash *$(Split-Path -Leaf $setupPath)" | Set-Content -Path $shaPath -Encoding ASCII
 if (-not $KeepStage) { Remove-Item $stageDir -Recurse -Force }
-Write-Host "Release package: $zipPath"
+Write-Host "Release installer: $setupPath"
 Write-Host "SHA-256: $hash"
 Write-Host "Checksum file: $shaPath"

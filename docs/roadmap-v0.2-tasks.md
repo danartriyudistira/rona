@@ -662,3 +662,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   lewat callback `onCanvasChanged`; Cancel tidak mengubah canvas. Tab Video dibungkus
   QScrollArea agar tetap muat di jendela kecil.
 
+- **v0.2.9 — Windows installer (Inno Setup) + updater setup.exe (28 Des):** rilis Windows
+  kini berupa installer per-user `Rona-v<versi>-win64-setup.exe` (`installer/windows/Rona.iss`,
+  dikompilasi `scripts/package-release.ps1` lewat ISCC; shortcut Start Menu + opsi Desktop +
+  uninstaller; data pengguna tidak disentuh), bukan ZIP portable. `scripts/release-windows.ps1`
+  otomatis memasang Inno Setup 6 via winget/choco, build, test, package installer, verifikasi
+  SHA-256, dan upload ke GitHub Release. In-app updater Windows kini memilih aset
+  `-win64-setup.exe` (fallback `-win64.zip` lama): verifikasi versi file installer, lalu helper
+  PowerShell menjalankan installer senyap dengan backup/rollback folder aplikasi.
+

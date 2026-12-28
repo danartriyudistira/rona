@@ -97,6 +97,31 @@ QString windowsFileVersionString(const QString& path) {
     return {};
 }
 
+/// Compares dotted numeric versions, treating missing trailing components as zero
+/// (Inno Setup installers report e.g. "0.2.8.0" while releases use "0.2.8").
+bool packageVersionMatches(const QString& packageVersion, const QString& expected) {
+    auto parts = [](const QString& text) {
+        std::vector<int> out;
+        const QStringList pieces = text.split(QLatin1Char('.'));
+        for (const QString& piece : pieces) {
+            QString digits;
+            for (const QChar c : piece) {
+                if (!c.isDigit()) break;
+                digits += c;
+            }
+            if (digits.isEmpty()) break;
+            out.push_back(digits.toInt());
+        }
+        return out;
+    };
+    std::vector<int> a = parts(packageVersion);
+    std::vector<int> b = parts(expected);
+    if (a.empty() || b.empty()) return false;
+    while (a.size() < b.size()) a.push_back(0);
+    while (b.size() < a.size()) b.push_back(0);
+    return a == b;
+}
+
 bool safeZipEntryPath(const QString& rawName, QString* relativeOut) {
     QString name = rawName;
     name.replace(QLatin1Char('\\'), QLatin1Char('/'));
@@ -351,7 +376,11 @@ void UpdateInstaller::start(const UpdateInfo& info) {
                  .arg(parentDir));
         return;
     }
-    zipPath_ = stagingRoot_ + QStringLiteral("/update.zip");
+    installerMode_ = info_.assetName.endsWith(QStringLiteral("-setup.exe"), Qt::CaseInsensitive) ||
+                     info_.assetUrl.endsWith(QStringLiteral("-setup.exe"), Qt::CaseInsensitive);
+    zipPath_ = stagingRoot_ +
+               (installerMode_ ? QStringLiteral("/update-setup.exe")
+                               : QStringLiteral("/update.zip"));
     emit progress(1, QStringLiteral("Menyiapkan update %1...").arg(info_.releaseTag));
     beginChecksumDownload();
 #elif defined(__APPLE__)
@@ -533,6 +562,39 @@ void UpdateInstaller::onZipFinished() {
 
 void UpdateInstaller::extractAndVerify() {
 #if defined(_WIN32)
+    if (installerMode_) {
+        // Windows releases use an Inno Setup installer: verify the file and its embedded
+        // version resource now; the detached helper runs it silently after RONA exits and
+        // rolls back the previous folder if installation or relaunch fails.
+        emit progress(86, QStringLiteral("Memeriksa installer update..."));
+        QCoreApplication::processEvents();
+        if (cancelled_ || !working_) return;
+        if (!QFileInfo(zipPath_).isFile() || QFileInfo(zipPath_).size() <= 0) {
+            fail(QStringLiteral("Installer update tidak ditemukan atau kosong."));
+            return;
+        }
+        emit progress(93, QStringLiteral("Memeriksa versi installer..."));
+        QCoreApplication::processEvents();
+        if (cancelled_ || !working_) return;
+        if (!info_.releaseVersion.isEmpty()) {
+            const QString version = windowsFileVersionString(zipPath_);
+            if (version.isEmpty()) {
+                fail(QStringLiteral("Versi installer update tidak dapat dibaca."));
+                return;
+            }
+            if (!packageVersionMatches(version, info_.releaseVersion)) {
+                fail(QStringLiteral("Versi installer update tidak cocok (paket %1, diharapkan %2).")
+                         .arg(version, info_.releaseVersion));
+                return;
+            }
+        }
+        stagedAppPath_.clear();
+        working_ = false;
+        ready_ = true;
+        emit progress(100, QStringLiteral("Update siap dipasang."));
+        emit finished(true, QStringLiteral("Installer update %1 siap dipasang.").arg(info_.releaseTag));
+        return;
+    }
     emit progress(86, QStringLiteral("Mengekstrak paket update..."));
     QCoreApplication::processEvents();
     if (cancelled_ || !working_) return;
@@ -706,6 +768,184 @@ void UpdateInstaller::cleanupStaging() {
 
 bool UpdateInstaller::installAndRestart(QString* error) {
 #if defined(_WIN32)
+    if (installerMode_) {
+        if (!ready_ || zipPath_.isEmpty() || !QFileInfo::isFile(zipPath_)) {
+            if (error) *error = QStringLiteral("Installer update belum siap dipasang.");
+            return false;
+        }
+        if (appBundlePath_.isEmpty() ||
+            !QFileInfo(appBundlePath_ + QStringLiteral("/rona.exe")).isFile()) {
+            if (error) *error = QStringLiteral("Folder aplikasi saat ini tidak ditemukan.");
+            return false;
+        }
+        const QString parentDir = QFileInfo(appBundlePath_).absolutePath();
+        scriptPath_ = QDir::tempPath() + QStringLiteral("/rona-update-install-") +
+                      QString::number(QCoreApplication::applicationPid()) + QStringLiteral(".ps1");
+        QFile script(scriptPath_);
+        if (!script.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            if (error) *error = QStringLiteral("Tidak dapat menulis helper update.");
+            return false;
+        }
+        const QByteArray body = R"PWS(param(
+    [Parameter(Mandatory = $true)][string]$App,
+    [Parameter(Mandatory = $true)][string]$Installer,
+    [Parameter(Mandatory = $true)][string]$Backup,
+    [Parameter(Mandatory = $true)][int]$WaitPid,
+    [Parameter(Mandatory = $true)][string]$Clean,
+    [string]$ExpectedVersion = ''
+)
+$ErrorActionPreference = 'Stop'
+
+function Wait-Gone {
+    param([int]$ProcessId, [int]$TimeoutMs)
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($watch.ElapsedMilliseconds -lt $TimeoutMs) {
+        if (-not (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
+}
+
+function Remove-PathWithRetry {
+    param([string]$Path)
+    for ($i = 0; $i -lt 50; $i++) {
+        try {
+            if (-not (Test-Path -LiteralPath $Path)) { return $true }
+            Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+            return $true
+        } catch {
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    return $false
+}
+
+function Move-DirWithRetry {
+    param([string]$From, [string]$To)
+    for ($i = 0; $i -lt 50; $i++) {
+        try {
+            [System.IO.Directory]::Move($From, $To)
+            return $true
+        } catch {
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    return $false
+}
+
+function Start-Rona {
+    param([int]$VerifyMs = 0)
+    $exePath = Join-Path $App 'rona.exe'
+    if (-not (Test-Path -LiteralPath $exePath)) { return $false }
+    try {
+        $proc = Start-Process -FilePath $exePath -WorkingDirectory $App -PassThru
+        if ($null -eq $proc) { return $false }
+        if ($VerifyMs -gt 0) {
+            Start-Sleep -Milliseconds $VerifyMs
+            $proc.Refresh()
+            if ($proc.HasExited) { return $false }
+        }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Test-RonaVersion {
+    param([string]$Exe, [string]$Expected)
+    if (-not $Expected) { return $true }
+    try {
+        $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Exe)
+        $text = if ($info.FileVersion) { $info.FileVersion } else { $info.ProductVersion }
+        if (-not $text) { return $false }
+        $pkg = @()
+        foreach ($part in ($text -split '\.')) {
+            if ($part -match '^(\d+)') { $pkg += [int]$Matches[1] } else { break }
+        }
+        $exp = @()
+        foreach ($part in ($Expected -split '\.')) {
+            if ($part -match '^(\d+)') { $exp += [int]$Matches[1] } else { break }
+        }
+        if ($pkg.Count -eq 0 -or $exp.Count -eq 0) { return $false }
+        $count = [Math]::Max($pkg.Count, $exp.Count)
+        for ($i = 0; $i -lt $count; $i++) {
+            $a = if ($i -lt $pkg.Count) { $pkg[$i] } else { 0 }
+            $b = if ($i -lt $exp.Count) { $exp[$i] } else { 0 }
+            if ($a -ne $b) { return $false }
+        }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+if (-not (Wait-Gone -ProcessId $WaitPid -TimeoutMs 60000)) {
+    $null = Remove-PathWithRetry -Path $Clean
+    try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch { }
+    exit 1
+}
+Start-Sleep -Milliseconds 250
+
+$exitCode = 1
+$logPath = Join-Path (Split-Path -Parent $Installer) 'install.log'
+try {
+    if (Test-Path -LiteralPath $Backup) {
+        if (-not (Remove-PathWithRetry -Path $Backup)) { throw 'backup-clean-failed' }
+    }
+    if (-not (Move-DirWithRetry -From $App -To $Backup)) { throw 'app-move-failed' }
+    $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
+                     '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS',
+                     ('/DIR="' + $App + '"'), ('/LOG="' + $logPath + '"'))
+    $setup = Start-Process -FilePath $Installer -ArgumentList $installArgs -PassThru -Wait
+    $newExe = Join-Path $App 'rona.exe'
+    if ($null -eq $setup -or $setup.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $newExe)) {
+        throw 'installer-failed'
+    }
+    if (-not (Test-RonaVersion -Exe $newExe -Expected $ExpectedVersion)) { throw 'version-mismatch' }
+    if (-not (Start-Rona -VerifyMs 1500)) { throw 'launch-failed' }
+    $null = Remove-PathWithRetry -Path $Backup
+    $exitCode = 0
+} catch {
+    if (Test-Path -LiteralPath $Backup) {
+        if (Test-Path -LiteralPath $App) { $null = Remove-PathWithRetry -Path $App }
+        $null = Move-DirWithRetry -From $Backup -To $App
+    }
+    $null = Start-Rona
+    $exitCode = 1
+}
+$null = Remove-PathWithRetry -Path $Clean
+try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch { }
+exit $exitCode
+)PWS";
+        script.write(body);
+        script.close();
+        QString powershell = QStringLiteral("powershell.exe");
+        const QString systemRoot = qEnvironmentVariable("SystemRoot");
+        if (!systemRoot.isEmpty()) {
+            const QString candidate = QDir(systemRoot).filePath(
+                QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe"));
+            if (QFileInfo(candidate).isFile()) powershell = candidate;
+        }
+        const bool started = QProcess::startDetached(
+            powershell,
+            {QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
+             QStringLiteral("Bypass"), QStringLiteral("-WindowStyle"), QStringLiteral("Hidden"),
+             QStringLiteral("-File"), QDir::toNativeSeparators(scriptPath_), QStringLiteral("-App"),
+             QDir::toNativeSeparators(appBundlePath_), QStringLiteral("-Installer"),
+             QDir::toNativeSeparators(zipPath_), QStringLiteral("-Backup"),
+             QDir::toNativeSeparators(backupPath_), QStringLiteral("-WaitPid"),
+             QString::number(QCoreApplication::applicationPid()), QStringLiteral("-Clean"),
+             QDir::toNativeSeparators(stagingRoot_), QStringLiteral("-ExpectedVersion"),
+             info_.releaseVersion});
+        if (!started) {
+            if (error)
+                *error = QStringLiteral("Gagal menjalankan helper update (%1; folder: %2).")
+                             .arg(scriptPath_, parentDir);
+            return false;
+        }
+        handedOff_ = true;
+        return true;
+    }
     if (!ready_ || stagedAppPath_.isEmpty() || !QDir(stagedAppPath_).exists()) {
         if (error) *error = QStringLiteral("Paket update belum siap dipasang.");
         return false;

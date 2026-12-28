@@ -460,17 +460,21 @@ fitur-fitur sebelumnya.
   kartu update menampilkan tombol **Update Sekarang** (tanpa tombol buka GitHub).
 - Menu **Help > Check for Updates...** menjalankan pemeriksaan yang sama kapan saja,
   menampilkan versi terbaru + catatan rilis, lalu cukup tombol **Update Sekarang** dan **Cancel** (tanpa tombol buka GitHub).
-- Alur update otomatis (tanpa instal ulang): download paket ZIP rilis platform
-  (`Rona-<tag>-macos-arm64.zip` atau `Rona-<tag>-win64.zip`) + `.sha256` → verifikasi
-  **ukuran & SHA-256** → ekstrak ke folder staging → verifikasi isi & versi paket → ganti
-  aplikasi lewat helper lalu restart. Jika gagal, helper me-rollback versi lama.
-  - **macOS:** ekstrak `Rona.app` dengan `ditto`, verifikasi `codesign` + versi
-    `Info.plist`, lalu swap atomik bundle.
-  - **Windows:** ekstrak ZIP dengan validasi path (anti zip-slip), pastikan `rona.exe`,
-    `ffmpeg.exe`, `obs.dll`, `Qt6Core.dll`, dan folder `resources`, `core`, `data`,
-    `platforms` lengkap, verifikasi versi file `rona.exe`, lalu helper PowerShell
-    menunggu proses keluar, menukar folder lama dengan baru, menjalankan `rona.exe`,
-    dan menghapus backup.
+- Alur update otomatis: download paket rilis platform + `.sha256` → verifikasi **ukuran &
+  SHA-256** → verifikasi versi paket → pasang lewat helper lalu restart. Jika gagal, helper
+  me-rollback versi lama.
+  - **macOS:** paket `Rona-<tag>-macos-arm64.zip`; ekstrak `Rona.app` dengan `ditto`,
+    verifikasi `codesign` + versi `Info.plist`, lalu swap atomik bundle.
+  - **Windows:** paket installer Inno Setup `Rona-<tag>-win64-setup.exe`; versi file
+    installer diverifikasi, lalu helper PowerShell menunggu proses keluar, mem-backup folder
+    lama, menjalankan installer senyap (`/VERYSILENT /DIR=<folder aplikasi>`), memverifikasi
+    versi `rona.exe` baru dan menjalankannya; bila gagal folder lama dikembalikan. Paket ZIP
+    Windows lama (`-win64.zip`) tetap didukung: ekstrak anti zip-slip, cek `rona.exe`,
+    `ffmpeg.exe`, `obs.dll`, `Qt6Core.dll`, folder `resources`/`core`/`data`/`platforms`,
+    lalu swap folder dengan rollback.
+- Instalasi Windows memakai installer `Rona-v<versi>-win64-setup.exe` (per-user di
+  `%LOCALAPPDATA%\Programs\RONA`, shortcut Start Menu/Desktop opsional, uninstaller di
+  Settings > Apps), bukan ZIP portable.
 - Pengaturan (`preferences.json`, `themes.json`), project (`Documents/Rona`), dan cache
   tidak berada di dalam folder aplikasi/bundle sehingga tidak terhapus saat update. Update
   dibatalkan bila folder aplikasi tidak bisa ditulis, checksum tidak cocok, atau paket tidak
