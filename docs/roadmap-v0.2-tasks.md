@@ -533,3 +533,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   pan, wheel dolly radial; `directional` — drag kiri aim sudut; slider Intensity/Range/
   Spot tetap tersinkron.
 
+- **Light Editor preview = light POV (28 Des):** preview 3D Light Editor kini dirender dari
+  posisi & arah aim light yang diedit (spot: FOV mengikuti Spot Outer; point/directional:
+  FOV 60), bukan dari camera scene — analog Camera View. Implementasi lokal di
+  `node_editor_window.cpp` (`applyLightPreviewCamera` meng-override camera node hanya di
+  graph preview sementara; tidak menyentuh engine3d, format project, atau graph clip).
+  Drag kiri/kanan/wheel light spot & point kini identik dengan orbit/pan/dolly Camera View
+  pada light-POV preview; overlay light arrow diganti reticle tengah.
+

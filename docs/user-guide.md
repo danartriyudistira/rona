@@ -186,16 +186,17 @@ Editing scene 3D interaktif di Node Editor:
   plus kontrol Field of View / Near / Far dan tombol **Look at Origin**. Semua perubahan
   mengubah parameter node secara live dan tercatat sebagai satu langkah undo per gesture.
 - **Open Light Editor...** (tombol di Clip panel atau klik kanan node `light3d` di Node Editor)
-  membuka editor lighting interaktif dengan kontrol slider seperti panel Clip (drag untuk
-  ubah nilai, double-click untuk ketik angka, klik kanan untuk reset): **Intensity**, **Range**,
-  **Spot Inner/Outer**, plus Type, Shadow, dan Aim at Origin. Kontrol di preview sama
-  seperti 3D Camera View: untuk light **spot** (dan point), **drag kiri** mengorbit lokasi
-  light sekaligus mengarahkan sudut cone ke target tetap, **klik kanan + drag** atau
-  **Shift+drag** melakukan pan (memindah lokasi light + target, arah cone tetap), **wheel**
-  melakukan dolly (maju/mundur sepanjang arah aim), **Shift+scroll mouse** mengatur
-  **intensity** lampu, dan Ctrl+scroll mengatur range. Slider Intensity selalu tersinkron
-  dengan wheel. Light `directional` memakai drag kiri untuk aim sudut; `ambient` hanya
-  intensity/range.
+  membuka editor lighting interaktif. **Preview-nya adalah sudut pandang lighting itu sendiri**
+  (light POV: posisi light = kamera, arah aim light = arah pandang, FOV spot mengikuti
+  Spot Outer), sama seperti 3D Camera View yang melihat dari camera yang sedang diedit.
+  Kontrol transform/sudut pandang sama seperti Camera View: untuk light **spot** dan
+  **point**, **drag kiri** mengorbit lokasi light mengelilingi target tetap (cone/aim
+  diarahkan ulang ke target), **klik kanan + drag** atau **Shift+drag** pan (memindah lokasi
+  light + target, arah tetap), **wheel** dolly maju/mundur sepanjang arah aim, **Shift+scroll
+  mouse** mengatur intensity lampu, Ctrl+scroll mengatur range; light `directional` memakai
+  drag kiri untuk memutar sudut pandang/aim; `ambient` hanya intensity/range. Parameter
+  lainnya memakai slider seperti panel Clip (drag, double-click ketik angka, klik kanan
+  reset): **Intensity**, **Range**, **Spot Inner/Outer**, plus Type, Shadow, Aim at Origin.
 - Pada node `gltf_mesh`, dropdown **Clip** animasi punya tombol pin (centang) di samping
   labelnya. Saat dicentang, selector clip muncul di **Clip panel** sebagai dropdown
   **Clip** (Rest Pose / daftar animasi dari file glTF) sehingga pergantian animasi bisa

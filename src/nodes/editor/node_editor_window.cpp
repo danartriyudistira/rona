@@ -5570,9 +5570,9 @@ public:
             mode == Mode::Camera
                 ? QStringLiteral("Drag: orbit around target  ?  Right-drag / Shift+drag: pan  ?  "
                                  "Wheel: dolly")
-                : QStringLiteral("Drag: orbit light (spot) / aim directional  ?  Right-drag / "
-                                 "Shift+drag: pan location  ?  Wheel: dolly  ?  Shift+wheel: "
-                                 "intensity (Ctrl+wheel: range)"),
+                : QStringLiteral("Light POV  ?  Drag: orbit light / aim directional  ?  "
+                                 "Right-drag / Shift+drag: pan  ?  Wheel: dolly  ?  "
+                                 "Shift+wheel: intensity (Ctrl+wheel: range)"),
             this);
         ui::applyStoredStyle(hint, QStringLiteral("color:#6E6E73;font-size:9px;"));
         hint->setWordWrap(true);
@@ -5936,43 +5936,18 @@ private:
                 painter.drawEllipse(pt, 4.0, 4.0);
             }
         } else {
-            const std::string type = editorJsonString(params_, "type", "directional");
-            const SvVec3 pos{editorJsonFloat(params_, "pos_x", 3.0f),
-                             editorJsonFloat(params_, "pos_y", 4.0f),
-                             editorJsonFloat(params_, "pos_z", 4.0f)};
-            SvVec3 dir = svNormalize({editorJsonFloat(params_, "dir_x", -0.35f),
-                                      editorJsonFloat(params_, "dir_y", -1.0f),
-                                      editorJsonFloat(params_, "dir_z", -0.45f)});
-            if (svDot(dir, dir) < 1e-6f) dir = {0.0f, -1.0f, 0.0f};
-            SvVec3 start = pos;
-            QPointF startPt, endPt;
-            float depth = 0.0f;
-            bool startOk = projectWithSceneCamera(scene, area, start, startPt, depth);
-            if (!startOk || !area.adjusted(-20, -20, 20, 20).contains(startPt.toPoint())) {
-                start = {0.0f, 0.0f, 0.0f};
-                startOk = projectWithSceneCamera(scene, area, start, startPt, depth);
-            }
-            const SvVec3 end = svAdd(start, svMul(dir, type == "point" ? 0.8f : 1.8f));
-            if (startOk && projectWithSceneCamera(scene, area, end, endPt, depth)) {
-                painter.setPen(QPen(QColor("#FFE66B"), 1.6));
-                painter.drawLine(startPt, endPt);
-                const QLineF line(startPt, endPt);
-                if (line.length() > 4.0) {
-                    const double angle = std::atan2(line.dy(), line.dx());
-                    for (double a : {-0.5, 0.5}) {
-                        const QPointF tip(endPt.x() - 9.0 * std::cos(angle + a),
-                                          endPt.y() - 9.0 * std::sin(angle + a));
-                        painter.drawLine(endPt, tip);
-                    }
-                }
-                painter.setBrush(QColor(255, 230, 107, 110));
-                QPolygonF diamond;
-                diamond << QPointF(startPt.x(), startPt.y() - 7)
-                        << QPointF(startPt.x() + 7, startPt.y())
-                        << QPointF(startPt.x(), startPt.y() + 7)
-                        << QPointF(startPt.x() - 7, startPt.y());
-                painter.drawPolygon(diamond);
-            }
+            // Preview renders from the light's own position / aim (light POV), just like
+            // Camera View renders from the camera. Mark the view axis with a reticle.
+            const QPointF center = QRectF(area).center();
+            painter.setPen(QPen(QColor(255, 230, 107, 180), 1.4));
+            painter.drawLine(QPointF(center.x() - 11.0, center.y()),
+                             QPointF(center.x() + 11.0, center.y()));
+            painter.drawLine(QPointF(center.x(), center.y() - 11.0),
+                             QPointF(center.x(), center.y() + 11.0));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawEllipse(center, 4.0, 4.0);
+            painter.setPen(QPen(QColor(255, 230, 107, 70), 1.0));
+            painter.drawEllipse(center, 18.0, 18.0);
         }
         painter.setBrush(Qt::NoBrush);
         painter.setPen(QPen(QColor("#2A2C2E"), 1.0));
@@ -6085,13 +6060,16 @@ private:
                 // Pan (camera-like): move the light location and its aim target together
                 // in the image plane, so the cone/aim direction stays unchanged.
                 if (type == "point" || type == "spot") {
+                    // Same pan convention as Camera View (drag right moves camera/light
+                    // left, so the world in the light-POV preview follows the cursor).
+                    // The preview camera sits at the light position, so the pan scale is
+                    // derived from the light's distance to its target along the aim axis.
                     SvVec3 camPos, right, up;
                     previewCameraBasis(camPos, right, up);
-                    const SvVec3 toLight = svSub(posV, camPos);
-                    const float dist = std::max(0.2f, std::sqrt(svDot(toLight, toLight)));
+                    const float dist = std::max(0.5f, std::sqrt(svDot(posV, posV)));
                     const float scale = dist * 0.0025f;
                     const SvVec3 delta =
-                        svAdd(svMul(right, dx * scale), svMul(up, -dy * scale));
+                        svAdd(svMul(right, -dx * scale), svMul(up, dy * scale));
                     posV = svAdd(posV, delta);
                     q["pos_x"] = static_cast<double>(posV.x);
                     q["pos_y"] = static_cast<double>(posV.y);
@@ -6107,9 +6085,11 @@ private:
                 q["dir_x"] = static_cast<double>(dir.x);
                 q["dir_y"] = static_cast<double>(dir.y);
                 q["dir_z"] = static_cast<double>(dir.z);
-            } else if (type == "spot") {
+            } else if (type == "spot" || type == "point") {
                 // Orbit (camera-like): rotate the light location around the point it is
-                // aimed at, keeping that target fixed and re-aiming the cone at it.
+                // aimed at, keeping that target fixed and re-aiming at it. Point lights
+                // have no cone, but keeping dir_* aimed makes the light-POV preview orbit
+                // around the same target just like Camera View.
                 const float dist = std::max(0.5f, std::sqrt(svDot(posV, posV)));
                 const SvVec3 targetV = svAdd(posV, svMul(dir, dist));
                 SvVec3 offset = svSub(posV, targetV);
@@ -6133,22 +6113,6 @@ private:
                 q["dir_x"] = static_cast<double>(dir.x);
                 q["dir_y"] = static_cast<double>(dir.y);
                 q["dir_z"] = static_cast<double>(dir.z);
-            } else if (type == "point") {
-                // Point light: orbit its location around the origin.
-                float radius = std::sqrt(svDot(posV, posV));
-                if (radius < 0.5f) {
-                    radius = 0.5f;
-                    posV = {0.0f, radius, 0.0f};
-                }
-                float yaw = std::atan2(posV.x, posV.z);
-                float pitch = std::asin(std::clamp(posV.y / radius, -1.0f, 1.0f));
-                yaw -= dx * 0.008f;
-                pitch = std::clamp(pitch + dy * 0.008f, -1.45f, 1.45f);
-                posV = {radius * std::sin(yaw) * std::cos(pitch), radius * std::sin(pitch),
-                        radius * std::cos(yaw) * std::cos(pitch)};
-                q["pos_x"] = static_cast<double>(posV.x);
-                q["pos_y"] = static_cast<double>(posV.y);
-                q["pos_z"] = static_cast<double>(posV.z);
             }
         }
         params_ = std::move(q);
@@ -6206,23 +6170,15 @@ private:
                 SvVec3 posV{editorJsonFloat(params_, "pos_x", 3.0f),
                             editorJsonFloat(params_, "pos_y", 4.0f),
                             editorJsonFloat(params_, "pos_z", 4.0f)};
-                if (type == "spot") {
-                    SvVec3 dir = svNormalize({editorJsonFloat(params_, "dir_x", -0.35f),
-                                              editorJsonFloat(params_, "dir_y", -1.0f),
-                                              editorJsonFloat(params_, "dir_z", -0.45f)});
-                    if (svDot(dir, dir) < 1e-6f) dir = {0.0f, -1.0f, 0.0f};
-                    const float dist = std::max(0.5f, std::sqrt(svDot(posV, posV)));
-                    const SvVec3 targetV = svAdd(posV, svMul(dir, dist));
-                    const float radius =
-                        std::clamp(dist * std::exp(-steps * 0.12f), 0.2f, 100.0f);
-                    posV = svSub(targetV, svMul(dir, radius));
-                } else {
-                    float radius = std::max(0.5f, std::sqrt(svDot(posV, posV)));
-                    SvVec3 radial = svNormalize(posV);
-                    if (svDot(radial, radial) < 1e-6f) radial = {0.0f, 1.0f, 0.0f};
-                    radius = std::clamp(radius * std::exp(-steps * 0.12f), 0.25f, 100.0f);
-                    posV = svMul(radial, radius);
-                }
+                SvVec3 dir = svNormalize({editorJsonFloat(params_, "dir_x", -0.35f),
+                                          editorJsonFloat(params_, "dir_y", -1.0f),
+                                          editorJsonFloat(params_, "dir_z", -0.45f)});
+                if (svDot(dir, dir) < 1e-6f) dir = {0.0f, -1.0f, 0.0f};
+                const float dist = std::max(0.5f, std::sqrt(svDot(posV, posV)));
+                const SvVec3 targetV = svAdd(posV, svMul(dir, dist));
+                const float radius =
+                    std::clamp(dist * std::exp(-steps * 0.12f), 0.2f, 100.0f);
+                posV = svSub(targetV, svMul(dir, radius));
                 params_["pos_x"] = static_cast<double>(posV.x);
                 params_["pos_y"] = static_cast<double>(posV.y);
                 params_["pos_z"] = static_cast<double>(posV.z);
@@ -7229,6 +7185,87 @@ private:
 
 } // namespace
 
+namespace {
+
+/// Light Editor preview shows the scene from the light's own point of view (position,
+/// aim direction and, for spot lights, the cone's field of view) instead of the scene
+/// camera — the same way Camera View previews through the edited camera. This mutates only
+/// the temporary preview graph, never the clip's stored graph.
+void applyLightPreviewCamera(core::NodeGraph& graph, uint32_t lightNodeId,
+                             const core::json& light) {
+    uint32_t renderId = 0;
+    for (const core::NodeGraphCable& cable : graph.cables) {
+        if (cable.from != lightNodeId) continue;
+        const core::NodeGraphNode* target = graph.findNode(cable.to);
+        if (target && target->type == "render3d") {
+            renderId = target->id;
+            break;
+        }
+    }
+    if (renderId == 0) {
+        for (const core::NodeGraphNode& node : graph.nodes)
+            if (node.type == "render3d") {
+                renderId = node.id;
+                break;
+            }
+    }
+    if (renderId == 0) return;
+
+    uint32_t cameraId = 0;
+    for (const core::NodeGraphCable& cable : graph.cables) {
+        if (cable.to != renderId || cable.to_port != "camera") continue;
+        const core::NodeGraphNode* from = graph.findNode(cable.from);
+        if (from && from->type == "camera3d") {
+            cameraId = from->id;
+            break;
+        }
+    }
+    if (cameraId == 0) {
+        for (const core::NodeGraphNode& node : graph.nodes)
+            if (node.type == "camera3d") {
+                cameraId = node.id;
+                break;
+            }
+    }
+    if (cameraId == 0) {
+        core::NodeGraphNode cameraNode;
+        cameraNode.id = graph.nextNodeId();
+        cameraNode.type = "camera3d";
+        if (const core::NodeTypeSpec* spec = core::findNodeType("camera3d"))
+            cameraNode.params = core::defaultParams(*spec);
+        cameraId = cameraNode.id;
+        graph.nodes.push_back(std::move(cameraNode));
+        graph.cables.push_back(
+            core::NodeGraphCable{cameraId, "out", renderId, "camera"});
+    }
+    core::NodeGraphNode* camera = graph.findNode(cameraId);
+    if (!camera) return;
+    if (!camera->params.is_object()) camera->params = core::json::object();
+
+    const std::string type = editorJsonString(light, "type", "directional");
+    const float px = editorJsonFloat(light, "pos_x", 3.0f);
+    const float py = editorJsonFloat(light, "pos_y", 4.0f);
+    const float pz = editorJsonFloat(light, "pos_z", 4.0f);
+    SvVec3 dir = svNormalize({editorJsonFloat(light, "dir_x", -0.35f),
+                              editorJsonFloat(light, "dir_y", -1.0f),
+                              editorJsonFloat(light, "dir_z", -0.45f)});
+    if (svDot(dir, dir) < 1e-6f) dir = {0.0f, -1.0f, 0.0f};
+    const float dist = std::max(1.0f, std::sqrt(px * px + py * py + pz * pz));
+    camera->params["pos_x"] = static_cast<double>(px);
+    camera->params["pos_y"] = static_cast<double>(py);
+    camera->params["pos_z"] = static_cast<double>(pz);
+    camera->params["target_x"] = static_cast<double>(px + dir.x * dist);
+    camera->params["target_y"] = static_cast<double>(py + dir.y * dist);
+    camera->params["target_z"] = static_cast<double>(pz + dir.z * dist);
+    const float cone = editorJsonFloat(light, "cone_outer", 40.0f);
+    camera->params["fov"] = static_cast<double>(
+        type == "spot" ? std::clamp(cone * 2.0f, 10.0f, 120.0f) : 60.0f);
+    camera->params["near_z"] = 0.05;
+    camera->params["far_z"] = 150.0;
+}
+
+} // namespace
+
 QDialog* openScene3DEditorDialog(
     QWidget* parent, bool camera, uint32_t nodeId,
     std::function<core::NodeGraph()> readGraph,
@@ -7245,12 +7282,18 @@ QDialog* openScene3DEditorDialog(
         if (writeNodeParams) writeNodeParams(nodeId, params);
     };
     cb.editGroup = std::move(editGroup);
-    cb.renderScene = [readGraph, nodeId](int w, int h, double time,
-                                         render::Preview3DScene& scene) -> QImage {
+    cb.renderScene = [readGraph, readNodeParams, nodeId, camera](
+                         int w, int h, double time,
+                         render::Preview3DScene& scene) -> QImage {
         QImage image;
         scene = render::Preview3DScene{};
         if (!readGraph) return image;
-        const core::NodeGraph graph = readGraph();
+        core::NodeGraph graph = readGraph();
+        if (!camera) {
+            const core::json light = readNodeParams ? readNodeParams(nodeId)
+                                                    : core::json::object();
+            applyLightPreviewCamera(graph, nodeId, light);
+        }
         core::CompiledGraph compiled;
         std::string error;
         if (!core::compileNodeGraph(graph, compiled, &error)) return image;
@@ -8376,7 +8419,10 @@ void NodeEditorWindow::openLight3DEditor(uint32_t nodeId) {
     cb.renderScene = [this, nodeId](int w, int h, double time,
                                     render::Preview3DScene& scene) -> QImage {
         if (!canvas_) return QImage();
-        const core::NodeGraph graph = canvas_->rootGraph();
+        core::NodeGraph graph = canvas_->rootGraph();
+        const core::NodeGraphNode* lightNode = graph.findNode(nodeId);
+        applyLightPreviewCamera(graph, nodeId,
+                                lightNode ? lightNode->params : core::json::object());
         core::CompiledGraph compiled;
         std::string error;
         if (!core::compileNodeGraph(graph, compiled, &error)) return QImage();
