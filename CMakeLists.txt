@@ -342,7 +342,8 @@ endif()
 if(WIN32)
     # timeBeginPeriod: keeps the audio engine's sleep-until mixer on a 1 ms grid.
     # d3d11/dxgi/d3dcompiler: non-blocking secondary monitor presenter (raw_presenter.cpp).
-    target_link_libraries(rona PRIVATE winmm d3d11 dxgi d3dcompiler)
+    # version: WinAPI file version check used by the Windows in-app updater.
+    target_link_libraries(rona PRIVATE winmm d3d11 dxgi d3dcompiler version)
 endif()
 if(APPLE)
     # CoreMIDI for hardware MIDI in/out; CoreAudio/AudioToolbox for device enumeration.

@@ -5837,7 +5837,7 @@ void MainWindow::checkForUpdatesInteractive() {
                                                                      : info.releaseTag,
                                            info.currentVersion);
                 if (info.assetSize > 0)
-                    details += QStringLiteral("\nPaket macOS: %1 (%2 MB)")
+                    details += QStringLiteral("\nPaket update: %1 (%2 MB)")
                                    .arg(info.assetName)
                                    .arg(static_cast<double>(info.assetSize) /
                                             (1024.0 * 1024.0),
@@ -5849,8 +5849,8 @@ void MainWindow::checkForUpdatesInteractive() {
                 }
                 if (info.assetUrl.isEmpty()) {
                     QMessageBox box(QMessageBox::Information, QStringLiteral("Update RONA"),
-                                    details + QStringLiteral("\n\nPaket macOS belum tersedia "
-                                                             "untuk rilis ini."),
+                                    details + QStringLiteral("\n\nPaket update untuk platform ini "
+                                                             "belum tersedia untuk rilis ini."),
                                     QMessageBox::Ok, this);
                     QPushButton* open = box.addButton(QStringLiteral("Buka di GitHub"),
                                                       QMessageBox::ActionRole);
@@ -5880,8 +5880,8 @@ void MainWindow::checkForUpdatesInteractive() {
 void MainWindow::startAppUpdate(const rona::UpdateInfo& info) {
     if (info.assetUrl.isEmpty()) {
         QMessageBox::information(this, QStringLiteral("Update RONA"),
-                                 QStringLiteral("Paket update macOS tidak tersedia untuk rilis "
-                                                "ini. Buka halaman rilis di GitHub."));
+                                 QStringLiteral("Paket update untuk platform ini tidak tersedia "
+                                                "untuk rilis ini. Buka halaman rilis di GitHub."));
         return;
     }
     if (info.sha256Url.isEmpty() && info.sha256.trimmed().isEmpty()) {

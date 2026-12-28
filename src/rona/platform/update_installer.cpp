@@ -12,11 +12,243 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QStringList>
 #include <QUrl>
 
 #include <algorithm>
+#include <limits>
+#include <string>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <winver.h>
+#include <miniz.h>
+#endif
 
 namespace rona {
+
+namespace {
+
+#if defined(_WIN32)
+
+QString windowsFileVersionString(const QString& path) {
+    const QString nativePath = QDir::toNativeSeparators(path);
+    const std::wstring widePath = nativePath.toStdWString();
+    DWORD dummy = 0;
+    const DWORD size = GetFileVersionInfoSizeW(widePath.c_str(), &dummy);
+    if (size == 0) return {};
+    std::vector<BYTE> data(size);
+    if (!GetFileVersionInfoW(widePath.c_str(), 0, size, data.data())) return {};
+
+    auto query = [&](const QString& block) -> QString {
+        LPVOID value = nullptr;
+        UINT length = 0;
+        const std::wstring wideBlock = block.toStdWString();
+        if (!VerQueryValueW(data.data(), wideBlock.c_str(), &value, &length) || !value ||
+            length == 0) {
+            return {};
+        }
+        return QString::fromWCharArray(static_cast<const wchar_t*>(value)).trimmed();
+    };
+
+    struct Translation {
+        WORD language;
+        WORD codePage;
+    };
+    LPVOID translationsPtr = nullptr;
+    UINT translationsSize = 0;
+    if (VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", &translationsPtr,
+                       &translationsSize) &&
+        translationsPtr) {
+        const auto* translations = static_cast<const Translation*>(translationsPtr);
+        const UINT count = translationsSize / sizeof(Translation);
+        for (UINT i = 0; i < count; ++i) {
+            const QString prefix =
+                QStringLiteral("\\StringFileInfo\\%1%2\\")
+                    .arg(translations[i].language, 4, 16, QLatin1Char('0'))
+                    .arg(translations[i].codePage, 4, 16, QLatin1Char('0'));
+            QString version = query(prefix + QStringLiteral("FileVersion"));
+            if (version.isEmpty()) version = query(prefix + QStringLiteral("ProductVersion"));
+            if (!version.isEmpty()) return version;
+        }
+    }
+    QString version = query(QStringLiteral("\\StringFileInfo\\040904b0\\FileVersion"));
+    if (version.isEmpty())
+        version = query(QStringLiteral("\\StringFileInfo\\040904b0\\ProductVersion"));
+    if (!version.isEmpty()) return version;
+
+    VS_FIXEDFILEINFO* fixed = nullptr;
+    UINT fixedSize = 0;
+    if (VerQueryValueW(data.data(), L"\\", reinterpret_cast<LPVOID*>(&fixed), &fixedSize) &&
+        fixed && fixedSize >= sizeof(VS_FIXEDFILEINFO)) {
+        return QStringLiteral("%1.%2.%3.%4")
+            .arg(HIWORD(fixed->dwFileVersionMS))
+            .arg(LOWORD(fixed->dwFileVersionMS))
+            .arg(HIWORD(fixed->dwFileVersionLS))
+            .arg(LOWORD(fixed->dwFileVersionLS));
+    }
+    return {};
+}
+
+bool safeZipEntryPath(const QString& rawName, QString* relativeOut) {
+    QString name = rawName;
+    name.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    if (name.isEmpty() || name.startsWith(QLatin1Char('/'))) return false;
+    if (name.size() >= 2 && name.at(1) == QLatin1Char(':')) return false;
+    const QStringList parts = name.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    QStringList clean;
+    clean.reserve(parts.size());
+    for (const QString& part : parts) {
+        if (part == QStringLiteral(".")) continue;
+        if (part == QStringLiteral("..")) return false;
+        if (part.contains(QLatin1Char(':')) || part.contains(QChar(0))) return false;
+        clean.append(part);
+    }
+    if (clean.isEmpty()) return false;
+    *relativeOut = clean.join(QLatin1Char('/'));
+    return true;
+}
+
+struct ZipExtractSink {
+    QFile* file = nullptr;
+    bool ok = false;
+};
+
+size_t zipExtractWriteCallback(void* opaque, mz_uint64 fileOfs, const void* buffer, size_t size) {
+    auto* sink = static_cast<ZipExtractSink*>(opaque);
+    if (!sink || !sink->file || !sink->ok) return 0;
+    if (fileOfs > static_cast<mz_uint64>(std::numeric_limits<qint64>::max())) return 0;
+    const qint64 offset = static_cast<qint64>(fileOfs);
+    if (sink->file->pos() != offset && !sink->file->seek(offset)) {
+        sink->ok = false;
+        return 0;
+    }
+    const qint64 written =
+        sink->file->write(static_cast<const char*>(buffer), static_cast<qint64>(size));
+    if (written != static_cast<qint64>(size)) {
+        sink->ok = false;
+        return written > 0 ? static_cast<size_t>(written) : 0;
+    }
+    return size;
+}
+
+bool extractZipSafely(const QString& zipPath, const QString& extractDir, QString* error) {
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_file(&zip, zipPath.toUtf8().constData(), 0)) {
+        if (error) *error = QStringLiteral("Paket update bukan arsip ZIP yang valid.");
+        return false;
+    }
+    const QString rootAbs = QDir(extractDir).absolutePath();
+    const QString rootPrefix =
+        rootAbs.endsWith(QLatin1Char('/')) ? rootAbs : rootAbs + QLatin1Char('/');
+    constexpr mz_uint64 kMaxExtractedBytes = 12ULL * 1024ULL * 1024ULL * 1024ULL;
+    mz_uint64 totalUncompressed = 0;
+    bool ok = true;
+    const mz_uint count = mz_zip_reader_get_num_files(&zip);
+    for (mz_uint i = 0; i < count; ++i) {
+        char nameBuffer[1024]{};
+        if (mz_zip_reader_get_filename(&zip, i, nameBuffer, sizeof(nameBuffer)) == 0) {
+            ok = false;
+            if (error) *error = QStringLiteral("Nama file di dalam paket update tidak valid.");
+            break;
+        }
+        const QString rawName = QString::fromUtf8(nameBuffer);
+        QString relative;
+        if (!safeZipEntryPath(rawName, &relative)) {
+            ok = false;
+            if (error) {
+                *error = QStringLiteral("Paket update berisi path tidak aman (%1).").arg(rawName);
+            }
+            break;
+        }
+        const QString target = QDir::cleanPath(rootAbs + QLatin1Char('/') + relative);
+        if (!target.startsWith(rootPrefix, Qt::CaseInsensitive)) {
+            ok = false;
+            if (error) {
+                *error = QStringLiteral("Paket update berisi path di luar folder staging (%1).")
+                             .arg(rawName);
+            }
+            break;
+        }
+        const bool isDirectory =
+            mz_zip_reader_is_file_a_directory(&zip, i) == MZ_TRUE ||
+            rawName.endsWith(QLatin1Char('/')) || rawName.endsWith(QLatin1Char('\\'));
+        if (isDirectory) {
+            if (!QDir().mkpath(target)) {
+                ok = false;
+                if (error) {
+                    *error = QStringLiteral("Tidak dapat membuat folder update: %1").arg(relative);
+                }
+                break;
+            }
+            continue;
+        }
+        mz_zip_archive_file_stat stat{};
+        if (mz_zip_reader_file_stat(&zip, i, &stat) != MZ_TRUE) {
+            ok = false;
+            if (error) *error = QStringLiteral("Metadata file paket update tidak dapat dibaca.");
+            break;
+        }
+        if (stat.m_uncomp_size > kMaxExtractedBytes ||
+            totalUncompressed > kMaxExtractedBytes - stat.m_uncomp_size) {
+            ok = false;
+            if (error) *error = QStringLiteral("Ukuran hasil ekstrak paket update terlalu besar.");
+            break;
+        }
+        totalUncompressed += stat.m_uncomp_size;
+        const QString parent = QFileInfo(target).absolutePath();
+        if (!QDir().mkpath(parent)) {
+            ok = false;
+            if (error) *error = QStringLiteral("Tidak dapat membuat folder update: %1").arg(relative);
+            break;
+        }
+        QFile out(target);
+        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            ok = false;
+            if (error) *error = QStringLiteral("Tidak dapat menulis file update: %1").arg(relative);
+            break;
+        }
+        ZipExtractSink sink{&out, true};
+        const bool extracted =
+            mz_zip_reader_extract_to_callback(&zip, i, &zipExtractWriteCallback, &sink, 0) ==
+            MZ_TRUE;
+        out.close();
+        if (!extracted || !sink.ok) {
+            ok = false;
+            if (error) {
+                *error = QStringLiteral("Gagal mengekstrak file paket update: %1").arg(relative);
+            }
+            break;
+        }
+    }
+    mz_zip_reader_end(&zip);
+    return ok;
+}
+
+QString findStagedAppDir(const QString& extractDir) {
+    auto hasExecutable = [](const QString& dir) {
+        return QFileInfo::exists(dir + QStringLiteral("/rona.exe")) &&
+               QFileInfo(dir + QStringLiteral("/rona.exe")).isFile();
+    };
+    if (hasExecutable(extractDir)) return QDir(extractDir).absolutePath();
+    QDirIterator it(extractDir, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        if (hasExecutable(path)) return QDir(path).absolutePath();
+    }
+    return {};
+}
+
+#endif // _WIN32
+
+} // namespace
 
 UpdateInstaller::UpdateInstaller(QObject* parent) : QObject(parent) {
     network_ = new QNetworkAccessManager(this);
@@ -55,6 +287,11 @@ QString UpdateInstaller::sha256OfFile(const QString& path, bool* ok) {
 }
 
 QString UpdateInstaller::currentAppBundlePath() const {
+#if defined(_WIN32)
+    const QString testOverride = qEnvironmentVariable("RONA_UPDATE_TEST_APP_DIR");
+    if (!testOverride.isEmpty()) return QDir::cleanPath(testOverride);
+    return QDir::cleanPath(QCoreApplication::applicationDirPath());
+#else
     const QString testOverride = qEnvironmentVariable("RONA_UPDATE_TEST_APP_BUNDLE");
     if (!testOverride.isEmpty()) return testOverride;
     QDir dir(QCoreApplication::applicationDirPath());
@@ -64,19 +301,47 @@ QString UpdateInstaller::currentAppBundlePath() const {
         if (dir.dirName() == QStringLiteral("Contents")) dir.cdUp(); // Rona.app
     }
     return dir.absolutePath();
+#endif
 }
 
 void UpdateInstaller::start(const UpdateInfo& info) {
     if (working_ || ready_) return;
+#if defined(_WIN32)
+    if (info.assetUrl.isEmpty()) {
+        emit finished(false, QStringLiteral("Rilis ini tidak memiliki paket update untuk Windows."));
+        return;
+    }
+    info_ = info;
+    cancelled_ = false;
+    working_ = true;
+    ready_ = false;
+    appBundlePath_ = currentAppBundlePath();
+    if (appBundlePath_.isEmpty() ||
+        !QFileInfo(appBundlePath_ + QStringLiteral("/rona.exe")).isFile()) {
+        fail(QStringLiteral("Aplikasi ini tidak dijalankan dari folder RONA yang valid; update "
+                            "otomatis tidak dapat mengganti folder aplikasi."));
+        return;
+    }
+    const QString parentDir = QFileInfo(appBundlePath_).absolutePath();
+    stagingRoot_ = parentDir + QStringLiteral("/.rona-update-") +
+                   QString::number(QCoreApplication::applicationPid());
+    backupPath_ = parentDir + QStringLiteral("/.rona-update-backup-") +
+                  QString::number(QCoreApplication::applicationPid());
+    QDir(stagingRoot_).removeRecursively();
+    if (!QDir().mkpath(stagingRoot_)) {
+        fail(QStringLiteral("Folder aplikasi tidak dapat ditulis (%1). Pindahkan folder RONA ke "
+                            "lokasi yang dapat ditulis (mis. Documents) lalu coba lagi.")
+                 .arg(parentDir));
+        return;
+    }
+    zipPath_ = stagingRoot_ + QStringLiteral("/update.zip");
+    emit progress(1, QStringLiteral("Menyiapkan update %1...").arg(info_.releaseTag));
+    beginChecksumDownload();
+#elif defined(__APPLE__)
     if (info.assetUrl.isEmpty()) {
         emit finished(false, QStringLiteral("Rilis ini tidak memiliki paket update untuk macOS."));
         return;
     }
-#if !defined(__APPLE__)
-    Q_UNUSED(info);
-    emit finished(false, QStringLiteral("Update otomatis in-app saat ini tersedia di macOS."));
-    return;
-#else
     info_ = info;
     cancelled_ = false;
     working_ = true;
@@ -103,6 +368,11 @@ void UpdateInstaller::start(const UpdateInfo& info) {
     zipPath_ = stagingRoot_ + QStringLiteral("/update.zip");
     emit progress(1, QStringLiteral("Menyiapkan update %1...").arg(info_.releaseTag));
     beginChecksumDownload();
+#else
+    Q_UNUSED(info);
+    emit finished(false, QStringLiteral("Update otomatis in-app saat ini tersedia di macOS dan "
+                                        "Windows."));
+    return;
 #endif
 }
 
@@ -245,9 +515,62 @@ void UpdateInstaller::onZipFinished() {
 }
 
 void UpdateInstaller::extractAndVerify() {
-#if !defined(__APPLE__)
-    fail(QStringLiteral("Update otomatis in-app saat ini tersedia di macOS."));
-#else
+#if defined(_WIN32)
+    emit progress(86, QStringLiteral("Mengekstrak paket update..."));
+    QCoreApplication::processEvents();
+    if (cancelled_ || !working_) return;
+    const QString extractDir = stagingRoot_ + QStringLiteral("/extracted");
+    QDir(extractDir).removeRecursively();
+    if (!QDir().mkpath(extractDir)) {
+        fail(QStringLiteral("Tidak dapat menyiapkan folder ekstrak update."));
+        return;
+    }
+    QString extractError;
+    if (!extractZipSafely(zipPath_, extractDir, &extractError)) {
+        fail(extractError.isEmpty() ? QStringLiteral("Gagal mengekstrak paket update.")
+                                    : extractError);
+        return;
+    }
+    if (cancelled_ || !working_) return;
+    const QString found = findStagedAppDir(extractDir);
+    if (found.isEmpty()) {
+        fail(QStringLiteral("Paket update tidak berisi rona.exe."));
+        return;
+    }
+    const QStringList requiredFiles = {
+        QStringLiteral("rona.exe"), QStringLiteral("ffmpeg.exe"), QStringLiteral("obs.dll"),
+        QStringLiteral("Qt6Core.dll")};
+    for (const QString& name : requiredFiles) {
+        if (!QFileInfo(found + QLatin1Char('/') + name).isFile()) {
+            fail(QStringLiteral("Paket update tidak lengkap (%1 tidak ditemukan).").arg(name));
+            return;
+        }
+    }
+    if (!QFileInfo(found + QStringLiteral("/resources")).isDir()) {
+        fail(QStringLiteral("Paket update tidak lengkap (folder resources tidak ditemukan)."));
+        return;
+    }
+    emit progress(93, QStringLiteral("Memeriksa versi paket..."));
+    QCoreApplication::processEvents();
+    if (cancelled_ || !working_) return;
+    if (!info_.releaseVersion.isEmpty()) {
+        const QString version = windowsFileVersionString(found + QStringLiteral("/rona.exe"));
+        if (version.isEmpty()) {
+            fail(QStringLiteral("Versi paket update tidak dapat dibaca dari rona.exe."));
+            return;
+        }
+        if (version != info_.releaseVersion) {
+            fail(QStringLiteral("Versi paket update tidak cocok (paket %1, diharapkan %2).")
+                     .arg(version, info_.releaseVersion));
+            return;
+        }
+    }
+    stagedAppPath_ = found;
+    working_ = false;
+    ready_ = true;
+    emit progress(100, QStringLiteral("Update siap dipasang."));
+    emit finished(true, QStringLiteral("Paket update %1 siap dipasang.").arg(info_.releaseTag));
+#elif defined(__APPLE__)
     emit progress(86, QStringLiteral("Mengekstrak paket update..."));
     QCoreApplication::processEvents();
     if (cancelled_) {
@@ -316,6 +639,8 @@ void UpdateInstaller::extractAndVerify() {
     ready_ = true;
     emit progress(100, QStringLiteral("Update siap dipasang."));
     emit finished(true, QStringLiteral("Paket update %1 siap dipasang.").arg(info_.releaseTag));
+#else
+    fail(QStringLiteral("Update otomatis in-app saat ini tersedia di macOS dan Windows."));
 #endif
 }
 
@@ -359,10 +684,141 @@ void UpdateInstaller::cleanupStaging() {
 }
 
 bool UpdateInstaller::installAndRestart(QString* error) {
-#if !defined(__APPLE__)
-    if (error) *error = QStringLiteral("Update otomatis in-app saat ini tersedia di macOS.");
-    return false;
-#else
+#if defined(_WIN32)
+    if (!ready_ || stagedAppPath_.isEmpty() || !QDir(stagedAppPath_).exists()) {
+        if (error) *error = QStringLiteral("Paket update belum siap dipasang.");
+        return false;
+    }
+    if (appBundlePath_.isEmpty() || !QFileInfo(appBundlePath_ + QStringLiteral("/rona.exe")).isFile()) {
+        if (error) *error = QStringLiteral("Folder aplikasi saat ini tidak ditemukan.");
+        return false;
+    }
+    const QString parentDir = QFileInfo(appBundlePath_).absolutePath();
+    scriptPath_ = QDir::tempPath() + QStringLiteral("/rona-update-swap-") +
+                  QString::number(QCoreApplication::applicationPid()) + QStringLiteral(".ps1");
+    QFile script(scriptPath_);
+    if (!script.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error) *error = QStringLiteral("Tidak dapat menulis helper update.");
+        return false;
+    }
+    const QByteArray body = R"PWS(param(
+    [Parameter(Mandatory = $true)][string]$App,
+    [Parameter(Mandatory = $true)][string]$New,
+    [Parameter(Mandatory = $true)][string]$Backup,
+    [Parameter(Mandatory = $true)][int]$WaitPid,
+    [Parameter(Mandatory = $true)][string]$Clean
+)
+$ErrorActionPreference = 'Stop'
+
+function Wait-Gone {
+    param([int]$ProcessId, [int]$TimeoutMs)
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($watch.ElapsedMilliseconds -lt $TimeoutMs) {
+        if (-not (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) { return $true }
+        Start-Sleep -Milliseconds 100
+    }
+    return $false
+}
+
+function Remove-PathWithRetry {
+    param([string]$Path)
+    for ($i = 0; $i -lt 50; $i++) {
+        try {
+            if (-not (Test-Path -LiteralPath $Path)) { return $true }
+            Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+            return $true
+        } catch {
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    return $false
+}
+
+function Move-DirWithRetry {
+    param([string]$From, [string]$To)
+    for ($i = 0; $i -lt 50; $i++) {
+        try {
+            [System.IO.Directory]::Move($From, $To)
+            return $true
+        } catch {
+            Start-Sleep -Milliseconds 200
+        }
+    }
+    return $false
+}
+
+function Start-Rona {
+    $exePath = Join-Path $App 'rona.exe'
+    if (Test-Path -LiteralPath $exePath) {
+        try {
+            Start-Process -FilePath $exePath -WorkingDirectory $App | Out-Null
+        } catch { }
+    }
+}
+
+if (-not (Wait-Gone -ProcessId $WaitPid -TimeoutMs 60000)) {
+    $null = Remove-PathWithRetry -Path $Clean
+    try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch { }
+    exit 1
+}
+Start-Sleep -Milliseconds 250
+
+$oldMoved = $false
+$exitCode = 1
+try {
+    if (Test-Path -LiteralPath $Backup) {
+        if (-not (Remove-PathWithRetry -Path $Backup)) { throw 'backup-clean-failed' }
+    }
+    if (-not (Move-DirWithRetry -From $App -To $Backup)) { throw 'app-move-failed' }
+    $oldMoved = $true
+    if (-not (Move-DirWithRetry -From $New -To $App)) { throw 'new-move-failed' }
+    Start-Rona
+    $null = Remove-PathWithRetry -Path $Backup
+    $exitCode = 0
+} catch {
+    if ($oldMoved) {
+        if (Test-Path -LiteralPath $App) {
+            $null = Remove-PathWithRetry -Path $App
+        }
+        if (Test-Path -LiteralPath $Backup) {
+            $null = Move-DirWithRetry -From $Backup -To $App
+        }
+    }
+    Start-Rona
+    $exitCode = 1
+}
+$null = Remove-PathWithRetry -Path $Clean
+try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch { }
+exit $exitCode
+)PWS";
+    script.write(body);
+    script.close();
+    QString powershell = QStringLiteral("powershell.exe");
+    const QString systemRoot = qEnvironmentVariable("SystemRoot");
+    if (!systemRoot.isEmpty()) {
+        const QString candidate = QDir(systemRoot).filePath(
+            QStringLiteral("System32/WindowsPowerShell/v1.0/powershell.exe"));
+        if (QFileInfo(candidate).isFile()) powershell = candidate;
+    }
+    const bool started = QProcess::startDetached(
+        powershell,
+        {QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
+         QStringLiteral("Bypass"), QStringLiteral("-WindowStyle"), QStringLiteral("Hidden"),
+         QStringLiteral("-File"), QDir::toNativeSeparators(scriptPath_), QStringLiteral("-App"),
+         QDir::toNativeSeparators(appBundlePath_), QStringLiteral("-New"),
+         QDir::toNativeSeparators(stagedAppPath_), QStringLiteral("-Backup"),
+         QDir::toNativeSeparators(backupPath_), QStringLiteral("-WaitPid"),
+         QString::number(QCoreApplication::applicationPid()), QStringLiteral("-Clean"),
+         QDir::toNativeSeparators(stagingRoot_)});
+    if (!started) {
+        if (error)
+            *error = QStringLiteral("Gagal menjalankan helper update (%1; folder: %2).")
+                         .arg(scriptPath_, parentDir);
+        return false;
+    }
+    handedOff_ = true;
+    return true;
+#elif defined(__APPLE__)
     if (!ready_ || stagedAppPath_.isEmpty() || !QDir(stagedAppPath_).exists()) {
         if (error) *error = QStringLiteral("Paket update belum siap dipasang.");
         return false;
@@ -424,6 +880,10 @@ fi
     }
     handedOff_ = true;
     return true;
+#else
+    if (error)
+        *error = QStringLiteral("Update otomatis in-app saat ini tersedia di macOS dan Windows.");
+    return false;
 #endif
 }
 

@@ -602,3 +602,15 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   dilihat & diklik di display besar/hi-DPI. Capture splash 1152×643 terverifikasi tanpa
   teks tumpang tindih.
 
+- **Paritas updater Windows (28 Des, `main`):** `UpdateChecker` memilih aset
+  `Rona-<tag>-win64.zip` + `.sha256` di Windows. `UpdateInstaller` kini mendukung Windows:
+  ekstrak ZIP dengan `miniz` + validasi path anti zip-slip (batas ukuran hasil ekstrak),
+  verifikasi kelengkapan (`rona.exe`, `ffmpeg.exe`, `obs.dll`, `Qt6Core.dll`, `resources`)
+  dan versi file `rona.exe` via WinAPI (`GetFileVersionInfoW`/`VerQueryValueW`, link
+  `version`), lalu swap folder aplikasi lewat helper PowerShell detached yang menunggu PID
+  keluar, rename lama → backup, pindahkan staging, jalankan `rona.exe`, hapus backup;
+  rollback bila gagal. `RONA_UPDATE_SMOKE=1` kini juga jalan di Windows (fake ZIP 9.9.9 +
+  `.sha256` via `file://`, override `RONA_UPDATE_TEST_APP_DIR`) dan lulus `ok=1 staged=1`.
+  Teks UI update dinetralkan untuk kedua platform. `src/rona.rc` numeric version
+  disamakan ke `0.2.4.0`. Sisa: build/upload `Rona-v0.2.4-win64.zip` + `.sha256` dan uji
+  manual end-to-end di DPI 100/125/150%.

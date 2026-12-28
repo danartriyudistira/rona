@@ -13,10 +13,11 @@ class QNetworkReply;
 
 namespace rona {
 
-/// Phase 2 in-app updater (macOS): downloads the release ZIP + .sha256, verifies SHA-256,
-/// extracts + codesign-validates the new Rona.app, then swaps it atomically through a
-/// detached helper script and relaunches. Settings/projects/cache live outside the bundle,
-/// so no reinstall and no user data migration is needed.
+/// Phase 2 in-app updater (macOS + Windows): downloads the release ZIP + .sha256, verifies
+/// SHA-256, extracts the package, validates its platform contents/version, then swaps the
+/// installed app through a detached helper script and relaunches (with rollback on failure).
+/// Settings/projects/cache live outside the app folder/bundle, so no reinstall and no user
+/// data migration is needed.
 class UpdateInstaller : public QObject {
     Q_OBJECT
 public:

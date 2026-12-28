@@ -428,7 +428,7 @@ void SplashScreen::paintEvent(QPaintEvent* /*event*/) {
                 detail1 = update_.title;
                 detail2 = update_.releaseTag;
                 if (update_.prerelease) detail2 += QStringLiteral(" \u00B7 pre-release");
-                if (update_.assetUrl.isEmpty()) detail2 += QStringLiteral(" \u00B7 paket macOS belum ada");
+                if (update_.assetUrl.isEmpty()) detail2 += QStringLiteral(" \u00B7 paket update belum ada");
                 else if (update_.assetSize > 0)
                     detail2 += QStringLiteral(" \u00B7 %1 MB").arg(
                         static_cast<double>(update_.assetSize) / (1024.0 * 1024.0), 0, 'f', 1);

@@ -53,6 +53,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <miniz.h>
 #endif
 
 namespace {
@@ -526,15 +527,114 @@ int runThemeSmoke() {
     return ok ? 0 : 1;
 }
 
-/// Phase 2 in-app updater smoke: builds a tiny signed Rona.app ZIP + .sha256, serves it
-/// through file:// URLs and checks download -> SHA-256 -> extract -> codesign -> version
-/// verification (does not swap the real app bundle).
+/// Phase 2 in-app updater smoke: builds a fake platform package ZIP + .sha256, serves it
+/// through file:// URLs and checks download -> size/SHA-256 -> extract -> package/version
+/// verification (does not swap the real app folder/bundle).
 int runUpdateSmoke(QApplication& app) {
-#if !defined(__APPLE__)
+#if defined(_WIN32)
     Q_UNUSED(app);
-    std::printf("rona: update smoke skipped (macOS only)\n");
-    return 0;
-#else
+    QTemporaryDir tmp;
+    if (!tmp.isValid()) return 1;
+    const QString root = tmp.path();
+    const QString pkgName = QStringLiteral("Rona-v9.9.9-win64");
+    const QString pkgDir = root + QStringLiteral("/pkg/") + pkgName;
+    if (!QDir().mkpath(pkgDir + QStringLiteral("/resources/branding"))) return 1;
+    const QString sourceExe =
+        QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("rona.exe"));
+    if (!QFileInfo::exists(sourceExe)) {
+        std::printf("rona: update smoke ok=0 error=missing-rona-exe\n");
+        return 1;
+    }
+    if (!QFile::copy(sourceExe, pkgDir + QStringLiteral("/rona.exe"))) return 1;
+    auto writeDummy = [](const QString& path, const QByteArray& bytes) {
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        return file.write(bytes) == bytes.size();
+    };
+    if (!writeDummy(pkgDir + QStringLiteral("/ffmpeg.exe"), QByteArrayLiteral("fake-ffmpeg")) ||
+        !writeDummy(pkgDir + QStringLiteral("/obs.dll"), QByteArrayLiteral("fake-obs")) ||
+        !writeDummy(pkgDir + QStringLiteral("/Qt6Core.dll"), QByteArrayLiteral("fake-qt")) ||
+        !writeDummy(pkgDir + QStringLiteral("/resources/branding/icon.ico"),
+                    QByteArrayLiteral("fake-icon"))) {
+        return 1;
+    }
+    const QString zip = root + QStringLiteral("/Rona-v9.9.9-win64.zip");
+    mz_zip_archive archive{};
+    if (!mz_zip_writer_init_file(&archive, zip.toUtf8().constData(), 0)) return 1;
+    auto addFile = [&](const QString& source, const QString& name) {
+        return mz_zip_writer_add_file(
+                   &archive, (pkgName + QLatin1Char('/') + name).toUtf8().constData(),
+                   source.toUtf8().constData(), nullptr, 0, MZ_DEFAULT_COMPRESSION) == MZ_TRUE;
+    };
+    bool zipOk =
+        addFile(pkgDir + QStringLiteral("/rona.exe"), QStringLiteral("rona.exe")) &&
+        addFile(pkgDir + QStringLiteral("/ffmpeg.exe"), QStringLiteral("ffmpeg.exe")) &&
+        addFile(pkgDir + QStringLiteral("/obs.dll"), QStringLiteral("obs.dll")) &&
+        addFile(pkgDir + QStringLiteral("/Qt6Core.dll"), QStringLiteral("Qt6Core.dll")) &&
+        addFile(pkgDir + QStringLiteral("/resources/branding/icon.ico"),
+                QStringLiteral("resources/branding/icon.ico"));
+    if (zipOk) zipOk = mz_zip_writer_finalize_archive(&archive) == MZ_TRUE;
+    mz_zip_writer_end(&archive);
+    if (!zipOk) {
+        std::printf("rona: update smoke ok=0 error=zip-failed\n");
+        return 1;
+    }
+    bool hashOk = false;
+    const QString sha = rona::UpdateInstaller::sha256OfFile(zip, &hashOk);
+    if (!hashOk) return 1;
+    {
+        QFile shaFile(zip + QStringLiteral(".sha256"));
+        if (!shaFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) return 1;
+        shaFile.write((sha + QStringLiteral("  ") + QFileInfo(zip).fileName() +
+                       QStringLiteral("\n"))
+                          .toUtf8());
+    }
+    const QString currentApp = root + QStringLiteral("/current/Rona");
+    if (!QDir().mkpath(currentApp)) return 1;
+    if (!writeDummy(currentApp + QStringLiteral("/rona.exe"), QByteArrayLiteral("fake-current"))) {
+        return 1;
+    }
+    qputenv("RONA_UPDATE_TEST_APP_DIR", currentApp.toUtf8());
+
+    rona::UpdateInfo info;
+    info.state = rona::UpdateInfo::State::UpdateAvailable;
+    info.currentVersion = QStringLiteral("0.0.1");
+    info.releaseTag = QStringLiteral("v9.9.9");
+    info.releaseVersion = rona::UpdateChecker::currentVersion();
+    info.assetName = QStringLiteral("Rona-v9.9.9-win64.zip");
+    info.assetSize = QFileInfo(zip).size();
+    info.assetUrl = QUrl::fromLocalFile(zip).toString();
+    info.sha256Url = QUrl::fromLocalFile(zip + QStringLiteral(".sha256")).toString();
+
+    rona::UpdateInstaller installer;
+    QEventLoop loop;
+    bool done = false;
+    bool ok = false;
+    QString message;
+    QObject::connect(&installer, &rona::UpdateInstaller::finished, &loop,
+                     [&](bool success, const QString& msg) {
+                         done = true;
+                         ok = success;
+                         message = msg;
+                         loop.quit();
+                     });
+    QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+    installer.start(info);
+    if (!done) loop.exec();
+    const QString stagedDir = installer.stagedAppPath();
+    const bool staged = ok && installer.ready() &&
+                        QFileInfo::exists(stagedDir + QStringLiteral("/rona.exe")) &&
+                        QFileInfo::exists(stagedDir + QStringLiteral("/ffmpeg.exe")) &&
+                        QFileInfo::exists(stagedDir + QStringLiteral("/obs.dll")) &&
+                        QFileInfo::exists(stagedDir + QStringLiteral("/Qt6Core.dll")) &&
+                        QFileInfo(stagedDir + QStringLiteral("/resources")).isDir();
+    const bool passed = done && ok && staged;
+    std::printf("rona: update smoke ok=%d staged=%d message=%s\n", passed ? 1 : 0,
+                staged ? 1 : 0, message.toUtf8().constData());
+    std::fflush(stdout);
+    qunsetenv("RONA_UPDATE_TEST_APP_DIR");
+    return passed ? 0 : 1;
+#elif defined(__APPLE__)
     QTemporaryDir tmp;
     if (!tmp.isValid()) return 1;
     const QString root = tmp.path();
@@ -630,6 +730,10 @@ int runUpdateSmoke(QApplication& app) {
                 staged ? 1 : 0, message.toUtf8().constData());
     std::fflush(stdout);
     return passed ? 0 : 1;
+#else
+    Q_UNUSED(app);
+    std::printf("rona: update smoke skipped (macOS/Windows only)\n");
+    return 0;
 #endif
 }
 

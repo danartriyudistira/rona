@@ -95,6 +95,24 @@ jobs:
             throw "Windows smoke failed (exit=$($p.ExitCode))"
           }
 
+      - name: In-app updater smoke
+        shell: pwsh
+        run: |
+          $env:RONA_UPDATE_SMOKE = '1'
+          $env:RONA_NO_SPLASH = '1'
+          $env:RONA_CACHE_DIR = "$env:RUNNER_TEMP\rona-cache"
+          $out = "$env:RUNNER_TEMP\update-smoke.log"
+          $err = "$env:RUNNER_TEMP\update-smoke.err.log"
+          $p = Start-Process -FilePath ".\build\bin\64bit\rona.exe" -PassThru -Wait -NoNewWindow `
+            -RedirectStandardOutput $out -RedirectStandardError $err
+          $text = if (Test-Path $out) { Get-Content $out -Raw } else { '' }
+          $errText = if (Test-Path $err) { Get-Content $err -Raw } else { '' }
+          Write-Host $text
+          if ($errText) { Write-Host $errText }
+          if ($p.ExitCode -ne 0 -or $text -notmatch 'rona: update smoke ok=1 staged=1') {
+            throw "Windows update smoke failed (exit=$($p.ExitCode))"
+          }
+
       - name: Upload smoke log
         if: always()
         uses: actions/upload-artifact@v4
@@ -103,3 +121,5 @@ jobs:
           path: |
             ${{ runner.temp }}/smoke.log
             ${{ runner.temp }}/smoke.err.log
+            ${{ runner.temp }}/update-smoke.log
+            ${{ runner.temp }}/update-smoke.err.log

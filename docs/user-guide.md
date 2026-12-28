@@ -447,20 +447,29 @@ maupun dock. Model data Timeline, format project v3, dan API internalnya tetap d
 agar project lama tetap aman dibuka; aktivasi kembali menunggu diskusi dan evaluasi
 fitur-fitur sebelumnya.
 
-## Update aplikasi (macOS, in-app — v0.2.2)
+## Update aplikasi (in-app — macOS & Windows)
 
 - Saat start, splash memeriksa **GitHub Releases** terbaru. Jika ada versi lebih baru,
   kartu update menampilkan tombol **Update Sekarang** (atau **Buka Repo**).
 - Menu **Help > Check for Updates...** menjalankan pemeriksaan yang sama kapan saja,
   menampilkan versi terbaru + catatan rilis, lalu tombol **Update Sekarang**.
-- Alur update otomatis (tanpa instal ulang): download ZIP rilis → verifikasi **SHA-256**
-  → ekstrak → verifikasi `codesign` + versi `Info.plist` → ganti `Rona.app` secara atomik
-  lewat helper lalu restart. Jika gagal, helper me-rollback `Rona.app` lama.
+- Alur update otomatis (tanpa instal ulang): download paket ZIP rilis platform
+  (`Rona-<tag>-macos-arm64.zip` atau `Rona-<tag>-win64.zip`) + `.sha256` → verifikasi
+  **ukuran & SHA-256** → ekstrak ke folder staging → verifikasi isi & versi paket → ganti
+  aplikasi lewat helper lalu restart. Jika gagal, helper me-rollback versi lama.
+  - **macOS:** ekstrak `Rona.app` dengan `ditto`, verifikasi `codesign` + versi
+    `Info.plist`, lalu swap atomik bundle.
+  - **Windows:** ekstrak ZIP dengan validasi path (anti zip-slip), pastikan `rona.exe`,
+    `ffmpeg.exe`, `obs.dll`, `Qt6Core.dll`, dan folder `resources` lengkap, verifikasi
+    versi file `rona.exe`, lalu helper PowerShell menunggu proses keluar, menukar folder
+    lama dengan baru, menjalankan `rona.exe`, dan menghapus backup.
 - Pengaturan (`preferences.json`, `themes.json`), project (`Documents/Rona`), dan cache
-  tidak berada di dalam bundle sehingga tidak terhapus saat update. Update dibatalkan bila
-  folder aplikasi tidak bisa ditulis, checksum tidak cocok, atau paket tidak lengkap.
+  tidak berada di dalam folder aplikasi/bundle sehingga tidak terhapus saat update. Update
+  dibatalkan bila folder aplikasi tidak bisa ditulis, checksum tidak cocok, atau paket tidak
+  lengkap.
 - Build/rilis macOS saat ini ad-hoc signed; update dari dalam app tetap memverifikasi
-  signature paket. Windows in-app updater menyusul (lihat `docs/windows-parity-v0.2.1.md`).
+  signature paket. Build Windows saat ini unsigned; integritas paket diverifikasi lewat
+  SHA-256 dan pemeriksaan isi/versi sebelum swap.
 
 ## MIDI Clip Editor: seleksi & pindah note
 

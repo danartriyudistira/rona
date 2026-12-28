@@ -91,6 +91,14 @@ bool assetIsPlatformZip(const QString& name) {
 #endif
 }
 
+QString preferredPlatformAssetName(const QString& tag) {
+#if defined(_WIN32)
+    return QStringLiteral("Rona-%1-win64.zip").arg(tag);
+#else
+    return QStringLiteral("Rona-%1-macos-arm64.zip").arg(tag);
+#endif
+}
+
 } // namespace
 
 UpdateChecker::UpdateChecker(QObject* parent) : QObject(parent) {
@@ -461,8 +469,7 @@ void UpdateChecker::onReleaseResponse(int status, const QByteArray& body) {
 
     if (const auto assets = best.find("assets");
         assets != best.end() && assets->is_array()) {
-        const QString preferredName =
-            QStringLiteral("Rona-%1-macos-arm64.zip").arg(tag);
+        const QString preferredName = preferredPlatformAssetName(tag);
         auto considerAsset = [&](const nlohmann::json& asset) {
             const QString aname = jsonString(asset, "name");
             info_.assetName = aname;
@@ -500,8 +507,10 @@ void UpdateChecker::onReleaseResponse(int status, const QByteArray& body) {
     if (compareVersions(bestVersion, currentVersion()) > 0) {
         info_.state = UpdateInfo::State::UpdateAvailable;
         info_.message = QStringLiteral("Versi %1 tersedia di GitHub Releases.").arg(tag);
-        if (info_.assetUrl.isEmpty())
-            info_.message += QStringLiteral(" Paket macOS belum tersedia untuk rilis ini.");
+        if (info_.assetUrl.isEmpty()) {
+            info_.message +=
+                QStringLiteral(" Paket update untuk platform ini belum tersedia untuk rilis ini.");
+        }
     } else {
         info_.state = UpdateInfo::State::UpToDate;
         info_.message = QStringLiteral("RONA v%1 adalah versi terbaru.").arg(currentVersion());
