@@ -14459,7 +14459,12 @@ void MainWindow::showBatchOptimizeDialog() {
         if (assetMap.count(key)) return;
         AssetRow row;
         row.rawPath = raw;
-        fs::path resolved(raw);
+        // Relative paths recorded on Windows may use backslashes; treat them as separators
+        // when the project is inspected on macOS/Linux.
+        std::string rawGeneric = raw;
+        for (char& c : rawGeneric)
+            if (c == '\\') c = '/';
+        fs::path resolved(rawGeneric);
         if (resolved.is_relative()) resolved = fs::path(projectDir) / resolved;
         std::error_code ec;
         if (!fs::is_regular_file(resolved, ec)) resolved = fs::path(raw);

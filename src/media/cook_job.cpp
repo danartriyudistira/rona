@@ -86,7 +86,12 @@ void resolveClipRelativeAssets(core::Clip& clip, const std::string& projectDir) 
     std::map<std::string, std::string> mapping;
     for (const core::MediaResourceInfo& res : resources) {
         if (res.originalPath.empty()) continue;
-        const fs::path path(res.originalPath);
+        // Relative paths recorded on Windows may use backslashes; treat them as separators
+        // when a project is cooked on macOS/Linux.
+        std::string relative = res.originalPath;
+        for (char& c : relative)
+            if (c == '\\') c = '/';
+        const fs::path path(relative);
         if (path.is_absolute()) continue;
         const fs::path resolved = fs::path(projectDir) / path;
         std::error_code ec;
@@ -592,7 +597,7 @@ void CookJob::run() {
             process.setProcessChannelMode(QProcess::SeparateChannels);
             process.start(ffmpeg, args);
             if (!process.waitForStarted(10000)) {
-                fail("Gagal menjalankan ffmpeg.exe");
+                fail("Gagal menjalankan ffmpeg");
                 return;
             }
             debugLog("ffmpeg started");

@@ -117,7 +117,7 @@ void OptimizeJob::run() {
     }
     const QString ffmpeg = HapConvertJob::ffmpegExecutable();
     if (ffmpeg.isEmpty() || !QFileInfo::exists(ffmpeg)) {
-        finish(false, "ffmpeg.exe tidak ditemukan di samping rona.exe", {});
+        finish(false, "ffmpeg tidak ditemukan di samping aplikasi Rona (atau set RONA_FFMPEG_PATH)", {});
         return;
     }
     const QString outputQ = QString::fromStdString(request_.outputPath);
@@ -146,7 +146,7 @@ void OptimizeJob::run() {
     process.start(ffmpeg, args);
     if (!process.waitForStarted(10000)) {
         QFile::remove(QString::fromStdString(tempPath));
-        finish(false, "Gagal menjalankan ffmpeg.exe", {});
+        finish(false, "Gagal menjalankan ffmpeg", {});
         return;
     }
 

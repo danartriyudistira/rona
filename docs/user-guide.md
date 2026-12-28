@@ -350,7 +350,8 @@ mengevaluasi graph/instrumen tiap frame:
 6. **File > Cleanup Cook Cache** menghapus cache cook (visual + audio) yang tidak lagi
    dipakai project.
 
-Cache disimpan di `%LOCALAPPDATA%\Rona\Cache\Cooked\<project>/`. Project `.rona` hanya
+Cache disimpan di `<cacheDir>/Cooked/<project>/` (`%LOCALAPPDATA%\Rona\Cache` di Windows,
+`~/Library/Caches/Rona` di macOS, atau `RONA_CACHE_DIR`). Project `.rona` hanya
 menyimpan metadata cook; file project tetap kecil. Project yang di-Freeze sebelum Save
 pertama akan membawa cache-nya (termasuk sidecar audio) saat Save/Save As.
 

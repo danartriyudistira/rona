@@ -501,3 +501,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `camera3d`) yang membuka dialog 3D Camera View interaktif tanpa perlu membuka Node Editor
   lewat `openScene3DEditorDialog()` dan `MainWindow::mutateClipNodeGraph()`.
 
+- **Sinkron fitur Windows `f63f96f` (28 Des):** MIDI DAW toggle, audio cook/Freeze-Cook,
+  utility node Time Slider & FFT Audio, Batch Optimize Media sudah ikut di-rebase ke branch
+  macOS dan lolos build + test; penyesuaian macOS: pesan ffmpeg di `OptimizeJob`/`CookJob`
+  dinetralkan (bukan `ffmpeg.exe`/`rona.exe`, lookup lewat `HapConvertJob::ffmpegExecutable`
+  yang cross-platform), path relatif backslash Windows dinormalisasi saat cook & Batch
+  Optimize, catatan lokasi cache macOS diperbarui. Smoke `RONA_COOK_SMOKE=1` dan
+  `RONA_COOK_AUDIO_SMOKE=1` lulus di macOS (HAP 15 frame + audio f32 48 kHz).
+
