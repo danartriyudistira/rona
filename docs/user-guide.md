@@ -197,6 +197,10 @@ Editing scene 3D interaktif di Node Editor:
   drag kiri untuk memutar sudut pandang/aim; `ambient` hanya intensity/range. Parameter
   lainnya memakai slider seperti panel Clip (drag, double-click ketik angka, klik kanan
   reset): **Intensity**, **Range**, **Spot Inner/Outer**, plus Type, Shadow, Aim at Origin.
+  Bila clip punya lebih dari satu node `light3d` (mis. clip glTF dengan key light +
+  fill light), dialog menampilkan dropdown **Light** di atas preview untuk berpindah /
+  switch lighting yang sedang diedit; preview Light POV dan semua slider ikut berganti.
+  Alternatif: klik kanan node `light3d` tertentu di Node Editor → **Open Light Editor...**.
 - Pada node `gltf_mesh`, dropdown **Clip** animasi punya tombol pin (centang) di samping
   labelnya. Saat dicentang, selector clip muncul di **Clip panel** sebagai dropdown
   **Clip** (Rest Pose / daftar animasi dari file glTF) sehingga pergantian animasi bisa

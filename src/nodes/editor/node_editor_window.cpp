@@ -5527,10 +5527,15 @@ class Scene3DEditorDialog : public QDialog {
 public:
     enum class Mode { Camera, Light };
     struct Callbacks {
-        std::function<core::json()> readParams;
-        std::function<void(const core::json&)> writeParams;
+        std::function<core::json(uint32_t nodeId)> readParams;
+        std::function<void(uint32_t nodeId, const core::json&)> writeParams;
         std::function<void(bool)> editGroup;
-        std::function<QImage(int, int, double, render::Preview3DScene&)> renderScene;
+        std::function<QImage(uint32_t nodeId, int width, int height, double time,
+                             render::Preview3DScene& scene)>
+            renderScene;
+        /// Optional switcher entries (node id + label) for graphs with multiple nodes
+        /// of the edited kind (e.g. two light3d nodes in one clip).
+        std::function<std::vector<std::pair<uint32_t, std::string>>()> listNodes;
     };
 
     Scene3DEditorDialog(Mode mode, uint32_t nodeId, Callbacks callbacks, QWidget* parent = nullptr)
@@ -5562,6 +5567,37 @@ public:
         ui::applyStoredStyle(header,
             QStringLiteral("color:#8E8E93;font-size:9px;font-weight:700;letter-spacing:1px;"));
         root->addWidget(header);
+
+        if (mode == Mode::Light && cb_.listNodes) {
+            const auto options = cb_.listNodes();
+            if (options.size() > 1) {
+                auto* switchRow = new QHBoxLayout();
+                auto* switchLabel = new QLabel(QStringLiteral("Light"), this);
+                ui::applyStoredStyle(
+                    switchLabel, QStringLiteral("color:#8E8E93;font-size:10px;"));
+                lightCombo_ = new QComboBox(this);
+                lightCombo_->setObjectName(QStringLiteral("scene3dLightCombo"));
+                for (const auto& [id, name] : options)
+                    lightCombo_->addItem(QString::fromStdString(name), static_cast<quint32>(id));
+                const int current = lightCombo_->findData(static_cast<quint32>(nodeId_));
+                if (current >= 0) lightCombo_->setCurrentIndex(current);
+                connect(lightCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                        [this](int index) {
+                            if (!lightCombo_ || index < 0) return;
+                            const uint32_t next =
+                                static_cast<uint32_t>(lightCombo_->itemData(index).toUInt());
+                            if (next == 0 || next == nodeId_) return;
+                            nodeId_ = next;
+                            params_ = readParams();
+                            if (!params_.is_object()) params_ = core::json::object();
+                            syncControls();
+                            scheduleRefresh(0);
+                        });
+                switchRow->addWidget(switchLabel);
+                switchRow->addWidget(lightCombo_, 1);
+                root->addLayout(switchRow);
+            }
+        }
 
         preview_ = new PreviewCanvas(this);
         root->addWidget(preview_, 1);
@@ -5653,7 +5689,8 @@ private:
     };
 
     core::json readParams() const {
-        core::json params = cb_.readParams ? cb_.readParams() : core::json::object();
+        core::json params =
+            cb_.readParams ? cb_.readParams(nodeId_) : core::json::object();
         if (!params.is_object()) params = core::json::object();
         return params;
     }
@@ -5806,7 +5843,7 @@ private:
     }
 
     void writeParams() {
-        if (cb_.writeParams) cb_.writeParams(params_);
+        if (cb_.writeParams) cb_.writeParams(nodeId_, params_);
         scheduleRefresh(30);
     }
 
@@ -5854,7 +5891,7 @@ private:
         const int h = std::max(180, preview_->height());
         const double time = clock_.isValid() ? static_cast<double>(clock_.elapsed()) / 1000.0 : 0.0;
         render::Preview3DScene scene;
-        QImage image = cb_.renderScene(w, h, time, scene);
+        QImage image = cb_.renderScene(nodeId_, w, h, time, scene);
         preview_->setScene(image, scene);
     }
 
@@ -6116,7 +6153,7 @@ private:
             }
         }
         params_ = std::move(q);
-        if (cb_.writeParams) cb_.writeParams(params_);
+        if (cb_.writeParams) cb_.writeParams(nodeId_, params_);
         scheduleRefresh(25);
     }
 
@@ -6190,7 +6227,7 @@ private:
             }
         }
         if (cb_.editGroup) cb_.editGroup(true);
-        if (cb_.writeParams) cb_.writeParams(params_);
+        if (cb_.writeParams) cb_.writeParams(nodeId_, params_);
         if (cb_.editGroup) cb_.editGroup(false);
         syncControls();
         scheduleRefresh(0);
@@ -6221,6 +6258,7 @@ private:
     ParamSlider* coneOuterSlider_ = nullptr;
     QCheckBox* shadowCheck_ = nullptr;
     QPushButton* aimButton_ = nullptr;
+    QComboBox* lightCombo_ = nullptr;
 };
 
 namespace {
@@ -7264,6 +7302,21 @@ void applyLightPreviewCamera(core::NodeGraph& graph, uint32_t lightNodeId,
     camera->params["far_z"] = 150.0;
 }
 
+std::vector<std::pair<uint32_t, std::string>> listLightNodesInGraph(
+    const core::NodeGraph& graph) {
+    std::vector<std::pair<uint32_t, std::string>> out;
+    int index = 1;
+    for (const core::NodeGraphNode& node : graph.nodes) {
+        if (node.type != "light3d") continue;
+        const std::string type = node.params.is_object()
+                                     ? editorJsonString(node.params, "type", "directional")
+                                     : std::string("directional");
+        out.emplace_back(node.id, "Light " + std::to_string(index++) + " - " + type +
+                                      " (id " + std::to_string(node.id) + ")");
+    }
+    return out;
+}
+
 } // namespace
 
 QDialog* openScene3DEditorDialog(
@@ -7274,32 +7327,38 @@ QDialog* openScene3DEditorDialog(
     std::function<void(bool)> editGroup) {
     static uint64_t previewVersion = 0;
     Scene3DEditorDialog::Callbacks cb;
-    cb.readParams = [readNodeParams, nodeId]() -> core::json {
-        if (readNodeParams) return readNodeParams(nodeId);
+    cb.readParams = [readNodeParams](uint32_t id) -> core::json {
+        if (readNodeParams) return readNodeParams(id);
         return core::json::object();
     };
-    cb.writeParams = [writeNodeParams, nodeId](const core::json& params) {
-        if (writeNodeParams) writeNodeParams(nodeId, params);
+    cb.writeParams = [writeNodeParams](uint32_t id, const core::json& params) {
+        if (writeNodeParams) writeNodeParams(id, params);
     };
     cb.editGroup = std::move(editGroup);
-    cb.renderScene = [readGraph, readNodeParams, nodeId, camera](
-                         int w, int h, double time,
+    if (!camera) {
+        cb.listNodes = [readGraph]() {
+            return readGraph ? listLightNodesInGraph(readGraph())
+                             : std::vector<std::pair<uint32_t, std::string>>{};
+        };
+    }
+    cb.renderScene = [readGraph, readNodeParams, camera](
+                         uint32_t editingNodeId, int w, int h, double time,
                          render::Preview3DScene& scene) -> QImage {
         QImage image;
         scene = render::Preview3DScene{};
         if (!readGraph) return image;
         core::NodeGraph graph = readGraph();
         if (!camera) {
-            const core::json light = readNodeParams ? readNodeParams(nodeId)
+            const core::json light = readNodeParams ? readNodeParams(editingNodeId)
                                                     : core::json::object();
-            applyLightPreviewCamera(graph, nodeId, light);
+            applyLightPreviewCamera(graph, editingNodeId, light);
         }
         core::CompiledGraph compiled;
         std::string error;
         if (!core::compileNodeGraph(graph, compiled, &error)) return image;
         uint32_t preferred = 0;
         for (const core::NodeGraphCable& cable : graph.cables) {
-            if (cable.from != nodeId) continue;
+            if (cable.from != editingNodeId) continue;
             const core::NodeGraphNode* target = graph.findNode(cable.to);
             if (target && target->type == "render3d") {
                 preferred = target->id;
@@ -8348,15 +8407,15 @@ void NodeEditorWindow::openCamera3DEditor(uint32_t nodeId) {
     if (!canvas_) return;
     if (camera3dEditor_) camera3dEditor_->close();
     Scene3DEditorDialog::Callbacks cb;
-    cb.readParams = [this, nodeId]() -> core::json {
+    cb.readParams = [this](uint32_t id) -> core::json {
         if (!canvas_) return core::json::object();
-        if (const core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId))
+        if (const core::NodeGraphNode* node = canvas_->activeGraph().findNode(id))
             return node->params;
         return core::json::object();
     };
-    cb.writeParams = [this, nodeId](const core::json& params) {
+    cb.writeParams = [this](uint32_t id, const core::json& params) {
         if (!canvas_) return;
-        if (core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId)) {
+        if (core::NodeGraphNode* node = canvas_->activeGraph().findNode(id)) {
             node->params = params;
             canvas_->notify();
         }
@@ -8365,8 +8424,8 @@ void NodeEditorWindow::openCamera3DEditor(uint32_t nodeId) {
         if (begin) beginHistoryGroup();
         else endHistoryGroup();
     };
-    cb.renderScene = [this, nodeId](int w, int h, double time,
-                                    render::Preview3DScene& scene) -> QImage {
+    cb.renderScene = [this](uint32_t id, int w, int h, double time,
+                            render::Preview3DScene& scene) -> QImage {
         if (!canvas_) return QImage();
         const core::NodeGraph graph = canvas_->rootGraph();
         core::CompiledGraph compiled;
@@ -8374,7 +8433,7 @@ void NodeEditorWindow::openCamera3DEditor(uint32_t nodeId) {
         if (!core::compileNodeGraph(graph, compiled, &error)) return QImage();
         uint32_t preferred = 0;
         for (const core::NodeGraphCable& cable : graph.cables) {
-            if (cable.from != nodeId) continue;
+            if (cable.from != id) continue;
             const core::NodeGraphNode* target = graph.findNode(cable.to);
             if (target && target->type == "render3d") {
                 preferred = target->id;
@@ -8399,15 +8458,15 @@ void NodeEditorWindow::openLight3DEditor(uint32_t nodeId) {
     if (!canvas_) return;
     if (light3dEditor_) light3dEditor_->close();
     Scene3DEditorDialog::Callbacks cb;
-    cb.readParams = [this, nodeId]() -> core::json {
+    cb.readParams = [this](uint32_t id) -> core::json {
         if (!canvas_) return core::json::object();
-        if (const core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId))
+        if (const core::NodeGraphNode* node = canvas_->activeGraph().findNode(id))
             return node->params;
         return core::json::object();
     };
-    cb.writeParams = [this, nodeId](const core::json& params) {
+    cb.writeParams = [this](uint32_t id, const core::json& params) {
         if (!canvas_) return;
-        if (core::NodeGraphNode* node = canvas_->activeGraph().findNode(nodeId)) {
+        if (core::NodeGraphNode* node = canvas_->activeGraph().findNode(id)) {
             node->params = params;
             canvas_->notify();
         }
@@ -8416,19 +8475,23 @@ void NodeEditorWindow::openLight3DEditor(uint32_t nodeId) {
         if (begin) beginHistoryGroup();
         else endHistoryGroup();
     };
-    cb.renderScene = [this, nodeId](int w, int h, double time,
-                                    render::Preview3DScene& scene) -> QImage {
+    cb.listNodes = [this]() {
+        return canvas_ ? listLightNodesInGraph(canvas_->rootGraph())
+                       : std::vector<std::pair<uint32_t, std::string>>{};
+    };
+    cb.renderScene = [this](uint32_t editingNodeId, int w, int h, double time,
+                            render::Preview3DScene& scene) -> QImage {
         if (!canvas_) return QImage();
         core::NodeGraph graph = canvas_->rootGraph();
-        const core::NodeGraphNode* lightNode = graph.findNode(nodeId);
-        applyLightPreviewCamera(graph, nodeId,
-                                lightNode ? lightNode->params : core::json::object());
+        const core::NodeGraphNode* lightNode = graph.findNode(editingNodeId);
+        applyLightPreviewCamera(
+            graph, editingNodeId, lightNode ? lightNode->params : core::json::object());
         core::CompiledGraph compiled;
         std::string error;
         if (!core::compileNodeGraph(graph, compiled, &error)) return QImage();
         uint32_t preferred = 0;
         for (const core::NodeGraphCable& cable : graph.cables) {
-            if (cable.from != nodeId) continue;
+            if (cable.from != editingNodeId) continue;
             const core::NodeGraphNode* target = graph.findNode(cable.to);
             if (target && target->type == "render3d") {
                 preferred = target->id;

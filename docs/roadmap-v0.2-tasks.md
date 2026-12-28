@@ -541,3 +541,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Drag kiri/kanan/wheel light spot & point kini identik dengan orbit/pan/dolly Camera View
   pada light-POV preview; overlay light arrow diganti reticle tengah.
 
+- **Switch antar lighting di Light Editor (28 Des):** bila graph punya >1 node `light3d`,
+  dialog 3D Light Editor menampilkan dropdown **Light** (mis. `Light 1 - directional (id 4)`,
+  `Light 2 - point (id 5)`) untuk berpindah light tanpa menutup dialog; `nodeId_` aktif
+  dipakai untuk param, preview Light POV, dan slider. Berlaku dari Clip panel maupun Node
+  Editor.
+
