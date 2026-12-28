@@ -255,22 +255,21 @@ std::vector<TimelinePlaybackEvent> TimelinePlayer::advanceTo(int64_t newTick) {
             if (p.endTick() > from && p.endTick() <= to) boundaries.insert(p.endTick());
         }
         for (int64_t boundary : boundaries) {
-            // A placement boundary on an overridden layer hands control back to Timeline.
+            // Any placement boundary on an overridden layer hands control back to Timeline.
+            // Collect first so multiple layers with a boundary at the same tick all release
+            // their override in this pass (erasing while iterating would skip the rest).
+            std::vector<uint64_t> releaseLayers;
             for (uint64_t layerId : overriddenLayers_) {
-                bool layerBoundary = false;
                 for (const PlacementInfo& info : sorted_) {
                     if (info.placement.layerId != layerId) continue;
                     if (info.placement.startTick == boundary ||
                         info.placement.endTick() == boundary) {
-                        layerBoundary = true;
+                        releaseLayers.push_back(layerId);
                         break;
                     }
                 }
-                if (layerBoundary) {
-                    clearLayerOverride(layerId);
-                    break; // clearLayerOverride mutates the vector
-                }
             }
+            for (uint64_t layerId : releaseLayers) clearLayerOverride(layerId);
             std::vector<uint64_t> now = activeAt(sorted_, boundary);
             if (!allowStartsAtEnd && boundary == to) {
                 // Loop end is exclusive: placements starting exactly at loop end belong to

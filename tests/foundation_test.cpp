@@ -1641,6 +1641,44 @@ TEST_CASE("Composition v3 load keeps repaired grid clip ids unique against the p
     CHECK(withPool.clips.at(gridId).name == "Grid clip");
 }
 
+TEST_CASE("TimelinePlayer releases overrides on all layers at the same boundary") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    const uint64_t layerB = comp.layers[1].id;
+    Timeline timeline;
+    timeline.placements = {
+        Placement{1, 10, layerA, 0, 3840, 0, false, "A1"},
+        Placement{2, 20, layerB, 0, 3840, 0, false, "B1"},
+        Placement{3, 30, layerA, 3840, 1920, 0, false, "A2"},
+        Placement{4, 40, layerB, 3840, 1920, 0, false, "B2"},
+    };
+    comp.timeline = timeline;
+    TimelinePlayer player(comp);
+    player.seek(0);
+    player.overrideLayer(layerA);
+    player.overrideLayer(layerB);
+    CHECK(player.isLayerOverridden(layerA));
+    CHECK(player.isLayerOverridden(layerB));
+    const auto events = player.advanceTo(3840);
+    CHECK_FALSE(player.isLayerOverridden(layerA));
+    CHECK_FALSE(player.isLayerOverridden(layerB));
+    bool stopA = false, stopB = false, startA = false, startB = false;
+    for (const TimelinePlaybackEvent& ev : events) {
+        if (ev.kind == TimelinePlaybackEvent::Kind::Stopped && ev.placementId == 1) stopA = true;
+        if (ev.kind == TimelinePlaybackEvent::Kind::Stopped && ev.placementId == 2) stopB = true;
+        if (ev.kind == TimelinePlaybackEvent::Kind::Started && ev.placementId == 3) startA = true;
+        if (ev.kind == TimelinePlaybackEvent::Kind::Started && ev.placementId == 4) startB = true;
+    }
+    CHECK(stopA);
+    CHECK(stopB);
+    CHECK(startA);
+    CHECK(startB);
+    CHECK(player.isActive(3));
+    CHECK(player.isActive(4));
+}
+
 TEST_CASE("SongClock advances ticks sample-accurately with seek, tempo and loop") {
     SongClock clock(1920, 120.0, 48000);
     CHECK(clock.ppq() == 1920);

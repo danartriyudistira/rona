@@ -409,8 +409,10 @@ void TimelinePanel::setComposition(const core::Composition& composition) {
 void TimelinePanel::setPlayheadTick(int64_t tick) {
     tick = std::clamp<int64_t>(tick, 0, 100000000);
     if (tick == playheadTick_) return;
+    const int64_t oldBar = playheadTick_ / kBarTicks;
     playheadTick_ = tick;
     if (canvas_) canvas_->update();
+    if (tick / kBarTicks != oldBar) refreshCaption();
 }
 
 int64_t TimelinePanel::durationTicks() const {
