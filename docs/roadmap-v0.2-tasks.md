@@ -509,3 +509,10 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Optimize, catatan lokasi cache macOS diperbarui. Smoke `RONA_COOK_SMOKE=1` dan
   `RONA_COOK_AUDIO_SMOKE=1` lulus di macOS (HAP 15 frame + audio f32 48 kHz).
 
+- **Light Editor dari Clip panel + right-drag pan (28 Des):** tombol **Open Light Editor...**
+  aktif di Clip panel (rona_nodes & ClipGraph) bila graph punya node `light3d`, membuka
+  dialog 3D Light Editor yang sama dengan Node Editor. Di Light Editor, **klik kanan + drag**
+  untuk light `spot`/`point` menggeser posisi light sejajar bidang pandang preview camera
+  (pan lokasi, arah `dir_*` tetap) — analog camera pan di 3D Camera View; drag kiri tetap
+  orbit, Shift+drag spot tetap aim.
+

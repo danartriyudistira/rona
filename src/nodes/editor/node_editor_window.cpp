@@ -5571,8 +5571,9 @@ public:
             mode == Mode::Camera
                 ? QStringLiteral("Drag: orbit around target  ?  Right-drag / Shift+drag: pan  ?  "
                                  "Wheel: dolly")
-                : QStringLiteral("Drag: move light / aim directional  ?  Shift+drag: aim spot  ?  "
-                                 "Wheel: intensity (Ctrl: range)"),
+                : QStringLiteral("Drag: move light / aim directional  ?  Right-drag (spot/point): "
+                                 "pan location  ?  Shift+drag: aim spot  ?  Wheel: intensity "
+                                 "(Ctrl: range)"),
             this);
         ui::applyStoredStyle(hint, QStringLiteral("color:#6E6E73;font-size:9px;"));
         hint->setWordWrap(true);
@@ -5959,16 +5960,42 @@ private:
 
     void canvasPress(const QPointF& pos, Qt::MouseButton button, Qt::KeyboardModifiers modifiers) {
         if (dragging_) return;
-        // Camera view: right-button drag pans (same as Shift+drag); left-drag orbits.
-        const bool rightPan = button == Qt::RightButton && mode_ == Mode::Camera;
-        if (button != Qt::LeftButton && !rightPan) return;
         params_ = readParams();
+        // Camera view: right-button drag pans (same as Shift+drag); left-drag orbits.
+        const bool cameraPan = button == Qt::RightButton && mode_ == Mode::Camera;
+        // Light editor: right-button drag moves positional (spot/point) lights in the view
+        // plane, analogous to panning the camera location in Camera View.
+        bool lightPan = false;
+        if (mode_ == Mode::Light && button == Qt::RightButton) {
+            const std::string type = editorJsonString(params_, "type", "directional");
+            lightPan = type == "spot" || type == "point";
+        }
+        if (button != Qt::LeftButton && !cameraPan && !lightPan) return;
         dragStart_ = pos;
         dragBase_ = params_;
         dragButton_ = button;
-        panning_ = rightPan || modifiers.testFlag(Qt::ShiftModifier);
+        lightPan_ = lightPan;
+        panning_ = cameraPan ||
+                   (button == Qt::LeftButton && modifiers.testFlag(Qt::ShiftModifier));
         dragging_ = true;
         if (cb_.editGroup) cb_.editGroup(true);
+    }
+
+    /// View basis of the preview camera (used to pan a light parallel to the image plane).
+    void previewCameraBasis(SvVec3& camPos, SvVec3& right, SvVec3& up) const {
+        camPos = {0.0f, 0.0f, 4.0f};
+        SvVec3 target{0.0f, 0.0f, 0.0f};
+        if (preview_ && preview_->scene().valid) {
+            const render::Preview3DScene& scene = preview_->scene();
+            camPos = {scene.cameraPos[0], scene.cameraPos[1], scene.cameraPos[2]};
+            target = {scene.cameraTarget[0], scene.cameraTarget[1], scene.cameraTarget[2]};
+        }
+        SvVec3 forward = svNormalize(svSub(target, camPos));
+        if (svDot(forward, forward) < 1e-8f) forward = {0.0f, 0.0f, -1.0f};
+        right = svNormalize(svCross(forward, {0.0f, 1.0f, 0.0f}));
+        if (svDot(right, right) < 1e-8f)
+            right = svNormalize(svCross(forward, {0.0f, 0.0f, 1.0f}));
+        up = svCross(right, forward);
     }
 
     void canvasMove(const QPointF& pos) {
@@ -6026,7 +6053,23 @@ private:
             dir = svNormalize(dir);
             if (svDot(dir, dir) < 1e-6f) dir = {0.0f, -1.0f, 0.0f};
             const bool aimDirection = type == "directional" || (type == "spot" && panning_);
-            if (aimDirection) {
+            if (lightPan_) {
+                // Move the light location in the image plane while keeping its aim
+                // direction unchanged (for a spot light the cone direction stays put).
+                if (type == "point" || type == "spot") {
+                    SvVec3 camPos, right, up;
+                    previewCameraBasis(camPos, right, up);
+                    const SvVec3 toLight = svSub(posV, camPos);
+                    const float dist = std::max(0.2f, std::sqrt(svDot(toLight, toLight)));
+                    const float scale = dist * 0.0025f;
+                    const SvVec3 delta =
+                        svAdd(svMul(right, dx * scale), svMul(up, -dy * scale));
+                    posV = svAdd(posV, delta);
+                    q["pos_x"] = static_cast<double>(posV.x);
+                    q["pos_y"] = static_cast<double>(posV.y);
+                    q["pos_z"] = static_cast<double>(posV.z);
+                }
+            } else if (aimDirection) {
                 float yaw = std::atan2(dir.x, dir.z);
                 float pitch = std::asin(std::clamp(dir.y, -1.0f, 1.0f));
                 yaw -= dx * 0.008f;
@@ -6069,6 +6112,7 @@ private:
         dragging_ = false;
         dragButton_ = Qt::NoButton;
         panning_ = false;
+        lightPan_ = false;
         if (cb_.editGroup) cb_.editGroup(false);
         scheduleRefresh(0);
     }
@@ -6124,6 +6168,7 @@ private:
     bool hasClock_ = false;
     bool dragging_ = false;
     bool panning_ = false;
+    bool lightPan_ = false;
     Qt::MouseButton dragButton_ = Qt::NoButton;
     QPointF dragStart_;
     core::json dragBase_;

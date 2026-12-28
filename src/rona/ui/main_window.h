@@ -371,6 +371,10 @@ private:
                              const std::function<void(core::NodeGraph&)>& mutate);
     /// Opens the interactive 3D Camera View dialog for the clip's camera3d node.
     void openClipCameraView(int layer, int column);
+    /// Opens the interactive 3D Light Editor dialog for the clip's first light3d node.
+    void openClipLightEditor(int layer, int column);
+    /// Shared camera/light editor launcher for a clip's 3D nodes.
+    void openClip3DEditor(int layer, int column, bool camera);
     /// Converts a media clip into the optional node-composition bridge. Legacy clips are
     /// untouched until the user explicitly chooses this. Returns false when not eligible.
     bool convertClipToNode(int layer, int column);

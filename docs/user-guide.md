@@ -47,8 +47,8 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
    langsung membuat clip **node composition 3D**: `gltf_mesh → geo3d → camera3d + 2 light3d
    + environment → render3d → transform → output` (material glTF tersambung, background
    transparan secara default, slider **3D Object** position/rotation/scale otomatis tampil
-   di Clip > Parameters, dan tombol **Open Camera View...** aktif di Clip panel untuk clip
-   yang memiliki node `camera3d`). Double-click file `.glb`/`.gltf` di
+   di Clip > Parameters, tombol **Open Camera View...** dan **Open Light Editor...** aktif di
+   Clip panel untuk clip yang memiliki node `camera3d` / `light3d`). Double-click file `.glb`/`.gltf` di
    panel Files juga menambahkan clip 3D ke sel kosong berikutnya.
 2. Klik thumbnail cell untuk trigger clip. Output muncul di Program monitor.
 3. Klik header kolom untuk trigger semua layer pada kolom itu.
@@ -185,6 +185,12 @@ Editing scene 3D interaktif di Node Editor:
   (camera + target bergeser bersama, bukan orbit; Shift+drag juga pan), wheel untuk dolly (maju/mundur),
   plus kontrol Field of View / Near / Far dan tombol **Look at Origin**. Semua perubahan
   mengubah parameter node secara live dan tercatat sebagai satu langkah undo per gesture.
+- **Open Light Editor...** (tombol di Clip panel atau klik kanan node `light3d` di Node Editor)
+  membuka editor lighting interaktif: atur Type, Intensity, Range, Spot Inner/Outer, Shadow,
+  dan Aim at Origin. Untuk light bertipe **spot** (dan point), **klik kanan + drag** di preview
+  menggeser lokasi light sejajar bidang pandang (pan lokasi, arah cone tetap) seperti
+  memindahkan camera pada 3D Camera View; drag kiri mengorbit posisi light, Shift+drag
+  mengarahkan spot, wheel mengatur intensity (Ctrl: range).
 - Pada node `gltf_mesh`, dropdown **Clip** animasi punya tombol pin (centang) di samping
   labelnya. Saat dicentang, selector clip muncul di **Clip panel** sebagai dropdown
   **Clip** (Rest Pose / daftar animasi dari file glTF) sehingga pergantian animasi bisa

@@ -15649,6 +15649,20 @@ uint32_t clipCameraNodeId(const core::NodeGraph& graph) {
     return 0;
 }
 
+/// First light3d node of a graph, preferring the one wired into a render3d light port.
+uint32_t clipLightNodeId(const core::NodeGraph& graph) {
+    for (const core::NodeGraphCable& cable : graph.cables) {
+        const core::NodeGraphNode* from = graph.findNode(cable.from);
+        const core::NodeGraphNode* to = graph.findNode(cable.to);
+        if (from && from->type == "light3d" && to && to->type == "render3d" &&
+            cable.to_port.rfind("light", 0) == 0)
+            return from->id;
+    }
+    for (const core::NodeGraphNode& node : graph.nodes)
+        if (node.type == "light3d") return node.id;
+    return 0;
+}
+
 } // namespace
 
 bool MainWindow::mutateClipNodeGraph(int layer, int column,
@@ -15747,7 +15761,15 @@ bool MainWindow::mutateClipNodeGraph(int layer, int column,
 }
 
 void MainWindow::openClipCameraView(int layer, int column) {
-    uint32_t cameraId = 0;
+    openClip3DEditor(layer, column, true);
+}
+
+void MainWindow::openClipLightEditor(int layer, int column) {
+    openClip3DEditor(layer, column, false);
+}
+
+void MainWindow::openClip3DEditor(int layer, int column, bool camera) {
+    uint32_t nodeId = 0;
     uint64_t clipId = 0;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -15755,10 +15777,12 @@ void MainWindow::openClipCameraView(int layer, int column) {
         auto& clips = comp_.layers[layer].clips;
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
         const core::Clip& clip = *clips[column];
+        if (clip.cook.enabled) return; // frozen/cooked clips lock their graph
         clipId = clip.id;
-        cameraId = clipCameraNodeId(clipCanonicalNodeGraph(clip));
+        const core::NodeGraph graph = clipCanonicalNodeGraph(clip);
+        nodeId = camera ? clipCameraNodeId(graph) : clipLightNodeId(graph);
     }
-    if (clipId == 0 || cameraId == 0) return;
+    if (clipId == 0 || nodeId == 0) return;
     if (clipCameraView_) clipCameraView_->close();
     auto graphForClip = [this, layer, column, clipId]() -> core::NodeGraph {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -15770,7 +15794,7 @@ void MainWindow::openClipCameraView(int layer, int column) {
         return clipCanonicalNodeGraph(clip);
     };
     QDialog* dialog = rona::ui::openScene3DEditorDialog(
-        this, true, cameraId, graphForClip,
+        this, camera, nodeId, graphForClip,
         [graphForClip](uint32_t nodeId) -> core::json {
             const core::NodeGraph graph = graphForClip();
             const core::NodeGraphNode* node = graph.findNode(nodeId);
@@ -20072,6 +20096,7 @@ void MainWindow::rebuildInspector() {
         pinnedGraphReady = true;
     }
     const bool clipHasCamera3D = pinnedGraphReady && clipCameraNodeId(pinnedGraph) != 0;
+    const bool clipHasLight3D = pinnedGraphReady && clipLightNodeId(pinnedGraph) != 0;
 
     // The Transform controls are built into the Transform card of the unified effect stack
     // below, so effects and Transform share one drag-reorderable pipeline.
@@ -20845,6 +20870,20 @@ void MainWindow::rebuildInspector() {
                     [this, layer, column] { openClipCameraView(layer, column); });
         }
         addRow(src, QStringLiteral("Camera"), cameraViewButton);
+        auto* lightEditorButton = new QPushButton(QStringLiteral("Open Light Editor..."),
+                                                  clipBody_);
+        lightEditorButton->setObjectName(QStringLiteral("openLightEditorButton"));
+        lightEditorButton->setEnabled(clipHasLight3D);
+        lightEditorButton->setToolTip(
+            clipHasLight3D
+                ? QStringLiteral("Open the interactive 3D light editor for this clip's "
+                                 "3D Light node")
+                : QStringLiteral("This clip has no 3D Light node"));
+        if (clipHasLight3D) {
+            connect(lightEditorButton, &QPushButton::clicked, this,
+                    [this, layer, column] { openClipLightEditor(layer, column); });
+        }
+        addRow(src, QStringLiteral("Lighting"), lightEditorButton);
         auto* savePresetButton = new QPushButton(QStringLiteral("Save as preset..."),
                                                  clipBody_);
         savePresetButton->setMinimumHeight(27);
@@ -20917,6 +20956,20 @@ void MainWindow::rebuildInspector() {
                     [this, layer, column] { openClipCameraView(layer, column); });
         }
         src->addWidget(cameraViewButton);
+        auto* lightEditorButton = new QPushButton(QStringLiteral("Open Light Editor..."),
+                                                  clipBody_);
+        lightEditorButton->setObjectName(QStringLiteral("openLightEditorButton"));
+        lightEditorButton->setEnabled(clipHasLight3D);
+        lightEditorButton->setToolTip(
+            clipHasLight3D
+                ? QStringLiteral("Open the interactive 3D light editor for this clip's "
+                                 "3D Light node")
+                : QStringLiteral("This clip has no 3D Light node"));
+        if (clipHasLight3D) {
+            connect(lightEditorButton, &QPushButton::clicked, this,
+                    [this, layer, column] { openClipLightEditor(layer, column); });
+        }
+        src->addWidget(lightEditorButton);
     } else {
         addNote(src, QStringLiteral("No editor yet for %1")
                          .arg(sourceId.isEmpty() ? type : sourceId));
