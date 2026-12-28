@@ -398,8 +398,10 @@ mematikan video, audio FX, atau 3D Engine:
     di panel Sources disembunyikan;
   - kontrol **Instrument**, **MIDI Out**, dan browse VST instrument di panel Layer
     dinonaktifkan;
-  - kategori **Audio Instrument** dan **MIDI** hilang dari palette Node Editor (termasuk
-    Recent); graph lama tetap aman dibuka;
+  - modul instrumen/MIDI (synth, drum, sampler, clip instrument, sequencer, MIDI In/Out,
+    dll) hilang dari palette Node Editor (termasuk Recent); generator audio dasar
+    (`oscillator`, `audio_noise`) dan `media.audio` tetap tersedia karena bagian dari
+    fondasi audio mixer. Graph lama tetap aman dibuka;
   - runtime tidak memproses MIDI clip, instrumen layer/clip, atau node MIDI/instrument;
   - video, media playback, audio FX layer/composition, efek, dan 3D tetap berjalan.
 - Preferensi disimpan di `preferences.json` (`daw.enabled`) dan project `.rona` tidak

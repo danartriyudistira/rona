@@ -704,8 +704,7 @@ private:
                         if (!spec->hidden &&
                             (spec->category != core::NodeCategory::Visual3D ||
                              core::engine3DEnabled()) &&
-                            ((spec->category != core::NodeCategory::AudioInstrument &&
-                              spec->category != core::NodeCategory::Midi) ||
+                            (!core::isMidiDawNodeType(spec->type) ||
                              core::midiDawEnabled()) &&
                             (!filter_ || filter_(*spec)))
                             group.specs.push_back(spec);

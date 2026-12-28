@@ -65,6 +65,10 @@ void setEngine3DEnabled(bool enabled);
 /// are hidden and the DAW audio runtime stays silent; video, audio FX and 3D still work.
 bool midiDawEnabled();
 void setMidiDawEnabled(bool enabled);
+/// True for MIDI DAW-only node types (MIDI sequencing/routing and instrument modules).
+/// Basic audio generators (oscillator/noise) and media.audio stay part of the always-on
+/// audio mixer foundation even when the MIDI DAW toggle is off.
+bool isMidiDawNodeType(const std::string& type);
 
 /// Short label for a category ("VIS", "VFX", "INST", "AFX", "UTIL", "MIDI"), shared by
 /// the picker and the node cards so both always agree.

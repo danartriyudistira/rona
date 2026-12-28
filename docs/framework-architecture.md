@@ -192,10 +192,11 @@ media.audio (asset, trim, gain, mute, ...) ??? clip_output.audio
 - The Preferences **Features** tab groups Appearance (theme), core foundation (always-on
   Audio & Video Mixer + Visual Effects), additional feature toggles (3D Engine, MIDI DAW),
   and the future Performance & Add-ons area (system analyzer + add-on/plugin manager).
-- Disabled behavior: `core::nodeTypeSpecs()` hides `AudioInstrument` and `Midi` modules
-  from Node Editor palettes (legacy `findNodeType()` still resolves them so old graphs
-  compile); `prepareAudioPlan()` skips DAW modules and rebuilds plans when the flag
-  changes; `MainWindow` hides/disables MIDI Clip dock, MIDI source menus/items, layer
+- Disabled behavior: `core::isMidiDawNodeType()` classifies DAW-only modules; the palette
+  hides them (legacy `findNodeType()` still resolves them so old graphs compile) while basic
+  audio generators (`oscillator`, `audio_noise`) and `media.audio` stay available;
+  `prepareAudioPlan()` skips DAW modules and rebuilds plans when the flag changes;
+  `MainWindow` hides/disables MIDI Clip dock, MIDI source menus/items, layer
   Instrument/MIDI Out/VST controls, and suppresses DAW layer/clip instrument tracks.
   Video, media audio, audio FX, utility nodes, 3D and Dashboard/VJ MIDI control stay live.
 

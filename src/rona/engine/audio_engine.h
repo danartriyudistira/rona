@@ -225,6 +225,9 @@ public:
 
     /// Drops decoded PCM. Called when the project changes so stale media cannot linger.
     void clearCache();
+    /// Drops one cached decoded/direct PCM entry (e.g. a cooked audio sidecar about to be
+    /// replaced by Recook) so the old memory map can be released on Windows.
+    void dropCachedPath(const std::string& path);
 
     /// DAW Layer/Track synthesizer & VST instrument/FX host mixed directly into this 48 kHz bus.
     void setLayerTracks(std::vector<LayerTrackSpec> tracks, double bpm,

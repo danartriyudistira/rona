@@ -213,6 +213,7 @@ void renderAudioBlock(const core::CompiledGraph& compiled, uint64_t graphVersion
                       double startTime, double bpm, double rate, size_t sampleRate,
                       size_t frames, std::vector<float>& left, std::vector<float>& right,
                       LiveAudioTelemetry* telemetry = nullptr,
-                      const core::MidiClipData* clipMidi = nullptr);
+                      const core::MidiClipData* clipMidi = nullptr,
+                      bool includeExternalMidi = true);
 
 } // namespace rona::render

@@ -14255,6 +14255,7 @@ void MainWindow::startClipCook(int layer, int column, const core::CookRecipe& re
     core::Clip clip;
     core::LayerInstrumentSpec layerInstrument;
     bool unlockedForCook = false;
+    std::string oldCookedAudioFile;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         bool found = false;
@@ -14268,6 +14269,7 @@ void MainWindow::startClipCook(int layer, int column, const core::CookRecipe& re
                     unlockedForCook = true;
                 }
                 clip = *slot;
+                oldCookedAudioFile = clip.cook.audio_file;
                 layerInstrument = lay.instrument;
                 if (mix_.preview.clip && mix_.preview.clip->id == clipId)
                     mix_.preview.clip = *slot;
@@ -14280,6 +14282,13 @@ void MainWindow::startClipCook(int layer, int column, const core::CookRecipe& re
             setStatusNotice(QStringLiteral("Clip tidak ditemukan untuk cook"), 3.0);
             return;
         }
+    }
+    if (!oldCookedAudioFile.empty()) {
+        const std::string oldPath =
+            (fs::path(core::cookDirectory(Paths::cacheDir().toStdString(), projectPath_)) /
+             fs::path(oldCookedAudioFile).filename())
+                .string();
+        render::AudioEngine::instance().dropCachedPath(oldPath);
     }
     if (unlockedForCook) {
         refreshGrid();
@@ -14394,6 +14403,7 @@ void MainWindow::startClipCook(int layer, int column, const core::CookRecipe& re
 
 void MainWindow::unlockClipAt(int layer, int column) {
     bool changed = false;
+    std::string audioFile;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
@@ -14402,11 +14412,19 @@ void MainWindow::unlockClipAt(int layer, int column) {
         core::Clip& clip = *clips[column];
         if (!clip.cook.enabled) return;
         clip.cook.enabled = false;
+        audioFile = clip.cook.audio_file;
         if (mix_.preview.clip && mix_.preview.clip->id == clip.id)
             mix_.preview.clip = clip;
         changed = true;
     }
     if (!changed) return;
+    if (!audioFile.empty()) {
+        const std::string oldPath =
+            (fs::path(core::cookDirectory(Paths::cacheDir().toStdString(), projectPath_)) /
+             fs::path(audioFile).filename())
+                .string();
+        render::AudioEngine::instance().dropCachedPath(oldPath);
+    }
     commitUndo(true);
     refreshGrid();
     rebuildInspector();
@@ -14420,7 +14438,9 @@ void MainWindow::cleanupCookCacheNow() {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         auto collect = [&](const std::optional<core::Clip>& slot) {
-            if (!slot || slot->cook.file.empty()) return;
+            if (!slot) return;
+            // Audio-only cooks have no .mov; keep them while their .f32 sidecar exists.
+            if (slot->cook.file.empty() && slot->cook.audio_file.empty()) return;
             keep.push_back(slot->cook);
         };
         for (const core::Layer& lay : comp_.layers)
@@ -14430,12 +14450,14 @@ void MainWindow::cleanupCookCacheNow() {
                 for (const auto& slot : column) collect(slot);
         for (const auto& [id, clip] : comp_.clips) {
             (void)id;
-            if (!clip.cook.file.empty()) keep.push_back(clip.cook);
+            if (!clip.cook.file.empty() || !clip.cook.audio_file.empty())
+                keep.push_back(clip.cook);
         }
     }
     const std::string cacheDir =
         core::cookDirectory(Paths::cacheDir().toStdString(), projectPath_);
     const core::CookCleanupResult result = core::cleanupCookCache(cacheDir, keep);
+    cookedAudioVerifiedKey_.clear();
     setStatusNotice(QStringLiteral("Cook cache: %1 file dihapus, %2 disimpan, %3 MB dibebaskan")
                         .arg(result.removed_files)
                         .arg(result.kept_files)

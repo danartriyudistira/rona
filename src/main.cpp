@@ -27,6 +27,7 @@
 #include "rona/platform/spout_sender.h"
 #include "rona/platform/update_checker.h"
 #include "extensions/source/source_size.h"
+#include "media/audio_pcm.h"
 #include "media/cook_job.h"
 #include "nodes/core/node_graph.h"
 #include "rona/domain/cook.h"
@@ -212,6 +213,8 @@ int runCookSmoke(QApplication& app) {
 /// instrument into the cooked f32 sidecar. Verifies metadata, key and non-silent PCM.
 int runCookAudioSmoke(QApplication& app) {
     namespace fs = std::filesystem;
+    // Smoke test must not depend on the user's machine-local MIDI DAW preference.
+    rona::core::setMidiDawEnabled(true);
     QString baseDir = qEnvironmentVariable("RONA_COOK_AUDIO_SMOKE").trimmed();
     if (baseDir.isEmpty() || baseDir == QStringLiteral("1"))
         baseDir = QDir(QDir::tempPath()).filePath(QStringLiteral("rona-cook-audio-smoke"));
@@ -251,6 +254,7 @@ int runCookAudioSmoke(QApplication& app) {
     request.cacheRoot = cacheRoot;
     request.projectPath = projectPath;
     request.projectDir = projectDir;
+    const rona::core::CookRecipe recipeTemplate = request.recipe;
 
     rona::media::CookJob job(std::move(request), &app);
     QEventLoop loop;
@@ -303,7 +307,69 @@ int runCookAudioSmoke(QApplication& app) {
     }
     const bool audioOnly = meta.file.empty();
 
-    // Second check: rona_nodes audio graph (oscillator -> audio_output), which also
+    // Recook the same audio-only clip while the previous sidecar is still memory-mapped
+    // (simulates the live AudioEngine cache holding the old .f32 on Windows).
+    bool recookOk = false;
+    bool recookPcm = false;
+    bool recookKey = false;
+    if (ok && meta.has_audio && fileOk) {
+        const fs::path oldPath =
+            fs::path(rona::core::cookDirectory(cacheRoot, projectPath)) / meta.audio_file;
+        auto pinned = rona::media::PcmClip::open(oldPath.string());
+        rona::media::CookJobRequest again;
+        again.clip = clip;
+        again.layerInstrument = inst;
+        again.recipe = recipeTemplate;
+        again.cacheRoot = cacheRoot;
+        again.projectPath = projectPath;
+        again.projectDir = projectDir;
+        rona::media::CookJob jobAgain(std::move(again), &app);
+        QEventLoop loopAgain;
+        bool finishedAgain = false;
+        bool successAgain = false;
+        std::string errorAgain;
+        rona::core::CookMeta metaAgain;
+        jobAgain.onFinished = [&](bool success, const std::string& message, const std::string&,
+                                  const rona::core::CookMeta& cooked) {
+            successAgain = success;
+            errorAgain = message;
+            metaAgain = cooked;
+            finishedAgain = true;
+            loopAgain.quit();
+        };
+        jobAgain.start();
+        QTimer::singleShot(120000, &loopAgain, &QEventLoop::quit);
+        loopAgain.exec();
+        if (!finishedAgain) {
+            jobAgain.cancel();
+            errorAgain = "timeout";
+        }
+        if (successAgain && metaAgain.has_audio && metaAgain.audio_frames > 0) {
+            std::error_code ec;
+            const fs::path newPath =
+                fs::path(rona::core::cookDirectory(cacheRoot, projectPath)) / metaAgain.audio_file;
+            if (fs::is_regular_file(newPath, ec) &&
+                fs::file_size(newPath, ec) ==
+                    static_cast<uintmax_t>(metaAgain.audio_frames) * 8u) {
+                std::ifstream in(newPath, std::ios::binary);
+                std::vector<float> samples(static_cast<size_t>(metaAgain.audio_frames) * 2);
+                in.read(reinterpret_cast<char*>(samples.data()),
+                        static_cast<std::streamsize>(samples.size() * sizeof(float)));
+                float peak = 0.0f;
+                for (float v : samples) peak = std::max(peak, std::fabs(v));
+                recookPcm = peak > 0.001f;
+            }
+            const rona::core::CookRecipe recookRecipe =
+                rona::core::cookRecipeFromMeta(metaAgain);
+            recookKey =
+                rona::core::cookKeyFor(clip, recookRecipe, projectDir) == metaAgain.cook_key;
+            recookOk = recookPcm && recookKey;
+        }
+        pinned.reset();
+        if (!successAgain) error += " | recook: " + errorAgain;
+    }
+
+    // Third check: rona_nodes audio graph (oscillator -> audio_output), which also
     // exercises the visual-render fallback when the graph has no visual output.
     bool graphAudioOk = false;
     bool graphAudioOnly = false;
@@ -377,15 +443,15 @@ int runCookAudioSmoke(QApplication& app) {
     }
 
     std::printf("rona: cook audio smoke ok=%d audio=%d frames=%lld file=%d pcm=%d key=%d "
-                "audio_only=%d graph_audio=%d graph_file=%d graph_pcm=%d graph_only=%d "
-                "output=%s%s%s\n",
+                "audio_only=%d recook=%d graph_audio=%d graph_file=%d graph_pcm=%d "
+                "graph_only=%d output=%s%s%s\n",
                 ok ? 1 : 0, meta.has_audio ? 1 : 0, static_cast<long long>(fileFrames),
                 fileOk ? 1 : 0, nonSilent ? 1 : 0, keyOk ? 1 : 0, audioOnly ? 1 : 0,
-                graphAudioOk ? 1 : 0, graphFileOk, graphPcmOk, graphAudioOnly ? 1 : 0,
-                output.empty() ? "-" : output.c_str(), error.empty() ? "" : " error=",
-                error.empty() ? "" : error.c_str());
+                recookOk ? 1 : 0, graphAudioOk ? 1 : 0, graphFileOk, graphPcmOk,
+                graphAudioOnly ? 1 : 0, output.empty() ? "-" : output.c_str(),
+                error.empty() ? "" : " error=", error.empty() ? "" : error.c_str());
     std::fflush(stdout);
-    return (ok && meta.has_audio && fileOk && nonSilent && keyOk && audioOnly &&
+    return (ok && meta.has_audio && fileOk && nonSilent && keyOk && audioOnly && recookOk &&
             graphAudioOk && graphFileOk && graphPcmOk) ? 0 : 1;
 }
 

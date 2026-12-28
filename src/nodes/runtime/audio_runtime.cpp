@@ -58,11 +58,7 @@ float waveformKind(WaveKind kind, double phase) {
 /// graphs but produce no events or audio. Audio FX and utility nodes keep running.
 bool dawModuleDisabled(const core::NodeGraphNode& node) {
     if (core::midiDawEnabled()) return false;
-    if (const NodeTypeSpec* spec = core::findNodeType(node.type)) {
-        return spec->category == core::NodeCategory::AudioInstrument ||
-               spec->category == core::NodeCategory::Midi;
-    }
-    return false;
+    return core::isMidiDawNodeType(node.type);
 }
 
 } // namespace
@@ -394,7 +390,8 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
                       double startTime, double bpm, double rate, size_t sampleRate,
                       size_t frames, std::vector<float>& left, std::vector<float>& right,
                       LiveAudioTelemetry* telemetry,
-                      const core::MidiClipData* clipMidi) {
+                      const core::MidiClipData* clipMidi,
+                      bool includeExternalMidi) {
     const NodeGraph& graph = compiled.graph;
     const size_t numNodes = graph.nodes.size();
     const size_t blockFrames = std::min({frames, left.size(), right.size()});
@@ -532,8 +529,10 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
                         }
                     }
                 }
-                // 2. Read from WinMM Hardware MIDI Input
-                if (stage.midiInSource == 0 || stage.midiInSource == 2) {
+                // 2. Read from WinMM Hardware MIDI Input (disabled during offline cook so
+                // baked audio is deterministic and never captures live controller notes).
+                if (includeExternalMidi &&
+                    (stage.midiInSource == 0 || stage.midiInSource == 2)) {
                     if (!state.hwMidiCursorInit) {
                         state.hwMidiCursor = MidiInput::instance().currentCursor();
                         state.hwMidiCursorInit = true;
@@ -714,7 +713,7 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
             }
         }
 
-        if (!plan.midiOutEvents.empty()) {
+        if (includeExternalMidi && !plan.midiOutEvents.empty()) {
             std::sort(plan.midiOutEvents.begin(), plan.midiOutEvents.end(),
                       [](const ScheduledOutMidi& a, const ScheduledOutMidi& b) {
                           return a.beat < b.beat;
@@ -727,22 +726,24 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
             }
         }
 
-        for (const PreparedClockRoute& cr : plan.clockRoutes) {
-            AudioNodeState& state = states[cr.nodeIndex];
-            if (!state.clockStarted) {
-                const uint8_t start = 0xFA;
-                MidiOutput::instance().send(cr.device, &start, 1, 0.0);
-                state.clockStarted = true;
-            }
-            const long long firstPulse =
-                static_cast<long long>(std::ceil(startBeat * 24.0));
-            const long long lastPulse =
-                static_cast<long long>(std::floor((endBeat - 1e-9) * 24.0));
-            for (long long pulse = firstPulse; pulse <= lastPulse; ++pulse) {
-                const double delay =
-                    (static_cast<double>(pulse) / 24.0 - startBeat) / beatsPerSecond;
-                const uint8_t tick = 0xF8;
-                MidiOutput::instance().send(cr.device, &tick, 1, std::max(0.0, delay));
+        if (includeExternalMidi) {
+            for (const PreparedClockRoute& cr : plan.clockRoutes) {
+                AudioNodeState& state = states[cr.nodeIndex];
+                if (!state.clockStarted) {
+                    const uint8_t start = 0xFA;
+                    MidiOutput::instance().send(cr.device, &start, 1, 0.0);
+                    state.clockStarted = true;
+                }
+                const long long firstPulse =
+                    static_cast<long long>(std::ceil(startBeat * 24.0));
+                const long long lastPulse =
+                    static_cast<long long>(std::floor((endBeat - 1e-9) * 24.0));
+                for (long long pulse = firstPulse; pulse <= lastPulse; ++pulse) {
+                    const double delay =
+                        (static_cast<double>(pulse) / 24.0 - startBeat) / beatsPerSecond;
+                    const uint8_t tick = 0xF8;
+                    MidiOutput::instance().send(cr.device, &tick, 1, std::max(0.0, delay));
+                }
             }
         }
     }

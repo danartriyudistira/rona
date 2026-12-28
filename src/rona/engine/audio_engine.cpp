@@ -570,6 +570,14 @@ public:
         return diagnostics;
     }
 
+    void dropCachedPath(const std::string& path) {
+        if (path.empty()) return;
+        std::lock_guard<std::mutex> lock(decodeMutex_);
+        decoded_.erase(path);
+        failed_.erase(path);
+        empty_.erase(path);
+    }
+
     void clearCache() {
         std::lock_guard<std::mutex> lock(decodeMutex_);
         decoded_.clear();
@@ -2472,6 +2480,14 @@ double AudioEngine::takeMaxOffsetMs() {
 void AudioEngine::clearCache() {
 #if defined(RONA_HAVE_OBS)
     engine().clearCache();
+#endif
+}
+
+void AudioEngine::dropCachedPath(const std::string& path) {
+#if defined(RONA_HAVE_OBS)
+    engine().dropCachedPath(path);
+#else
+    (void)path;
 #endif
 }
 

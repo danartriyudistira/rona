@@ -963,28 +963,48 @@ TEST_CASE("MIDI DAW foundation toggle filters DAW node modules while keeping aud
     bool hasInstrument = false;
     bool hasMidi = false;
     bool hasEffect = false;
+    bool hasOscillator = false;
+    bool hasMediaAudio = false;
     for (const NodeTypeSpec& spec : nodeTypeSpecs()) {
-        if (spec.category == NodeCategory::AudioInstrument) hasInstrument = true;
+        if (isMidiDawNodeType(spec.type)) hasInstrument = true;
         if (spec.category == NodeCategory::Midi) hasMidi = true;
         if (spec.category == NodeCategory::AudioEffect) hasEffect = true;
+        if (spec.type == "oscillator") hasOscillator = true;
+        if (spec.type == "media.audio") hasMediaAudio = true;
     }
     CHECK(hasInstrument);
     CHECK(hasMidi);
     CHECK(hasEffect);
+    CHECK(hasOscillator);
+    CHECK(hasMediaAudio);
 
     setMidiDawEnabled(false);
     REQUIRE_FALSE(midiDawEnabled());
     hasInstrument = false;
     hasMidi = false;
     hasEffect = false;
+    hasOscillator = false;
+    hasMediaAudio = false;
     for (const NodeTypeSpec& spec : nodeTypeSpecs()) {
-        if (spec.category == NodeCategory::AudioInstrument) hasInstrument = true;
+        if (isMidiDawNodeType(spec.type)) hasInstrument = true;
         if (spec.category == NodeCategory::Midi) hasMidi = true;
         if (spec.category == NodeCategory::AudioEffect) hasEffect = true;
+        if (spec.type == "oscillator") hasOscillator = true;
+        if (spec.type == "media.audio") hasMediaAudio = true;
     }
     CHECK_FALSE(hasInstrument);
     CHECK_FALSE(hasMidi);
     CHECK(hasEffect);
+    CHECK(hasOscillator);
+    CHECK(hasMediaAudio);
+    CHECK(isMidiDawNodeType("synth"));
+    CHECK(isMidiDawNodeType("drum_player"));
+    CHECK(isMidiDawNodeType("midi_clip"));
+    CHECK_FALSE(isMidiDawNodeType("oscillator"));
+    CHECK_FALSE(isMidiDawNodeType("audio_noise"));
+    CHECK_FALSE(isMidiDawNodeType("media.audio"));
+    CHECK_FALSE(isMidiDawNodeType("audio_output"));
+    CHECK_FALSE(isMidiDawNodeType("reverb"));
     // Legacy graph lookup still resolves hidden DAW modules so old projects compile safely.
     CHECK(findNodeType("synth") != nullptr);
     CHECK(findNodeType("midi_clip") != nullptr);
@@ -1024,12 +1044,16 @@ TEST_CASE("Cook supports audio sidecar metadata, capabilities and cleanup") {
     note.length = 0.5;
     note.velocity = 0.9f;
     midi.midi_clip.notes.push_back(note);
+    setMidiDawEnabled(true);
     const CookCapabilities midiCaps = cookCapabilitiesForClip(midi, inst);
     CHECK_FALSE(midiCaps.visual);
     CHECK(midiCaps.audio);
     CHECK(midiCaps.any());
     const CookCapabilities noInstCaps = cookCapabilitiesForClip(midi, LayerInstrumentSpec{});
     CHECK_FALSE(noInstCaps.any());
+    setMidiDawEnabled(false);
+    CHECK_FALSE(cookCapabilitiesForClip(midi, inst).any());
+    setMidiDawEnabled(true);
 
     Clip nodeGraph;
     nodeGraph.id = 43;

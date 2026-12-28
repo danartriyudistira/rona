@@ -469,15 +469,17 @@ CookCapabilities cookCapabilitiesForClip(const Clip& clip,
         }
     }
 
-    // Clip-level instrument routed from the clip MIDI to clip_output.audio.
+    // Clip-level instrument routed from the clip MIDI to clip_output.audio. DAW
+    // instruments are only cookable while the MIDI DAW foundation is enabled.
+    const bool dawOn = core::midiDawEnabled();
     LayerInstrumentSpec clipInstrument;
-    if (clipGraphClipInstrument(clip, clipInstrument) && clipInstrument.active() &&
+    if (dawOn && clipGraphClipInstrument(clip, clipInstrument) && clipInstrument.active() &&
         clipInstrument.kind != "node" && clipInstrument.kind != "midi_out") {
         caps.audio = true;
     }
 
     // MIDI clip routed to the layer instrument (internal synth/drum or VST).
-    if (clipGraphMidiRoutesToLayer(clip) && layerInstrument.active() &&
+    if (dawOn && clipGraphMidiRoutesToLayer(clip) && layerInstrument.active() &&
         layerInstrument.kind != "node" && layerInstrument.kind != "midi_out" &&
         !clip.midi_clip.notes.empty()) {
         caps.audio = true;

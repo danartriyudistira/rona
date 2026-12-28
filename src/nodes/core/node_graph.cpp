@@ -50,10 +50,6 @@ std::atomic<bool>& midiDawEnabledFlag() {
     return flag;
 }
 
-bool isDawCategory(NodeCategory category) {
-    return category == NodeCategory::AudioInstrument || category == NodeCategory::Midi;
-}
-
 const std::vector<NodeTypeSpec>& visibleNodeSpecs(bool include3D, bool includeDaw) {
     static const std::vector<NodeTypeSpec> all = [] {
         std::vector<NodeTypeSpec> out;
@@ -72,7 +68,7 @@ const std::vector<NodeTypeSpec>& visibleNodeSpecs(bool include3D, bool includeDa
     static const std::vector<NodeTypeSpec> withoutDaw = [] {
         std::vector<NodeTypeSpec> out;
         for (const NodeTypeSpec& spec : NodeRegistry::instance().specs()) {
-            if (!spec.hidden && !isDawCategory(spec.category)) out.push_back(spec);
+            if (!spec.hidden && !isMidiDawNodeType(spec.type)) out.push_back(spec);
         }
         return out;
     }();
@@ -80,7 +76,7 @@ const std::vector<NodeTypeSpec>& visibleNodeSpecs(bool include3D, bool includeDa
         std::vector<NodeTypeSpec> out;
         for (const NodeTypeSpec& spec : NodeRegistry::instance().specs()) {
             if (!spec.hidden && spec.category != NodeCategory::Visual3D &&
-                !isDawCategory(spec.category))
+                !isMidiDawNodeType(spec.type))
                 out.push_back(spec);
         }
         return out;
@@ -102,6 +98,16 @@ void setEngine3DEnabled(bool enabled) {
 
 void setMidiDawEnabled(bool enabled) {
     midiDawEnabledFlag().store(enabled, std::memory_order_relaxed);
+}
+
+bool isMidiDawNodeType(const std::string& type) {
+    const NodeTypeSpec* spec = findNodeType(type);
+    if (!spec) return false;
+    if (spec->category == NodeCategory::Midi) return true;
+    if (spec->category != NodeCategory::AudioInstrument) return false;
+    // Oscillator, Noise (Audio) and media.audio are basic audio-mixer sources/lanes, not
+    // MIDI-DAW instruments; keep them available when MIDI DAW is disabled.
+    return type != "oscillator" && type != "audio_noise" && type != "media.audio";
 }
 
 const std::vector<NodeTypeSpec>& nodeTypeSpecs() {

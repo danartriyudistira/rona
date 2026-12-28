@@ -204,7 +204,7 @@ bool renderNodeGraphAudio(const core::CompiledGraph& compiled, const core::Clip&
         const double time = static_cast<double>(offset) / static_cast<double>(kSampleRate);
         render::renderAudioBlock(compiled, 1, states, plan, time, bpm, 1.0,
                                  static_cast<size_t>(kSampleRate), static_cast<size_t>(frames),
-                                 left, right, nullptr, &clip.midi_clip);
+                                 left, right, nullptr, &clip.midi_clip, false);
         for (int i = 0; i < frames; ++i) {
             const size_t dst = static_cast<size_t>(offset + i) * 2;
             interleaved[dst] += left[static_cast<size_t>(i)];
@@ -220,6 +220,9 @@ bool renderLayerInstrumentAudio(const core::Clip& clip, const core::LayerInstrum
                                 std::vector<float>& interleaved,
                                 const std::atomic<bool>& cancelRequested, std::string& error) {
     if (totalSamples <= 0) return true;
+    // Layer/clip instruments belong to the MIDI DAW foundation; keep them silent when
+    // that foundation is disabled (same as the live runtime).
+    if (!core::midiDawEnabled()) return true;
     render::LayerSynthEngine engine(48000, 512);
     std::vector<render::LayerTrackSpec> tracks;
     auto addTrack = [&](const core::LayerInstrumentSpec& spec, size_t voiceIndex,
@@ -233,6 +236,12 @@ bool renderLayerInstrumentAudio(const core::Clip& clip, const core::LayerInstrum
         tr.voiceIndex = voiceIndex;
         tr.clipInstrument = clipInstrument;
         tr.instrument = spec;
+        // Offline bake must stay deterministic: never emit external MIDI Out/Clock notes
+        // while rendering a frozen clip.
+        tr.instrument.midi_out_enabled = false;
+        tr.instrument.midi_out_device.clear();
+        tr.instrument.midi_out_channel = 0;
+        tr.instrument.midi_out_offset_ms = 0.0f;
         if (spec.kind == "vst" || !spec.plugin_path.empty()) {
             if (spec.plugin_path.empty()) {
                 error = "VST instrument tidak memiliki path plugin";
@@ -745,17 +754,46 @@ void CookJob::run() {
     }
 
     // --- Finalize audio sidecar ----------------------------------------------------
+    if (cancelRequested_.load(std::memory_order_relaxed)) {
+        QFile::remove(QString::fromStdString(tempPath));
+        QFile::remove(QString::fromStdString(tempAudioPath));
+        finish(false, "Dibatalkan", {}, {});
+        return;
+    }
     bool audioOk = false;
-    const QString audioOutQ = QString::fromStdString(audioOutputPath);
+    std::string audioFinalName;
+    QString audioOutQ = QString::fromStdString(audioOutputPath);
     if (audioSourceRendered) {
-        if (QFile::exists(audioOutQ) && !QFile::remove(audioOutQ)) {
-            fail("File audio cooked lama tidak dapat ditimpa");
-            return;
+        auto placeAudio = [&](const std::string& name, QString& outPath) -> bool {
+            const QString target = QDir(outputInfo.absolutePath())
+                                       .filePath(QString::fromStdString(name));
+            if (QFile::exists(target) && !QFile::remove(target)) return false;
+            if (!QFile::rename(QString::fromStdString(tempAudioPath), target))
+                return false;
+            outPath = target;
+            return true;
+        };
+        std::string audioName = core::cookAudioFileName(clip.id, key);
+        if (!placeAudio(audioName, audioOutQ)) {
+            // The previous same-key sidecar may still be memory-mapped by the live
+            // AudioEngine on Windows; write a unique generation name instead of failing
+            // the recook (the old entry is evicted from the decoded cache separately).
+            const auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::system_clock::now().time_since_epoch())
+                                   .count();
+            bool placed = false;
+            for (int attempt = 0; attempt < 4 && !placed; ++attempt) {
+                audioName = core::cookAudioFileName(
+                    clip.id, key + "-" + std::to_string(stamp) + "-" +
+                                 std::to_string(attempt));
+                placed = placeAudio(audioName, audioOutQ);
+            }
+            if (!placed) {
+                fail("Gagal memindahkan file audio cooked ke cache");
+                return;
+            }
         }
-        if (!QFile::rename(QString::fromStdString(tempAudioPath), audioOutQ)) {
-            fail("Gagal memindahkan file audio cooked ke cache");
-            return;
-        }
+        audioFinalName = audioName;
         audioOk = true;
     }
     if (!visualOk && !audioOk) {
@@ -778,13 +816,14 @@ void CookJob::run() {
     meta.created_at = isoNowUtc();
     meta.loop = true;
     meta.has_audio = audioOk;
-    meta.audio_file = audioOk ? core::cookAudioFileName(clip.id, key) : std::string();
+    meta.audio_file = audioOk ? audioFinalName : std::string();
     meta.audio_frames = audioOk ? totalAudioSamples : 0;
     meta.audio_sample_rate = audioOk ? 48000 : 0;
     meta.audio_context_hash = hashedRecipe.audio_context_hash;
     debugLog("cook finalized");
     reportProgress(static_cast<int>(totalFrames), static_cast<int>(totalFrames), true);
-    const std::string finishedPath = visualOk ? outputPath : audioOutputPath;
+    const std::string finishedPath =
+        visualOk ? outputPath : (audioOk ? audioOutQ.toStdString() : outputPath);
     finish(true, {}, finishedPath, std::move(meta));
 }
 
