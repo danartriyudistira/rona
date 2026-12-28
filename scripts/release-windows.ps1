@@ -68,8 +68,9 @@ if (-not $SkipBootstrap) {
 }
 
 Write-Host '-> build.ps1 -Config Release'
-$buildArgs = @('-Config', 'Release')
-if ($QtDir) { $buildArgs += @('-QtDir', $QtDir) }
+# Use a hashtable for named splatting; array splatting passes elements positionally.
+$buildArgs = @{ Config = 'Release' }
+if ($QtDir) { $buildArgs.QtDir = $QtDir }
 & (Join-Path $repo 'scripts\build.ps1') @buildArgs
 if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed with exit code $LASTEXITCODE" }
 $exe = Join-Path $BuildDir 'bin\64bit\rona.exe'
@@ -77,8 +78,8 @@ if (-not (Test-Path $exe)) { throw "Build output missing: $exe" }
 
 if (-not $SkipTests) {
     Write-Host '-> test.ps1 -Config Release'
-    $testArgs = @('-Config', 'Release')
-    if ($QtDir) { $testArgs += @('-QtDir', $QtDir) }
+    $testArgs = @{ Config = 'Release' }
+    if ($QtDir) { $testArgs.QtDir = $QtDir }
     & (Join-Path $repo 'scripts\test.ps1') @testArgs
     if ($LASTEXITCODE -ne 0) { throw "test.ps1 failed with exit code $LASTEXITCODE" }
     $ctest = Get-Command ctest -ErrorAction SilentlyContinue
@@ -129,8 +130,8 @@ $env:RONA_ISCC = $iscc
 Write-Host "Inno Setup compiler: $iscc"
 
 Write-Host '-> package-release.ps1 (installer)'
-$packageArgs = @('-Version', $Version, '-BuildDir', $BuildDir, '-OutDir', $OutDir)
-if ($SkipSmoke) { $packageArgs += '-SkipSmoke' }
+$packageArgs = @{ Version = $Version; BuildDir = $BuildDir; OutDir = $OutDir }
+if ($SkipSmoke) { $packageArgs.SkipSmoke = $true }
 & (Join-Path $repo 'scripts\package-release.ps1') @packageArgs
 if ($LASTEXITCODE -ne 0) { throw "package-release.ps1 failed with exit code $LASTEXITCODE" }
 
@@ -150,16 +151,24 @@ Write-Host "SHA-256: $hash"
 $tag = "v$Version"
 if ($Upload) {
     $gh = Get-Command gh -ErrorAction SilentlyContinue
-    if (-not $gh) { throw 'gh CLI not found; upload the ZIP + .sha256 manually.' }
+    if (-not $gh) { throw 'gh CLI not found; upload the installer + .sha256 manually.' }
+    # Native stderr from `gh` (e.g. "release not found") is turned into a terminating
+    # error by Windows PowerShell when ErrorActionPreference is Stop; handle exit codes
+    # explicitly instead so a missing release can be created.
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     & gh release view $tag *> $null
-    if ($LASTEXITCODE -ne 0) {
+    $releaseExists = ($LASTEXITCODE -eq 0)
+    if (-not $releaseExists) {
         Write-Host "-> gh release create $tag"
         & gh release create $tag $setupPath $shaPath --title "RONA $tag - Early Alpha" --prerelease
     } else {
         Write-Host "-> gh release upload $tag"
         & gh release upload $tag $setupPath $shaPath --clobber
     }
-    if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+    $uploadExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousErrorAction
+    if ($uploadExit -ne 0) { throw "GitHub release command failed with exit code $uploadExit" }
     Write-Host "Uploaded Windows assets to GitHub release $tag."
 } else {
     Write-Host ''

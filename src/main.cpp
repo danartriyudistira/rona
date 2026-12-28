@@ -619,24 +619,32 @@ int runUpdateSmoke(QApplication& app) {
     info.assetUrl = QUrl::fromLocalFile(zip).toString();
     info.sha256Url = QUrl::fromLocalFile(zip + QStringLiteral(".sha256")).toString();
 
-    rona::UpdateInstaller installer;
-    QEventLoop loop;
-    bool done = false;
-    bool ok = false;
-    QString message;
-    QObject::connect(&installer, &rona::UpdateInstaller::finished, &loop,
-                     [&](bool success, const QString& msg) {
-                         done = true;
-                         ok = success;
-                         message = msg;
-                         loop.quit();
-                     });
-    QTimer::singleShot(60000, &loop, &QEventLoop::quit);
-    installer.start(info);
-    if (!done) loop.exec();
-    const QString stagedDir = installer.stagedAppPath();
-    const bool staged = ok && installer.ready() &&
-                        QFileInfo::exists(stagedDir + QStringLiteral("/rona.exe")) &&
+    auto runUpdateCase = [&](const rona::UpdateInfo& caseInfo, bool installerMode,
+                             QString* outMessage) {
+        rona::UpdateInstaller installer;
+        QEventLoop loop;
+        bool done = false;
+        bool ok = false;
+        QString message;
+        QObject::connect(&installer, &rona::UpdateInstaller::finished, &loop,
+                         [&](bool success, const QString& msg) {
+                             done = true;
+                             ok = success;
+                             message = msg;
+                             loop.quit();
+                         });
+        QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+        installer.start(caseInfo);
+        if (!done) loop.exec();
+        bool valid = false;
+        if (done && ok && installer.ready()) {
+            if (installerMode) {
+                // Setup.exe mode keeps the verified installer in staging and leaves
+                // stagedAppPath empty until the detached helper runs it.
+                valid = installer.stagedAppPath().isEmpty();
+            } else {
+                const QString stagedDir = installer.stagedAppPath();
+                valid = QFileInfo::exists(stagedDir + QStringLiteral("/rona.exe")) &&
                         QFileInfo::exists(stagedDir + QStringLiteral("/ffmpeg.exe")) &&
                         QFileInfo::exists(stagedDir + QStringLiteral("/obs.dll")) &&
                         QFileInfo::exists(stagedDir + QStringLiteral("/Qt6Core.dll")) &&
@@ -644,9 +652,43 @@ int runUpdateSmoke(QApplication& app) {
                         QFileInfo(stagedDir + QStringLiteral("/core")).isDir() &&
                         QFileInfo(stagedDir + QStringLiteral("/data")).isDir() &&
                         QFileInfo(stagedDir + QStringLiteral("/platforms")).isDir();
-    const bool passed = done && ok && staged;
-    std::printf("rona: update smoke ok=%d staged=%d message=%s\n", passed ? 1 : 0,
-                staged ? 1 : 0, message.toUtf8().constData());
+            }
+        }
+        if (outMessage) *outMessage = message;
+        return valid;
+    };
+    QString zipMessage;
+    const bool staged = runUpdateCase(info, false, &zipMessage);
+
+    bool installerMode = false;
+    QString setupMessage;
+    const QString setup = root + QStringLiteral("/Rona-v9.9.9-win64-setup.exe");
+    if (QFile::copy(sourceExe, setup)) {
+        bool setupHashOk = false;
+        const QString setupSha =
+            rona::UpdateInstaller::sha256OfFile(setup, &setupHashOk);
+        if (setupHashOk) {
+            QFile setupShaFile(setup + QStringLiteral(".sha256"));
+            if (setupShaFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                setupShaFile.write((setupSha + QStringLiteral("  ") +
+                                    QFileInfo(setup).fileName() + QStringLiteral("\n"))
+                                       .toUtf8());
+                setupShaFile.close();
+                rona::UpdateInfo setupInfo = info;
+                setupInfo.assetName = QStringLiteral("Rona-v9.9.9-win64-setup.exe");
+                setupInfo.assetSize = QFileInfo(setup).size();
+                setupInfo.assetUrl = QUrl::fromLocalFile(setup).toString();
+                setupInfo.sha256Url =
+                    QUrl::fromLocalFile(setup + QStringLiteral(".sha256")).toString();
+                installerMode = runUpdateCase(setupInfo, true, &setupMessage);
+            }
+        }
+    }
+    const bool passed = staged && installerMode;
+    const QString message = staged ? setupMessage : zipMessage;
+    std::printf("rona: update smoke ok=%d staged=%d installer=%d message=%s\n",
+                passed ? 1 : 0, staged ? 1 : 0, installerMode ? 1 : 0,
+                message.toUtf8().constData());
     std::fflush(stdout);
     qunsetenv("RONA_UPDATE_TEST_APP_DIR");
     return passed ? 0 : 1;
