@@ -7,6 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "types.h"
+
 namespace rona::core {
 
 using json = nlohmann::json;
@@ -32,6 +34,12 @@ inline constexpr int64_t timelineBeatToTicks(double beat) {
 inline double timelineTicksToSeconds(int64_t ticks, double bpm) {
     if (!(bpm > 1.0) || !std::isfinite(bpm)) bpm = 120.0;
     return timelineTicksToBeat(ticks) * 60.0 / bpm;
+}
+
+/// Effective play mode for a clip driven by a Timeline placement. A looping placement
+/// loop-extends the media for the whole placement length regardless of the clip's own mode.
+inline PlayMode timelineEffectivePlayMode(PlayMode clipMode, bool placementLoop) {
+    return placementLoop ? PlayMode::Loop : clipMode;
 }
 
 struct TimelineMarker {

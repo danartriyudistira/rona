@@ -2063,6 +2063,12 @@ TEST_CASE("TimelinePlayback transport: play, stop, seek, loop and Session overri
     CHECK(timelineTicksToSeconds(3840, 120.0) == Catch::Approx(1.0));
     CHECK(timelineTicksToSeconds(1920, 60.0) == Catch::Approx(1.0));
 
+    // Placement.loop loop-extends any clip mode; otherwise the clip's own mode wins.
+    CHECK(timelineEffectivePlayMode(PlayMode::OnceClear, true) == PlayMode::Loop);
+    CHECK(timelineEffectivePlayMode(PlayMode::Bounce, true) == PlayMode::Loop);
+    CHECK(timelineEffectivePlayMode(PlayMode::OnceClear, false) == PlayMode::OnceClear);
+    CHECK(timelineEffectivePlayMode(PlayMode::Random, false) == PlayMode::Random);
+
     // Without loop, the playhead clamps to timeline duration and pauses.
     comp.timeline.loop = TimelineLoop{};
     playback.configure(comp);

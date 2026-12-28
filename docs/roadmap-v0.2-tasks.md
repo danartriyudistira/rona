@@ -709,15 +709,16 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `placement_clip_start_tick` + `timelineTicksToSeconds()` (audio biasa, ClipGraph lane,
   cooked sidecar, warped cache, video non-engine); boundary Timeline dijadwalkan ke
   `TransportScheduler` audio callback (`TimelineStart`/`TimelineStop` + `offsetSamples`);
-  suite **9161 assertions / 216 test cases**, `ctest` 2/2, smoke release lulus. UI Timeline
-  tetap di belakang `kTimelineFeatureEnabled=false`; belum ada bump versi. Berikutnya:
-  loop-extend media di placement, scrub UI, lalu UI M3/M4.
+  loop-extend placement (`LayerRuntime.placement_loop` + `timelineEffectivePlayMode()`
+  memaksa loop untuk audio dan video); suite **9165 assertions / 216 test cases**,
+  `ctest` 2/2, smoke release lulus. UI Timeline tetap di belakang
+  `kTimelineFeatureEnabled=false`; belum ada bump versi. Berikutnya: scrub UI, lalu UI M3/M4.
 
 - **Freeze/Cook HAP Alpha (setelah v0.2.10, tanpa bump versi):** perbaikan cook tidak
   memiliki alpha/berlatar hitam. `NodeGraphFrameRenderer::render()` mempertahankan alpha;
   `CookJob` mengirim straight RGBA (`Format_RGBA8888`) dan memakai `HapPreset::HapAlpha`
   (`-format hap_alpha`); resep visual lama `hap`/`hapq` dipetakan ke `hap_alpha` agar cook
   opaque menjadi `NeedsRecook` + fallback live; `RONA_COOK_SMOKE` memverifikasi corner
-  alpha 0 / center alpha 255. Test suite 9161 assertions / 216 test cases (setelah
-  milestone sample-accurate boundary Timeline).
+  alpha 0 / center alpha 255. Test suite 9165 assertions / 216 test cases (setelah
+  milestone loop-extend placement Timeline).
 

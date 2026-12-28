@@ -7621,6 +7621,7 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
             rt.clip_id = st.activeClipId;
             rt.placement_id = 0; // Session launch/stop takes ownership of the layer
             rt.placement_clip_start_tick = 0;
+            rt.placement_loop = false;
             rt.instance_key = core::sessionClipInstanceKey(st.activeClipId);
             rt.generation = st.generation;
             rt.active_since = time_;
@@ -7744,13 +7745,16 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
             rt.clip_id = ev.clipId;
             rt.placement_id = ev.placementId;
             int64_t clipStartTick = 0;
+            bool placementLoop = false;
             for (const core::Placement& placement : comp_.timeline.placements) {
                 if (placement.id != ev.placementId) continue;
                 clipStartTick = placement.offsetTick +
                                 std::max<int64_t>(0, ev.tick - placement.startTick);
+                placementLoop = placement.loop;
                 break;
             }
             rt.placement_clip_start_tick = clipStartTick;
+            rt.placement_loop = placementLoop;
             rt.instance_key = core::placementInstanceKey(ev.placementId);
             rt.queued.reset();
             rt.queuedClear = false;
@@ -7763,6 +7767,7 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
             if (rt.placement_id != ev.placementId) continue; // Session override/newer placement won
             rt.placement_id = 0;
             rt.placement_clip_start_tick = 0;
+            rt.placement_loop = false;
             rt.active.reset();
             rt.active_deck = render::kNoActiveDeck;
             rt.clip_id = 0;
@@ -10817,6 +10822,7 @@ void MainWindow::syncAudioEngine() {
         float layerGainAudio = 1.0f;
         float layerGainPan = 0.0f;
         int64_t timelineClipStartTick = 0; ///< Timeline offsetTick/local start (0 = Session)
+        bool timelineLoop = false;         ///< Placement.loop (loop-extend inside placement)
     };
     std::vector<Pending> pending;   // clips that need stretching
     std::vector<Pending> active;    // every active output clip, for the diagnostic log
@@ -10920,6 +10926,7 @@ void MainWindow::syncAudioEngine() {
                 entry.cookedAudioPath = cookedAudioPath;
                 entry.timelineClipStartTick =
                     rt.placement_id != 0 ? rt.placement_clip_start_tick : 0;
+                entry.timelineLoop = rt.placement_id != 0 && rt.placement_loop;
                 pending.push_back(std::move(entry));
             }
             if (!core::isPureMidiClipSource(slot->source) &&
@@ -10961,6 +10968,7 @@ void MainWindow::syncAudioEngine() {
                  entry.layerGainPan = gain.pan;
                  entry.timelineClipStartTick =
                      rt.placement_id != 0 ? rt.placement_clip_start_tick : 0;
+                 entry.timelineLoop = rt.placement_id != 0 && rt.placement_loop;
                  pending.push_back(std::move(entry));
             }
         }
@@ -11438,6 +11446,7 @@ void MainWindow::syncAudioEngine() {
         spec.pitch = policy.pitch;
         spec.avOffsetMs = static_cast<int>(std::lround(graphLane.lane.avOffsetMs));
         spec.clockMode = static_cast<int>(syntetika::media::clockModeFor(policy.play_mode));
+        if (item.timelineLoop) spec.clockMode = static_cast<int>(syntetika::core::ClockMode::Loop);
         spec.startDelaySeconds = std::max(0.0, graphLane.lane.offsetSeconds);
 
         // Split ClipGraph: apply the media.audio node's own clip gain/pan while keeping the
@@ -11630,6 +11639,7 @@ void MainWindow::syncAudioEngine() {
         spec.avOffsetMs = static_cast<int>(std::lround(item.clip->av_offset_ms));
         spec.clockMode = static_cast<int>(
             syntetika::media::clockModeFor(core::toMediaPlayMode(item.clip->play_mode)));
+        if (item.timelineLoop) spec.clockMode = static_cast<int>(syntetika::core::ClockMode::Loop);
         spec.layerIndex = item.layerIndex;
         spec.routeToLayerFx = item.routeToLayerFx;
         spec.directOutputPair = item.directOutputPair;
@@ -12003,6 +12013,7 @@ void MainWindow::enforceUiTransport() {
         bool ready = false; // render thread finished opening/restarting this source
         // Pointer into comp_/the preview clip; both stay alive for this UI-thread pass.
         const core::Clip* clip = nullptr;
+        bool timelineLoop = false;
     };
     std::vector<Entry> entries;
     entries.reserve(8);
@@ -12017,7 +12028,8 @@ void MainWindow::enforceUiTransport() {
             if (!slot) continue;
             const bool ready = l < mix_.readyLayerGenerations.size() &&
                                mix_.readyLayerGenerations[l] == rt.generation;
-            entries.push_back({static_cast<int>(l), false, rt.generation, ready, slot});
+            entries.push_back({static_cast<int>(l), false, rt.generation, ready, slot,
+                               rt.placement_id != 0 && rt.placement_loop});
             outputIds.push_back(slot->id);
         }
         if (mix_.preview.clip) {
@@ -12043,7 +12055,7 @@ void MainWindow::enforceUiTransport() {
                     continue;
                 entries.push_back({static_cast<int>(l), false, rt.generation,
                                    mix_.readyProgramGeneration == mix_.program.generation,
-                                   slot});
+                                   slot, rt.placement_id != 0 && rt.placement_loop});
                 outputIds.push_back(slot->id);
             }
         }
@@ -12080,6 +12092,8 @@ void MainWindow::enforceUiTransport() {
         // the UI for hundreds of milliseconds on every clip switch.
         if (!entry.ready) continue;
         const core::Clip& clip = *entry.clip;
+        const core::PlayMode playMode =
+            core::timelineEffectivePlayMode(clip.play_mode, entry.timelineLoop);
         const std::string srcId = clip.source.value("id", std::string());
         const bool nodeGraphSource = srcId == "rona_nodes";
         const bool clipPaused = transportPaused_ || clip.direction == 2;
@@ -12201,7 +12215,7 @@ void MainWindow::enforceUiTransport() {
             transport = &transportRuntime_[transportKey];
             const double mediaDuration = clip.media_secs.value_or(0.0);
             const bool simpleNativeLoop =
-                clip.play_mode == core::PlayMode::Loop && clip.direction == 0 &&
+                playMode == core::PlayMode::Loop && clip.direction == 0 &&
                 (clip.transport_mode == 0 || clip.transport_mode == 1) &&
                 !(clip.transport_mode == 1 && clip.bpm_multiplier <= 0.0f) &&
                 clip.beat_loop == 0 && clip.in_point <= 0.015f &&
@@ -12211,7 +12225,7 @@ void MainWindow::enforceUiTransport() {
                 (clip.cue_point < 0.0f || clip.cue_point <= clip.in_point + 0.015f);
             canFastSkip = transport->fastLoopReady && simpleNativeLoop &&
                           transport->generation == entry.generation &&
-                          transport->playMode == static_cast<int>(clip.play_mode) &&
+                          transport->playMode == static_cast<int>(playMode) &&
                           transport->direction == clip.direction &&
                           transport->transportMode == clip.transport_mode &&
                           transport->beatLoop == clip.beat_loop &&
@@ -12464,8 +12478,8 @@ void MainWindow::enforceUiTransport() {
             state.lastPaused = false;
             state.nextProbeAt = 0.0;
         }
-        if (state.playMode != static_cast<int>(entry.clip->play_mode)) {
-            state.playMode = static_cast<int>(entry.clip->play_mode);
+        if (state.playMode != static_cast<int>(playMode)) {
+            state.playMode = static_cast<int>(playMode);
             state.manualTime = -1.0;
             state.dirSign = 0;
             state.ended = false;
@@ -12519,7 +12533,7 @@ void MainWindow::enforceUiTransport() {
         }();
         const bool hasTimelineOffset = timelineOffsetSec > 0.001;
         const bool hasCustomStart = std::fabs(start - in) > 0.015 || hasTimelineOffset;
-        const bool nativeLoop = entry.clip->play_mode == core::PlayMode::Loop &&
+        const bool nativeLoop = playMode == core::PlayMode::Loop &&
                                 entry.clip->direction == 0 &&
                                 (entry.clip->transport_mode == 0 ||
                                  entry.clip->transport_mode == 1) &&
@@ -12605,7 +12619,7 @@ void MainWindow::enforceUiTransport() {
             start + timelineOffsetSec, in, std::max(in, effOut));
 
         const bool manual =
-            entry.clip->direction != 0 || entry.clip->play_mode == core::PlayMode::Bounce;
+            entry.clip->direction != 0 || playMode == core::PlayMode::Bounce;
         if (manual) {
             obs_source_media_play_pause(source, true);
             const double speed = std::clamp(
@@ -12620,14 +12634,14 @@ void MainWindow::enforceUiTransport() {
 
             state.manualTime += state.dirSign * dt * speed;
             if (state.manualTime > effOut) {
-                if (entry.clip->play_mode == core::PlayMode::Bounce) {
+                if (playMode == core::PlayMode::Bounce) {
                     state.manualTime = effOut;
                     state.dirSign = -1;
-                } else if (entry.clip->play_mode == core::PlayMode::Loop) {
+                } else if (playMode == core::PlayMode::Loop) {
                     state.manualTime = in;
                     if (entry.clip->direction == 3)
                         state.dirSign = (std::rand() & 1) ? -1 : 1;
-                } else if (entry.clip->play_mode == core::PlayMode::Random) {
+                } else if (playMode == core::PlayMode::Random) {
                     const double r =
                         static_cast<double>(std::rand() % 1000) / 1000.0;
                     state.manualTime = in + r * (effOut - in);
@@ -12642,10 +12656,10 @@ void MainWindow::enforceUiTransport() {
                     }
                 }
             } else if (state.manualTime < in) {
-                if (entry.clip->play_mode == core::PlayMode::Bounce) {
+                if (playMode == core::PlayMode::Bounce) {
                     state.manualTime = in;
                     state.dirSign = 1;
-                } else if (entry.clip->play_mode == core::PlayMode::Loop) {
+                } else if (playMode == core::PlayMode::Loop) {
                     state.manualTime = effOut;
                     if (entry.clip->direction == 3)
                         state.dirSign = (std::rand() & 1) ? -1 : 1;
@@ -12709,7 +12723,7 @@ void MainWindow::enforceUiTransport() {
         // Seek once at the boundary; re-seeking every tick restarts decoding and looks
         // chaotic because libobs only seeks to the previous keyframe.
         if (position >= effOut - 0.02) {
-            if (entry.clip->play_mode == core::PlayMode::Loop) {
+            if (playMode == core::PlayMode::Loop) {
                 if (seekReady) {
                     obs_source_media_set_time(
                         source, static_cast<int64_t>(std::llround(in * 1000.0)));
@@ -12722,7 +12736,7 @@ void MainWindow::enforceUiTransport() {
                         after == OBS_MEDIA_STATE_STOPPED)
                         obs_source_media_play_pause(source, false);
                 }
-            } else if (entry.clip->play_mode == core::PlayMode::Random) {
+            } else if (playMode == core::PlayMode::Random) {
                 if (seekReady) {
                     const double r =
                         static_cast<double>(std::rand() % 1000) / 1000.0;

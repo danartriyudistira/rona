@@ -29,6 +29,9 @@ struct LayerRuntime {
     /// local offset at seek/start). 0 for Session playback. Media playheads start from the
     /// corresponding beat-derived seconds.
     int64_t placement_clip_start_tick = 0;
+    /// Placement.loop: loop/loop-extend the clip for the full placement length while the
+    /// Timeline owns this layer (even if the source clip's own play mode is not Loop).
+    bool placement_loop = false;
     /// Instance playback key (G3.3): clip-derived for Session, placementId-based for Timeline.
     uint64_t instance_key = 0;
     uint64_t generation = 0;      ///< bumped on every trigger, so a retrigger restarts

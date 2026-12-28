@@ -586,10 +586,14 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   menerima `DueTransportEvent` (dengan `offsetSamples`) dan menerapkan event Timeline ke
   runtime. Loop wrap dan akhir timeline memakai event `TimelinePlayback` (fallback tick
   berlaku saat AudioEngine tidak berjalan).
+- **Loop-extend placement**: `LayerRuntime.placement_loop` menyimpan `Placement.loop`;
+  `core::timelineEffectivePlayMode()` memaksa `PlayMode::Loop` selama placement aktif (audio
+  engine `clockMode` untuk media biasa/ClipGraph lane dan video transport `enforceUiTransport`
+  memakai mode efektif yang sama, termasuk mode manual). Saat Session mengambil alih layer,
+  `placement_loop` dibersihkan.
 - **Test**: `TimelinePlayback transport...`, `TransportScheduler carries Timeline boundary...`,
   dan `LayerRuntime resolves Timeline placement clips...` di `tests/foundation_test.cpp`;
-  suite **9161 assertions / 216 test cases**, `ctest` 2/2, smoke release lulus.
-- **Belum untuk M2 penuh**: loop-extend media di dalam placement, scrub UI, dan sinkronisasi
-  audio-block start untuk voice (event boundary sudah sample-accurate; scene audio tetap
-  di-publish per tick UI).
+  suite **9165 assertions / 216 test cases**, `ctest` 2/2, smoke release lulus.
+- **Belum untuk M2 penuh**: scrub UI dan sinkronisasi audio-block start untuk voice (event
+  boundary sudah sample-accurate; scene audio tetap di-publish per tick UI).
 
