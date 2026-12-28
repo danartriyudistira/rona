@@ -1,0 +1,154 @@
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "rona/domain/timeline.h"
+
+namespace rona::core {
+
+struct Composition;
+
+/// Song transport clock in Timeline ticks (PPQ 1920). Sample-accurate for audio callbacks:
+/// `advanceFrames(frames)` moves by exactly `frames * ticksPerFrame()` so a 48 kHz render
+/// block reaches placement boundaries at the same sample every time. Supports pause, seek
+/// and a loop region; the fractional tick position is preserved across loop wraps.
+class SongClock {
+public:
+    explicit SongClock(int ppq = kTimelinePpq, double bpm = 120.0,
+                       int sampleRate = 48000);
+
+    int ppq() const { return ppq_; }
+    double bpm() const { return bpm_; }
+    int sampleRate() const { return sampleRate_; }
+    void setBpm(double bpm);
+    void setSampleRate(int sampleRate);
+
+    bool playing() const { return playing_; }
+    void play() { playing_ = true; }
+    void pause() { playing_ = false; }
+    void setPlaying(bool playing) { playing_ = playing; }
+
+    void setLoop(const TimelineLoop& loop);
+    const TimelineLoop& loop() const { return loop_; }
+
+    /// Current position: integer tick (floor, with a tiny tolerance so exact frame counts
+    /// such as 1 s @ 120 BPM land on tick 3840 instead of 3839), double ticks, beats and
+    /// seconds. `seconds()` is wall time since the start, not tick/BPM.
+    int64_t tick() const;
+    double ticks() const { return positionTicks_; }
+    double beat() const { return ticksToBeats(positionTicks_); }
+    double seconds() const;
+
+    double ticksPerFrame() const;
+    double ticksPerSecond() const;
+    double secondsPerTick() const;
+    double ticksToBeats(double ticks) const;
+    double ticksToSeconds(double ticks) const;
+
+    /// Seeks to a tick (clamped to >= 0; wrapped into the loop when loop enabled and the
+    /// target is past loop end). Clears fractional residue.
+    void seekTick(int64_t tick);
+    void seekBeat(double beat) { seekTick(timelineBeatToTicks(beat)); }
+
+    /// Advances by `frames` audio frames while playing. Returns the integer tick reached.
+    /// When the loop is enabled and the position crosses loop end, the overrun wraps to
+    /// loop start (fraction preserved) and one wrap is reported in `wrapped` when non-null.
+    /// Multiple wraps in a single huge block are folded with modulo; `wrapped` counts them.
+    int64_t advanceFrames(int frames, int* wrapped = nullptr);
+
+private:
+    int ppq_ = kTimelinePpq;
+    double bpm_ = 120.0;
+    int sampleRate_ = 48000;
+    double positionTicks_ = 0.0;
+    bool playing_ = false;
+    TimelineLoop loop_;
+    double elapsedSeconds_ = 0.0;
+};
+
+/// Boundary event emitted by TimelinePlayer when a placement starts or stops.
+struct TimelinePlaybackEvent {
+    enum class Kind { Started, Stopped, Looped };
+    Kind kind = Kind::Started;
+    uint64_t placementId = 0;
+    uint64_t clipId = 0;
+    uint64_t layerId = 0;
+    int layerIndex = -1;
+    int64_t tick = 0;
+    bool operator==(const TimelinePlaybackEvent&) const = default;
+};
+
+/// Pure Timeline playback state machine (v0.3 M2 core). Given song ticks advancing from a
+/// SongClock it tracks which placements are active per layer and reports deterministic
+/// Started/Stopped/Looped boundary events. No Qt/OBS/audio dependencies, so the scheduler
+/// can be unit-tested and later driven from the audio callback.
+class TimelinePlayer {
+public:
+    TimelinePlayer() = default;
+    explicit TimelinePlayer(const Composition& composition) { configure(composition); }
+
+    /// Replaces placements/layers/loop/clip names from a composition snapshot. Active
+    /// playback state is cleared (call seek() to (re)start).
+    void configure(const Composition& composition);
+    void setLoop(const TimelineLoop& loop) { loop_ = loop; }
+    const TimelineLoop& loop() const { return loop_; }
+    const Timeline& timeline() const { return timeline_; }
+    int64_t durationTicks() const { return timeline_.durationTicks(); }
+
+    /// Resets active placements to the set sounding at `tick` and emits Started events for
+    /// them (or Stopped then Started when jumping away from a previous position).
+    std::vector<TimelinePlaybackEvent> seek(int64_t tick);
+
+    /// Advances the song position from the current tick to `newTick`. Placements entering
+    /// [oldTick, newTick] emit Started at their start tick; placements leaving emit Stopped
+    /// at their end tick. Loop wrap emits Looped, stops the active set, then starts the
+    /// placements active at the wrapped tick. Boundaries are processed in tick order, then
+    /// placement order (layer/start/id) so sessions are deterministic.
+    std::vector<TimelinePlaybackEvent> advanceTo(int64_t newTick);
+
+    int64_t tick() const { return tick_; }
+    bool isActive(uint64_t placementId) const;
+    std::vector<uint64_t> activePlacementIds() const;
+    /// Active placements at the current tick, sorted like timelineSnapshot (layer row,
+    /// then start tick, then placement id).
+    TimelineSnapshot snapshot() const;
+
+    /// Session-over-Timeline override: manual Session launch on `layerId` suppresses
+    /// Timeline events for that layer until the next placement boundary on that layer;
+    /// at that boundary the Timeline takes over again.
+    void overrideLayer(uint64_t layerId);
+    void clearLayerOverride(uint64_t layerId);
+    bool isLayerOverridden(uint64_t layerId) const;
+
+    struct PlacementInfo {
+        Placement placement;
+        int layerIndex = -1;
+    };
+
+private:
+    void rebuildSorted();
+    std::vector<TimelinePlaybackEvent> syncAt(int64_t tick, bool emitStops);
+    TimelinePlaybackEvent eventFor(const PlacementInfo& info, TimelinePlaybackEvent::Kind kind,
+                                   int64_t tick) const;
+    const PlacementInfo* infoFor(uint64_t placementId) const;
+
+    Timeline timeline_;
+    std::vector<PlacementInfo> sorted_; // start tick, layer index, id
+    std::vector<PlacementInfo> all_;
+    TimelineLoop loop_;
+    int64_t tick_ = 0;
+    bool seeded_ = false;
+    std::vector<uint64_t> active_; // sorted placement ids
+    std::vector<uint64_t> overriddenLayers_;
+    std::vector<uint64_t> layerOrder_;
+};
+
+/// Pure helper mirroring the M2 acceptance check: given a song clock (ticks) and a block
+/// size in frames, returns the block-relative frame offset of the first boundary tick in
+/// (blockStartTick, blockEndTick], or -1 when no boundary is crossed. Offset is clamped to
+/// [0, blockFrames-1]. Used to schedule launches on the exact sample inside an audio block.
+int firstBoundaryOffsetFrames(double blockStartTicks, int blockFrames,
+                              double ticksPerFrame, int64_t boundaryTick);
+
+} // namespace rona::core

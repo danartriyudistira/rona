@@ -14,6 +14,7 @@
 #include "rona/domain/instance_key.h"
 #include "rona/domain/session_controller.h"
 #include "rona/domain/timeline.h"
+#include "rona/domain/timeline_playback.h"
 #include "rona/domain/undo_snapshot.h"
 #include "rona/engine/mix_state.h"
 #include "rona/project/project.h"
@@ -1639,3 +1640,163 @@ TEST_CASE("Composition v3 load keeps repaired grid clip ids unique against the p
     CHECK(withPool.clips.count(gridId) == 1);
     CHECK(withPool.clips.at(gridId).name == "Grid clip");
 }
+
+TEST_CASE("SongClock advances ticks sample-accurately with seek, tempo and loop") {
+    SongClock clock(1920, 120.0, 48000);
+    CHECK(clock.ppq() == 1920);
+    CHECK(clock.ticksPerFrame() == Catch::Approx(0.08));
+    clock.play();
+    CHECK(clock.advanceFrames(48000) == 3840); // 1 s @ 120 BPM = 2 beats
+    CHECK(clock.ticks() == Catch::Approx(3840.0));
+    CHECK(clock.beat() == Catch::Approx(2.0));
+    CHECK(clock.seconds() == Catch::Approx(1.0));
+    clock.pause();
+    CHECK(clock.advanceFrames(48000) == 3840); // paused: no movement
+    clock.seekBeat(1.5);
+    CHECK(clock.tick() == 2880);
+    CHECK(clock.ticksToSeconds(2880) == Catch::Approx(0.75));
+    CHECK(clock.ticksToBeats(1920) == Catch::Approx(1.0));
+
+    // Tempo change: 0.5 s @ 240 BPM = 2 beats = 3840 ticks.
+    clock.setBpm(240.0);
+    clock.seekTick(0);
+    clock.play();
+    CHECK(clock.advanceFrames(24000) == 3840);
+    CHECK(clock.beat() == Catch::Approx(2.0));
+
+    // Loop region [0, 3840): 1 s + 1200 frames (96 ticks) wraps to tick 96.
+    clock.setBpm(120.0);
+    clock.setLoop(TimelineLoop{true, 0, 3840});
+    clock.seekTick(0);
+    int wrapped = 0;
+    clock.play();
+    CHECK(clock.advanceFrames(48000 + 1200, &wrapped) == 96);
+    CHECK(wrapped == 1);
+    CHECK(clock.ticks() == Catch::Approx(96.0).margin(1e-6));
+
+    // Sample-local boundary offset: tick 20 at 0.08 ticks/frame -> frame 250.
+    CHECK(firstBoundaryOffsetFrames(0.0, 512, 0.08, 20) == 250);
+    CHECK(firstBoundaryOffsetFrames(0.0, 512, 0.08, 0) == -1);
+    CHECK(firstBoundaryOffsetFrames(0.0, 512, 0.08, 41) == -1); // 40.96 ticks in 512 frames
+    CHECK(firstBoundaryOffsetFrames(0.0, 512, 0.08, 40) == 500);
+}
+
+TEST_CASE("TimelinePlayer emits deterministic placement boundary events") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    const uint64_t layerB = comp.layers[1].id;
+    Timeline timeline;
+    timeline.placements = {
+        Placement{1, 10, layerA, 0, 3840, 0, false, "A"},
+        Placement{2, 20, layerB, 1920, 1920, 0, false, "B"},
+        Placement{3, 30, layerA, 3840, 1920, 0, false, "A2"},
+    };
+    comp.timeline = timeline;
+    TimelinePlayer player(comp);
+    auto ev = player.seek(0);
+    REQUIRE(ev.size() == 1);
+    CHECK(ev[0].kind == TimelinePlaybackEvent::Kind::Started);
+    CHECK(ev[0].placementId == 1);
+    CHECK(ev[0].tick == 0);
+    CHECK(player.isActive(1));
+    CHECK_FALSE(player.isActive(2));
+    CHECK(player.snapshot().active.size() == 1);
+
+    CHECK(player.advanceTo(1919).empty());
+    ev = player.advanceTo(1920);
+    REQUIRE(ev.size() == 1);
+    CHECK(ev[0].kind == TimelinePlaybackEvent::Kind::Started);
+    CHECK(ev[0].placementId == 2);
+    CHECK(player.snapshot().active.size() == 2);
+
+    ev = player.advanceTo(3840);
+    REQUIRE(ev.size() == 3);
+    int stopped = 0, started = 0;
+    for (const auto& e : ev) {
+        if (e.kind == TimelinePlaybackEvent::Kind::Stopped) {
+            ++stopped;
+            CHECK(e.tick == 3840);
+            CHECK((e.placementId == 1 || e.placementId == 2));
+        } else if (e.kind == TimelinePlaybackEvent::Kind::Started) {
+            ++started;
+            CHECK(e.placementId == 3);
+            CHECK(e.tick == 3840);
+        }
+    }
+    CHECK(stopped == 2);
+    CHECK(started == 1);
+    CHECK(player.isActive(3));
+    CHECK_FALSE(player.isActive(1));
+    CHECK(player.advanceTo(5760).size() == 1); // p3 ends
+    CHECK(player.activePlacementIds().empty());
+}
+
+TEST_CASE("TimelinePlayer loops, overrides layers and reports wrap events") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    const uint64_t layerB = comp.layers[1].id;
+    Timeline timeline;
+    timeline.loop = TimelineLoop{true, 0, 3840};
+    timeline.placements = {
+        Placement{1, 10, layerA, 0, 3840, 0, false, "A"},
+        Placement{2, 20, layerB, 1920, 1920, 0, false, "B"},
+        Placement{3, 30, layerA, 3840, 1920, 0, false, "Outside loop start"},
+    };
+    comp.timeline = timeline;
+    TimelinePlayer player(comp);
+    auto ev = player.seek(0);
+    REQUIRE(ev.size() == 1);
+    CHECK(ev[0].placementId == 1);
+
+    // Advancing past loop end wraps to 5000 - 3840 = 1160 ticks. p3 starts at loop end and
+    // must not fire; p1 restarts at the wrapped loop start, p2 (starts 1920) is not active.
+    ev = player.advanceTo(5000);
+    CHECK(player.tick() == 1160);
+    int looped = 0;
+    for (const auto& e : ev) {
+        if (e.kind == TimelinePlaybackEvent::Kind::Looped) {
+            ++looped;
+            CHECK(e.tick == 0);
+        }
+        CHECK(e.placementId != 3);
+    }
+    CHECK(looped == 1);
+    CHECK(player.isActive(1));
+    CHECK_FALSE(player.isActive(2));
+    CHECK(player.snapshot().songTick == 1160);
+    REQUIRE(player.snapshot().active.size() == 1);
+    CHECK(player.snapshot().active[0].localTick == 1160);
+
+    // Session override suppresses Timeline events for layerA until its next boundary.
+    TimelinePlayer overridePlayer(comp);
+    overridePlayer.setLoop(TimelineLoop{});
+    overridePlayer.seek(0);
+    overridePlayer.overrideLayer(layerA);
+    ev = overridePlayer.advanceTo(1920);
+    REQUIRE(ev.size() == 1);
+    CHECK(ev[0].kind == TimelinePlaybackEvent::Kind::Started);
+    CHECK(ev[0].placementId == 2);
+    CHECK(ev[0].tick == 1920);
+    // Boundary at 3840 on layerA releases the override: p1 stops and p3 starts there.
+    ev = overridePlayer.advanceTo(3840);
+    bool releasedStop = false, releasedStart = false;
+    for (const auto& e : ev) {
+        if (e.placementId == 1 && e.kind == TimelinePlaybackEvent::Kind::Stopped) {
+            releasedStop = true;
+            CHECK(e.tick == 3840);
+        }
+        if (e.placementId == 3 && e.kind == TimelinePlaybackEvent::Kind::Started) {
+            releasedStart = true;
+            CHECK(e.tick == 3840);
+        }
+        CHECK(e.placementId != 4);
+    }
+    CHECK(releasedStop);
+    CHECK(releasedStart);
+    CHECK_FALSE(overridePlayer.isLayerOverridden(layerA));
+}
+

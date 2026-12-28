@@ -568,3 +568,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `setExpanding(false)`; (3) teks "?" pada Core Foundation diganti em dash. Hook
   `RONA_PREF_CAPTURE` menangkap tiap tab Preferences ke PNG untuk verifikasi.
 
+- **Eksekusi P1/P2 (28 Des):** demo `library/projects/Rona Demo V020.rona` dibuat ulang
+  825 KB packed via `tools/demo_project.cpp` (autoPack), fixture `smoke-playback.rona`
+  dikembalikan; `scripts/ci-local-macos.sh` 7 gate lulus; benchmark v0.2.1 PASS (page0
+  layer0 54.4 fps, p95 frame 17.32 ms, JSON di `artifacts/benchmarks/benchmark-v0.2.1-*`);
+  versi dinaikkan 0.2.1; `docs/windows-parity-v0.2.1.md` dibuat; Timeline M2 core
+  (`SongClock`/`TimelinePlayer`) + M3 panel (`TimelinePanel` dock, seek/add/drop/zoom)
+  ditambahkan dengan test total 8981 assertions / 207 test cases. CI GitHub Actions tetap
+  terblokir token scope `workflow` (dijalankan lokal).
+

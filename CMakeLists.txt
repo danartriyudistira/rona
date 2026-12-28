@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(rona VERSION 0.2.0 LANGUAGES C CXX)
+project(rona VERSION 0.2.1 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -243,6 +243,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/media/cook_job.h
     src/rona/ui/audio_clip_panel.cpp
     src/rona/ui/audio_clip_panel.h
+    src/rona/ui/timeline_panel.cpp
+    src/rona/ui/timeline_panel.h
     src/rona/ui/clip_cell.cpp
     src/rona/ui/code_editor.cpp
     src/rona/ui/code_editor.h
@@ -405,6 +407,7 @@ add_library(rona-core STATIC
     src/rona/domain/clip_index.cpp
     src/rona/domain/gltf_clip.cpp
     src/rona/domain/timeline.cpp
+    src/rona/domain/timeline_playback.cpp
     src/rona/domain/cook.cpp
     src/rona/domain/session_controller.cpp
     src/rona/project/project.cpp

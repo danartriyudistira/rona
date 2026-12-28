@@ -153,6 +153,7 @@
 #include "rona/ui/layout_metrics.h"
 #include "rona/ui/mod_slider.h"
 #include "nodes/editor/node_editor_window.h"
+#include "rona/ui/timeline_panel.h"
 #include "rona/ui/output_window.h"
 #include "rona/ui/preferences_dialog.h"
 #include "rona/ui/preview_display.h"
@@ -4836,6 +4837,18 @@ void MainWindow::buildUi() {
     dashboardPanel_->setEditorAvailable(true);
     dashboardDock_ =
         makePanelDock(QStringLiteral("Dashboard"), QStringLiteral("dashboardDock"), dashboardPanel_);
+    timelinePanel_ = new TimelinePanel(this);
+    timelinePanel_->setObjectName(QStringLiteral("timelinePanel"));
+    timelinePanel_->onSeek = [this](int64_t tick) { onTimelineSeek(tick); };
+    timelinePanel_->onAddAtPlayhead = [this](int layerRow, int64_t tick) {
+        onTimelineAddClip(layerRow, tick);
+    };
+    timelinePanel_->onDropSessionClip = [this](int sessionLayer, int sessionColumn,
+                                               int layerRow, int64_t tick) {
+        onTimelineDropClip(sessionLayer, sessionColumn, layerRow, tick);
+    };
+    timelineDock_ =
+        makePanelDock(QStringLiteral("Timeline"), QStringLiteral("timelineDock"), timelinePanel_);
     dashboardServer_ = new platform::DashboardServer(this);
     dashboardServer_->setStateProvider([this] { return dashboardEditorState(); });
     dashboardServer_->setApplyHandler(
@@ -4979,7 +4992,8 @@ void MainWindow::buildUi() {
     auto* panelsMenu = viewMenu->addMenu(QStringLiteral("Panels"));
     for (QDockWidget* dock :
          {mixerDock_, previewDock_, programDock_, compositionDock_, layerDock_, clipDock_,
-          midiClipDock_, audioClipDock_, sourcesDock_, effectsDock_, filesDock_, dashboardDock_}) {
+          midiClipDock_, audioClipDock_, sourcesDock_, effectsDock_, filesDock_, dashboardDock_,
+          timelineDock_}) {
         if (!dock) continue;
         dock->toggleViewAction()->setText(dock->windowTitle());
         panelsMenu->addAction(dock->toggleViewAction());
@@ -5098,6 +5112,15 @@ void MainWindow::buildUi() {
         }
         if (!layoutRestored_) dashboardDock_->show();
     }
+    if (timelineDock_) {
+        if (!timelineDock_->isFloating() &&
+            dockWidgetArea(timelineDock_) == Qt::NoDockWidgetArea) {
+            addDockWidget(Qt::BottomDockWidgetArea, timelineDock_);
+            if (dashboardDock_) tabifyDockWidget(dashboardDock_, timelineDock_);
+        }
+        timelineDock_->show();
+    }
+    refreshTimelinePanel();
     syncDashboardPanel();
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
     // If a monitor is reparented (dock move, tab change, float) its native window can be
@@ -5155,6 +5178,7 @@ void MainWindow::applyDefaultSizes() {
     resizeDocks({previewDock_, programDock_, sourcesDock_},
                 {reference ? 340 : 330, reference ? 340 : 330, 220}, Qt::Vertical);
     if (dashboardDock_) resizeDocks({dashboardDock_}, {reference ? 260 : 260}, Qt::Vertical);
+    if (timelineDock_) resizeDocks({timelineDock_}, {reference ? 240 : 240}, Qt::Vertical);
     resize(reference ? 1911 : 1900, reference ? 1002 : 990);
 }
 
@@ -5162,7 +5186,8 @@ void MainWindow::applyDefaultDockLayout() {
     const QList<QDockWidget*> docks = {mixerDock_,       previewDock_,  programDock_,
                                        compositionDock_, layerDock_,    clipDock_,
                                        midiClipDock_,    audioClipDock_, sourcesDock_,
-                                       effectsDock_,     filesDock_,    dashboardDock_};
+                                       effectsDock_,     filesDock_,    dashboardDock_,
+                                       timelineDock_};
     for (QDockWidget* dock : docks) {
         if (!dock) continue;
         dock->setFloating(false);
@@ -5191,6 +5216,10 @@ void MainWindow::applyDefaultDockLayout() {
 
     if (dashboardDock_) {
         addDockWidget(Qt::BottomDockWidgetArea, dashboardDock_);
+    }
+    if (timelineDock_) {
+        addDockWidget(Qt::BottomDockWidgetArea, timelineDock_);
+        if (dashboardDock_) tabifyDockWidget(dashboardDock_, timelineDock_);
     }
 
     for (QDockWidget* dock : docks)
@@ -5609,7 +5638,8 @@ void MainWindow::refreshDockHeaders() {
     const QList<QDockWidget*> docks = {previewDock_,     programDock_,    compositionDock_,
                                        layerDock_,       clipDock_,       midiClipDock_,
                                        audioClipDock_,   sourcesDock_,    filesDock_,
-                                       groupDock_,       effectsDock_,    dashboardDock_};
+                                       groupDock_,       effectsDock_,    dashboardDock_,
+                                       timelineDock_};
     uint64_t topologyHash = 1469598103934665603ull;
     for (QDockWidget* dock : docks) {
         uint64_t state = 0;
@@ -7571,6 +7601,10 @@ void MainWindow::tick() {
         }
     }
     flushPendingNodeMidiGraphUpdate();
+    if (timelinePanel_) {
+        timelinePlayheadTick_ = core::timelineBeatToTicks(clock_.beat());
+        timelinePanel_->setPlayheadTick(timelinePlayheadTick_);
+    }
 
     bool changed = false;
     bool gotThumbs = false;
@@ -12687,6 +12721,7 @@ void MainWindow::autosaveTick() {
     autosaveBaseline_ = snapshot;
     autosaveBaselineValid_ = true;
     refreshRecoverAutosaveAction();
+    refreshTimelinePanel();
 }
 
 void MainWindow::recoverAutosave() {
@@ -12855,6 +12890,7 @@ bool MainWindow::openProjectPath(const QString& path) {
     projectPath_ = path.toStdString();
     projectMedia_ = std::move(loadedMedia);
     syncCookRuntimePaths();
+    refreshTimelinePanel();
     {
         int missingCount = 0;
         int packedCount = 0;
@@ -13328,6 +13364,7 @@ bool MainWindow::openProjectPath(const QString& path) {
             else if (name == "sources") dock = sourcesDock_;
             else if (name == "effects") dock = effectsDock_;
             else if (name == "files") dock = filesDock_;
+            else if (name == "timeline") dock = timelineDock_;
             if (!dock) return;
             dock->setFloating(true);
             dock->move(80, 80);
@@ -15075,7 +15112,7 @@ void MainWindow::applyAppTheme(const QString& themeId) {
     for (QDockWidget* dock :
          {mixerDock_, previewDock_, programDock_, compositionDock_, layerDock_, clipDock_,
           midiClipDock_, audioClipDock_, sourcesDock_, effectsDock_, filesDock_, groupDock_,
-          dashboardDock_}) {
+          dashboardDock_, timelineDock_}) {
         if (dock) {
             styleDockTitle(dock);
             dock->setProperty("ronaTitleStyled", true);
@@ -15864,6 +15901,140 @@ void MainWindow::openClip3DEditor(int layer, int column, bool camera) {
         if (isVisible()) rebuildInspector();
     });
     dialog->show();
+}
+
+namespace {
+int64_t timelineNaturalClipTicks(const core::Clip& clip, float bpm) {
+    if (clip.midi_clip.length_beats > 0.0f)
+        return std::max<int64_t>(core::timelineBeatToTicks(clip.midi_clip.length_beats),
+                                 core::timelineBeatToTicks(0.25));
+    const double seconds = clip.media_secs.value_or(clip.duration.value_or(0.0));
+    if (seconds > 0.05 && bpm > 1.0f) {
+        const double beats = seconds * static_cast<double>(bpm) / 60.0;
+        // Round media lengths to whole beats so placements line up on the grid.
+        return std::max<int64_t>(core::kTimelinePpq,
+                                 core::timelineBeatToTicks(std::max(1.0, std::round(beats))));
+    }
+    return core::timelineBeatToTicks(8.0); // 2 bars for generators / stills
+}
+} // namespace
+
+void MainWindow::refreshTimelinePanel() {
+    if (!timelinePanel_) return;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        timelinePanel_->setComposition(comp_);
+        timelinePanel_->setPlayheadTick(timelinePlayheadTick_);
+    }
+}
+
+void MainWindow::onTimelineSeek(int64_t tick) {
+    tick = std::max<int64_t>(0, tick);
+    timelinePlayheadTick_ = tick;
+    const double beat = core::timelineTicksToBeat(tick);
+    clock_.setBeat(beat);
+    auto& audio = render::AudioEngine::instance();
+    if (audio.running()) audio.resyncTransport(beat);
+    if (timelinePanel_) timelinePanel_->setPlayheadTick(tick);
+}
+
+void MainWindow::onTimelineAddClip(int layerRow, int64_t tick) {
+    int sl = selectedLayer_;
+    int sc = selectedColumn_;
+    if (sl < 0 || sc < 0) {
+        if (lastCell_) {
+            sl = lastCell_->first;
+            sc = lastCell_->second;
+        } else if (previewCell_) {
+            sl = previewCell_->first;
+            sc = previewCell_->second;
+        }
+    }
+    if (sl < 0 || sc < 0) {
+        setStatusNotice(QStringLiteral("Pilih clip di Session dulu untuk Add at Playhead"), 3.0);
+        return;
+    }
+    addClipToTimeline(sl, sc, layerRow, tick);
+}
+
+void MainWindow::onTimelineDropClip(int sessionLayer, int sessionColumn, int layerRow,
+                                    int64_t tick) {
+    addClipToTimeline(sessionLayer, sessionColumn, layerRow, tick);
+}
+
+void MainWindow::addClipToTimeline(int sessionLayer, int sessionColumn, int layerRow,
+                                   int64_t tick) {
+    uint64_t placementId = 0;
+    int64_t finalTick = tick;
+    QString clipName;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (sessionLayer < 0 || sessionLayer >= static_cast<int>(comp_.layers.size())) return;
+        if (sessionColumn < 0 || sessionColumn >= static_cast<int>(comp_.columns.size())) return;
+        if (layerRow < 0 || layerRow >= static_cast<int>(comp_.layers.size())) return;
+        auto& sourceSlots = comp_.layers[static_cast<size_t>(sessionLayer)].clips;
+        if (sourceSlots.size() < comp_.columns.size()) sourceSlots.resize(comp_.columns.size());
+        if (sessionColumn >= static_cast<int>(sourceSlots.size()) ||
+            !sourceSlots[static_cast<size_t>(sessionColumn)])
+            return;
+
+        core::ensureLayerIds(comp_);
+        core::Clip packed = *sourceSlots[static_cast<size_t>(sessionColumn)];
+        if (packed.id == 0) packed.id = comp_.next_id++;
+        clipName = QString::fromStdString(packed.name);
+        comp_.clips[packed.id] = packed;
+        core::buildClipPool(comp_);
+
+        const uint64_t layerId = comp_.layers[static_cast<size_t>(layerRow)].id;
+        const int64_t length = timelineNaturalClipTicks(packed, comp_.bpm);
+        finalTick = std::max<int64_t>(0, tick);
+        // Resolve same-layer overlap by sliding right to the first free gap.
+        for (int guard = 0; guard < 4096; ++guard) {
+            const core::Placement* blocker = nullptr;
+            for (const core::Placement& existing : comp_.timeline.placements) {
+                if (existing.layerId != layerId) continue;
+                if (finalTick < existing.endTick() && existing.startTick < finalTick + length) {
+                    if (!blocker || existing.endTick() > blocker->endTick()) blocker = &existing;
+                }
+            }
+            if (!blocker) break;
+            if (blocker->endTick() <= finalTick) break;
+            finalTick = blocker->endTick();
+        }
+
+        core::Placement placement;
+        placement.id = comp_.next_id++;
+        placement.clipId = packed.id;
+        placement.layerId = layerId;
+        placement.startTick = finalTick;
+        placement.lengthTicks = length;
+        placement.offsetTick = 0;
+        placement.loop = true;
+        placement.label = packed.name;
+        placementId = placement.id;
+        comp_.timeline.placements.push_back(std::move(placement));
+        core::repairTimeline(comp_.timeline, comp_, nullptr);
+        // repairTimeline can reassign ids; find our placement by clip/layer/start.
+        for (const core::Placement& p : comp_.timeline.placements) {
+            if (p.clipId == packed.id && p.layerId == layerId && p.startTick == finalTick) {
+                placementId = p.id;
+                break;
+            }
+        }
+    }
+    (void)placementId;
+    if (timelinePanel_) timelinePanel_->setSelectedRow(layerRow);
+    refreshTimelinePanel();
+    commitUndo(true);
+    rebuildInspector();
+    const QString msg = finalTick != tick
+        ? QStringLiteral("Clip \"%1\" ditambahkan ke Timeline di bar %2 (digeser agar tidak overlap)")
+              .arg(clipName)
+              .arg(finalTick / (core::kTimelinePpq * 4) + 1)
+        : QStringLiteral("Clip \"%1\" ditambahkan ke Timeline di bar %2")
+              .arg(clipName)
+              .arg(finalTick / (core::kTimelinePpq * 4) + 1);
+    setStatusNotice(msg, 3.5);
 }
 
 void MainWindow::openNodeEditor(int layer, int column) {

@@ -119,3 +119,24 @@ jobs:
           name: macos-app-smoke-log
           path: ${{ runner.temp }}/smoke.log
           if-no-files-found: ignore
+
+      # --- v0.2.1 gates: theme/cook/playback smokes (mirror scripts/ci-local-macos.sh) ---
+      - name: Build unit test binary
+        run: cmake --build build --target rona-tests
+
+      - name: Run unit tests
+        run: ./build/bin/rona-tests
+
+      - name: Theme smoke (isolated APPDATA)
+        run: |
+          APPDATA="$RUNNER_TEMP/appdata" RONA_THEME_SMOKE=1 ./build/bin/rona
+
+      - name: Cook visual + audio smoke
+        run: |
+          export RONA_CACHE_DIR="$RUNNER_TEMP/rona-cache"
+          RONA_COOK_SMOKE=1 ./build/bin/rona
+          RONA_COOK_AUDIO_SMOKE=1 ./build/bin/rona
+
+      - name: Smoke playback (fixture)
+        run: RONA_BIN="$GITHUB_WORKSPACE/build/bin/rona" ./scripts/smoke-playback.sh
+

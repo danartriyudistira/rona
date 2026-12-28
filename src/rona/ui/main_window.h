@@ -83,6 +83,7 @@ class SplashScreen;
 class MidiClipPanel;
 class AudioClipPanel;
 class DashboardPanel;
+class TimelinePanel;
 class ElidedLabel;
 class DockDropPreview;
 class DockDragGhost;
@@ -365,6 +366,13 @@ private:
     /// virtual input sliders and the recorded mouse take.
     void openHtmlSettings(int layer, int column);
     void openNodeEditor(int layer, int column);
+    /// v0.3 M3 Timeline panel: refresh from comp_, seek transport, add selected clip at
+    /// playhead, and accept Session cell drops from the grid.
+    void refreshTimelinePanel();
+    void onTimelineSeek(int64_t tick);
+    void onTimelineAddClip(int layerRow, int64_t tick);
+    void onTimelineDropClip(int sessionLayer, int sessionColumn, int layerRow, int64_t tick);
+    void addClipToTimeline(int sessionLayer, int sessionColumn, int layerRow, int64_t tick);
     /// Mutates a clip's node graph (rona_nodes source graph or ClipGraph) and pushes the
     /// change to the live source, including pinned-slider and 3D editor edits.
     bool mutateClipNodeGraph(int layer, int column,
@@ -698,6 +706,9 @@ private:
     std::array<RotaryKnob*, 8> dashboardSliders_{};
     std::array<QLabel*, 8> dashboardLabels_{};
     QDockWidget* dashboardDock_ = nullptr;
+    QDockWidget* timelineDock_ = nullptr;
+    TimelinePanel* timelinePanel_ = nullptr;
+    int64_t timelinePlayheadTick_ = 0;
     DashboardPanel* dashboardPanel_ = nullptr;
     QAction* dashboardPerformanceAction_ = nullptr;
     platform::DashboardServer* dashboardServer_ = nullptr;

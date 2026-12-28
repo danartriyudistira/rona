@@ -473,3 +473,31 @@ Semua butir di bawah adalah **default yang dipakai kecuali diubah eksplisit di
 - **Catatan transisi:** Session masih menyimpan clip tertanam di grid/deck (format v2);
   pemindahan referensi penuh ke pool dan runtime playback Timeline adalah M2/M3.
 
+---
+
+## 10. Status implementasi v0.2.1 (28 Des 2026)
+
+- **M1** ✅ selesai (`3dd876f`, `2dbd6b3`): model Timeline/Placement ticks PPQ 1920, pool,
+  format v3, repair/validasi/snapshot, ClipIndex refs, unit test.
+- **M2 (core)** 🟡 sebagian: `src/rona/domain/timeline_playback.{h,cpp}` menambah
+  `SongClock` (ticks↔beat/detik, sample-accurate `advanceFrames`, seek, tempo, loop wrap)
+  dan `TimelinePlayer` (event Started/Stopped/Looped deterministik, snapshot aktif,
+  override layer Session) + `firstBoundaryOffsetFrames` untuk penjadwalan boundary
+  sample-accurate. Test: 3 test case baru (`SongClock`, boundary events, loop/override).
+  **Belum**: wiring langsung ke callback audio `AudioEngine` + render/override runtime penuh
+  (masih pure core + UI panel; integrasi live berikutnya).
+- **M3 (panel)** 🟡 read-only + add/drop: `src/rona/ui/timeline_panel.{h,cpp}` dock
+  **Timeline** (View > Panels > Timeline): ruler + bar/beat, baris layer, blok placement,
+  playhead mengikuti transport beat, klik ruler = seek (resync `AudioEngine::resyncTransport`),
+  zoom wheel/tombol/Fit, **Add at Playhead**, double-click baris = add, drag clip dari grid
+  Session → baris Timeline (memakai MIME `kClipMimeType`, resolve overlap, pool clip,
+  `repairTimeline`). **Belum**: edit move/trim/split/undo timeline (M4), playback timeline
+  otomatis menggantikan Session tanpa input manual, cooking integration penuh.
+- **G4.3/G4.5** 🟡 bridge SessionController di `tick()` sudah ada; pemindahan total logika
+  `tick()` dan pemecahan `main_window.cpp` (±25k baris) belum dilakukan.
+- **P1/P2 lain**: demo `.rona` dibuat ulang (packed, `tools/demo_project.cpp` autoPack),
+  fixture `tests/fixtures/smoke-playback.rona` dikembalikan, `scripts/ci-local-macos.sh`
+  menggantikan CI lokal (7 gate lulus), benchmark v0.2.1 PASS (page 0 layer 0: 54.4 fps,
+  p95 frame 17.32 ms), rilis **v0.2.1** disiapkan, catatan Windows
+  `docs/windows-parity-v0.2.1.md`.
+

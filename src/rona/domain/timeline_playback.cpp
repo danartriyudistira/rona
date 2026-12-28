@@ -1,0 +1,368 @@
+#include "rona/domain/timeline_playback.h"
+
+#include <algorithm>
+#include <cmath>
+#include <set>
+
+#include "rona/domain/model.h"
+
+namespace rona::core {
+
+SongClock::SongClock(int ppq, double bpm, int sampleRate)
+    : ppq_(std::max(1, ppq)),
+      bpm_(bpm > 1.0 ? bpm : 120.0),
+      sampleRate_(sampleRate >= 8000 ? sampleRate : 48000) {}
+
+void SongClock::setBpm(double bpm) {
+    if (bpm > 1.0 && std::isfinite(bpm)) bpm_ = bpm;
+}
+
+void SongClock::setSampleRate(int sampleRate) {
+    if (sampleRate >= 8000) sampleRate_ = sampleRate;
+}
+
+void SongClock::setLoop(const TimelineLoop& loop) {
+    loop_ = loop;
+    if (loop_.endTick < loop_.startTick) loop_.endTick = loop_.startTick;
+}
+
+int64_t SongClock::tick() const {
+    return static_cast<int64_t>(std::floor(positionTicks_ + 1e-6));
+}
+
+double SongClock::seconds() const { return elapsedSeconds_; }
+
+double SongClock::ticksPerSecond() const {
+    return bpm_ / 60.0 * static_cast<double>(ppq_);
+}
+
+double SongClock::ticksPerFrame() const {
+    return ticksPerSecond() / static_cast<double>(sampleRate_);
+}
+
+double SongClock::secondsPerTick() const {
+    return 1.0 / ticksPerSecond();
+}
+
+double SongClock::ticksToBeats(double ticks) const {
+    return ticks / static_cast<double>(ppq_);
+}
+
+double SongClock::ticksToSeconds(double ticks) const {
+    return ticks / ticksPerSecond();
+}
+
+void SongClock::seekTick(int64_t target) {
+    if (target < 0) target = 0;
+    if (loop_.enabled && loop_.endTick > loop_.startTick && target >= loop_.endTick) {
+        const int64_t length = loop_.endTick - loop_.startTick;
+        target = loop_.startTick + (target - loop_.startTick) % length;
+    }
+    positionTicks_ = static_cast<double>(target);
+    elapsedSeconds_ = ticksToSeconds(positionTicks_);
+}
+
+int64_t SongClock::advanceFrames(int frames, int* wrapped) {
+    if (wrapped) *wrapped = 0;
+    if (!playing_ || frames <= 0) return tick();
+    const double step = static_cast<double>(frames) * ticksPerFrame();
+    positionTicks_ += step;
+    elapsedSeconds_ += static_cast<double>(frames) / static_cast<double>(sampleRate_);
+    if (loop_.enabled && loop_.endTick > loop_.startTick &&
+        positionTicks_ >= static_cast<double>(loop_.endTick)) {
+        const double start = static_cast<double>(loop_.startTick);
+        const double length = static_cast<double>(loop_.endTick - loop_.startTick);
+        const double over = positionTicks_ - static_cast<double>(loop_.endTick);
+        const int loops = 1 + static_cast<int>(std::floor(over / length));
+        if (wrapped) *wrapped = loops;
+        positionTicks_ = start + std::fmod(over, length);
+        if (positionTicks_ >= static_cast<double>(loop_.endTick)) positionTicks_ = start;
+    }
+    return tick();
+}
+
+void TimelinePlayer::configure(const Composition& composition) {
+    timeline_ = composition.timeline;
+    loop_ = timeline_.loop;
+    sorted_.clear();
+    all_.clear();
+    layerOrder_.clear();
+    overriddenLayers_.clear();
+    active_.clear();
+    tick_ = 0;
+    seeded_ = false;
+    for (const Layer& layer : composition.layers) layerOrder_.push_back(layer.id);
+    for (const Placement& placement : timeline_.placements) {
+        int layerIndex = -1;
+        for (size_t i = 0; i < composition.layers.size(); ++i)
+            if (composition.layers[i].id == placement.layerId) {
+                layerIndex = static_cast<int>(i);
+                break;
+            }
+        if (layerIndex < 0) continue;
+        all_.push_back(PlacementInfo{placement, layerIndex});
+    }
+    rebuildSorted();
+}
+
+void TimelinePlayer::rebuildSorted() {
+    sorted_ = all_;
+    std::stable_sort(sorted_.begin(), sorted_.end(),
+                     [](const PlacementInfo& a, const PlacementInfo& b) {
+                         if (a.placement.startTick != b.placement.startTick)
+                             return a.placement.startTick < b.placement.startTick;
+                         if (a.layerIndex != b.layerIndex) return a.layerIndex < b.layerIndex;
+                         return a.placement.id < b.placement.id;
+                     });
+}
+
+const TimelinePlayer::PlacementInfo* TimelinePlayer::infoFor(uint64_t placementId) const {
+    for (const PlacementInfo& info : all_)
+        if (info.placement.id == placementId) return &info;
+    return nullptr;
+}
+
+TimelinePlaybackEvent TimelinePlayer::eventFor(const PlacementInfo& info,
+                                               TimelinePlaybackEvent::Kind kind,
+                                               int64_t tick) const {
+    TimelinePlaybackEvent event;
+    event.kind = kind;
+    event.placementId = info.placement.id;
+    event.clipId = info.placement.clipId;
+    event.layerId = info.placement.layerId;
+    event.layerIndex = info.layerIndex;
+    event.tick = tick;
+    return event;
+}
+
+std::vector<uint64_t> TimelinePlayer::activePlacementIds() const { return active_; }
+
+bool TimelinePlayer::isActive(uint64_t placementId) const {
+    return std::find(active_.begin(), active_.end(), placementId) != active_.end();
+}
+
+TimelineSnapshot TimelinePlayer::snapshot() const {
+    TimelineSnapshot snapshot;
+    snapshot.songTick = tick_;
+    for (uint64_t id : active_) {
+        const PlacementInfo* info = infoFor(id);
+        if (!info) continue;
+        const Placement& p = info->placement;
+        TimelineSnapshotEntry entry;
+        entry.placementId = p.id;
+        entry.clipId = p.clipId;
+        entry.layerId = p.layerId;
+        entry.layerIndex = static_cast<size_t>(std::max(0, info->layerIndex));
+        entry.startTick = p.startTick;
+        entry.lengthTicks = p.lengthTicks;
+        entry.offsetTick = p.offsetTick;
+        entry.localTick = tick_ - p.startTick;
+        entry.clipTick = p.offsetTick + entry.localTick;
+        entry.loop = p.loop;
+        entry.label = p.label;
+        snapshot.active.push_back(std::move(entry));
+    }
+    std::sort(snapshot.active.begin(), snapshot.active.end(),
+              [](const TimelineSnapshotEntry& a, const TimelineSnapshotEntry& b) {
+                  if (a.layerIndex != b.layerIndex) return a.layerIndex < b.layerIndex;
+                  if (a.startTick != b.startTick) return a.startTick < b.startTick;
+                  return a.placementId < b.placementId;
+              });
+    return snapshot;
+}
+
+void TimelinePlayer::overrideLayer(uint64_t layerId) {
+    if (layerId == 0) return;
+    if (!isLayerOverridden(layerId)) overriddenLayers_.push_back(layerId);
+}
+
+void TimelinePlayer::clearLayerOverride(uint64_t layerId) {
+    overriddenLayers_.erase(
+        std::remove(overriddenLayers_.begin(), overriddenLayers_.end(), layerId),
+        overriddenLayers_.end());
+}
+
+bool TimelinePlayer::isLayerOverridden(uint64_t layerId) const {
+    return std::find(overriddenLayers_.begin(), overriddenLayers_.end(), layerId) !=
+           overriddenLayers_.end();
+}
+
+std::vector<TimelinePlaybackEvent> TimelinePlayer::seek(int64_t tick) {
+    std::vector<TimelinePlaybackEvent> events;
+    if (tick < 0) tick = 0;
+    if (loop_.enabled && loop_.endTick > loop_.startTick && tick >= loop_.endTick) {
+        const int64_t length = loop_.endTick - loop_.startTick;
+        tick = loop_.startTick + (tick - loop_.startTick) % length;
+    }
+    std::set<uint64_t> oldActive(active_.begin(), active_.end());
+    std::vector<uint64_t> next;
+    for (const PlacementInfo& info : sorted_) {
+        const Placement& p = info.placement;
+        if (tick >= p.startTick && tick < p.endTick()) next.push_back(p.id);
+    }
+    std::sort(next.begin(), next.end());
+    overriddenLayers_.clear();
+    tick_ = tick;
+    seeded_ = true;
+    active_.clear();
+    // Stop anything that was sounding at the previous position before starting new ones.
+    if (!oldActive.empty()) {
+        for (const PlacementInfo& info : sorted_) {
+            if (!oldActive.count(info.placement.id)) continue;
+            if (std::find(next.begin(), next.end(), info.placement.id) != next.end()) continue;
+            events.push_back(eventFor(info, TimelinePlaybackEvent::Kind::Stopped, tick));
+        }
+    }
+    active_ = next;
+    for (const PlacementInfo& info : sorted_) {
+        if (std::find(active_.begin(), active_.end(), info.placement.id) == active_.end())
+            continue;
+        events.push_back(eventFor(info, TimelinePlaybackEvent::Kind::Started, tick));
+    }
+    return events;
+}
+
+namespace {
+
+std::vector<uint64_t> activeAt(const std::vector<TimelinePlayer::PlacementInfo>& sorted,
+                               int64_t tick) {
+    std::vector<uint64_t> out;
+    for (const auto& info : sorted) {
+        const Placement& p = info.placement;
+        if (tick >= p.startTick && tick < p.endTick()) out.push_back(p.id);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+} // namespace
+
+std::vector<TimelinePlaybackEvent> TimelinePlayer::advanceTo(int64_t newTick) {
+    if (newTick < tick_) return seek(newTick);
+    std::vector<TimelinePlaybackEvent> events;
+    if (!seeded_) {
+        events = seek(0);
+        if (newTick <= tick_) return events;
+    }
+    if (newTick == tick_) return events;
+
+    const auto runSegment = [&](int64_t from, int64_t to, bool allowStartsAtEnd) {
+        if (to < from) return;
+        std::set<int64_t> boundaries;
+        for (const PlacementInfo& info : sorted_) {
+            const Placement& p = info.placement;
+            if (p.startTick > from && p.startTick <= to) boundaries.insert(p.startTick);
+            if (p.endTick() > from && p.endTick() <= to) boundaries.insert(p.endTick());
+        }
+        for (int64_t boundary : boundaries) {
+            // A placement boundary on an overridden layer hands control back to Timeline.
+            for (uint64_t layerId : overriddenLayers_) {
+                bool layerBoundary = false;
+                for (const PlacementInfo& info : sorted_) {
+                    if (info.placement.layerId != layerId) continue;
+                    if (info.placement.startTick == boundary ||
+                        info.placement.endTick() == boundary) {
+                        layerBoundary = true;
+                        break;
+                    }
+                }
+                if (layerBoundary) {
+                    clearLayerOverride(layerId);
+                    break; // clearLayerOverride mutates the vector
+                }
+            }
+            std::vector<uint64_t> now = activeAt(sorted_, boundary);
+            if (!allowStartsAtEnd && boundary == to) {
+                // Loop end is exclusive: placements starting exactly at loop end belong to
+                // the next pass and must not start here.
+                now.erase(std::remove_if(now.begin(), now.end(),
+                                         [&](uint64_t id) {
+                                             const PlacementInfo* info = infoFor(id);
+                                             return info &&
+                                                    info->placement.startTick == boundary;
+                                         }),
+                          now.end());
+            }
+            std::set<uint64_t> nowSet(now.begin(), now.end());
+            std::set<uint64_t> oldSet(active_.begin(), active_.end());
+            // Stopped: active before boundary, not sounding at boundary.
+            for (const PlacementInfo& info : sorted_) {
+                const uint64_t id = info.placement.id;
+                if (!oldSet.count(id) || nowSet.count(id)) continue;
+                if (isLayerOverridden(info.placement.layerId)) continue;
+                events.push_back(eventFor(info, TimelinePlaybackEvent::Kind::Stopped, boundary));
+            }
+            // Started: sounding at boundary, not active before.
+            for (const PlacementInfo& info : sorted_) {
+                const uint64_t id = info.placement.id;
+                if (!nowSet.count(id) || oldSet.count(id)) continue;
+                if (isLayerOverridden(info.placement.layerId)) continue;
+                events.push_back(eventFor(info, TimelinePlaybackEvent::Kind::Started, boundary));
+            }
+            // Keep state in sync for non-overridden layers; overridden layers keep their
+            // previous active set so clearing the override emits the correct transition.
+            std::vector<uint64_t> next;
+            for (uint64_t id : active_) {
+                const PlacementInfo* info = infoFor(id);
+                if (info && isLayerOverridden(info->placement.layerId)) next.push_back(id);
+            }
+            for (uint64_t id : now) {
+                const PlacementInfo* info = infoFor(id);
+                if (info && isLayerOverridden(info->placement.layerId)) continue;
+                next.push_back(id);
+            }
+            std::sort(next.begin(), next.end());
+            active_ = std::move(next);
+        }
+        tick_ = to;
+    };
+
+    if (loop_.enabled && loop_.endTick > loop_.startTick && newTick >= loop_.endTick) {
+        runSegment(tick_, loop_.endTick, false);
+        // End of loop: stop every sounding placement, then announce the wrap.
+        for (uint64_t id : active_) {
+            const PlacementInfo* info = infoFor(id);
+            if (!info) continue;
+            if (isLayerOverridden(info->placement.layerId)) continue;
+            events.push_back(eventFor(*info, TimelinePlaybackEvent::Kind::Stopped,
+                                      loop_.endTick));
+        }
+        active_.clear();
+        overriddenLayers_.clear();
+        const int64_t length = loop_.endTick - loop_.startTick;
+        const int64_t remaining = newTick - loop_.endTick;
+        const int64_t wrappedTick = loop_.startTick + remaining % length;
+        TimelinePlaybackEvent looped;
+        looped.kind = TimelinePlaybackEvent::Kind::Looped;
+        looped.tick = loop_.startTick;
+        events.push_back(looped);
+        tick_ = loop_.startTick;
+        // Seed placements already sounding at loop start (e.g. startTick == loop.startTick).
+        active_ = activeAt(sorted_, loop_.startTick);
+        for (const PlacementInfo& info : sorted_) {
+            if (std::find(active_.begin(), active_.end(), info.placement.id) == active_.end())
+                continue;
+            events.push_back(eventFor(info, TimelinePlaybackEvent::Kind::Started,
+                                      loop_.startTick));
+        }
+        runSegment(loop_.startTick, wrappedTick, true);
+    } else {
+        runSegment(tick_, newTick, true);
+    }
+    return events;
+}
+
+int firstBoundaryOffsetFrames(double blockStartTicks, int blockFrames,
+                              double ticksPerFrame, int64_t boundaryTick) {
+    if (blockFrames <= 0 || !(ticksPerFrame > 0.0) || !std::isfinite(ticksPerFrame)) return -1;
+    const double start = blockStartTicks;
+    const double boundary = static_cast<double>(boundaryTick);
+    if (boundary <= start + 1e-9) return -1;
+    const double end = start + ticksPerFrame * static_cast<double>(blockFrames);
+    if (boundary > end + 1e-9) return -1;
+    const double offset = (boundary - start) / ticksPerFrame;
+    const long long rounded = std::llround(offset);
+    return static_cast<int>(std::clamp<long long>(rounded, 0, blockFrames - 1));
+}
+
+} // namespace rona::core

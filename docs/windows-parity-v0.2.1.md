@@ -1,0 +1,102 @@
+# Catatan Sinkronisasi Divisi Windows — Rilis v0.2.1
+
+Dokumen ini untuk tim build Windows (`rona.exe` / `Rona-v0.2.1-win64.zip`). Semua perubahan
+di bawah sudah ada di `main` (dan `macos`) per commit `4671f97` + pekerjaan v0.2.1
+(`timeline_playback`, `timeline_panel`, demo `.rona`, release v0.2.1). Tujuannya agar fitur
+Windows dan macOS seimbang.
+
+## 1. Wajib di-pull & rebuild
+
+Commit Windows terakhir yang dirilis adalah `d7e9696` (27 Des). Sejak itu `main` sudah
+menerima banyak commit lintas platform (macOS + Windows). Tim Windows **harus pull `main`
+terbaru** lalu rebuild `rona.exe`, `rona-tests`, `rona-bench`, dan paket ZIP.
+
+Perubahan bersama yang belum ada di build Windows rilis lama:
+
+- **Media storage reference/pack/unpack + cleanup** (`e5ca21a`, `d7e9696`, `22a88b5`):
+  default `.rona` reference, Pack Selected/All, Unpack, Cleanup, atomic save, zip-slip guard,
+  path relatif/absolut lintas OS (`C:/...`, `\\`), URL halaman browser relatif.
+- **v0.3 M1 Timeline model** (`3dd876f`, `2dbd6b3`): ticks PPQ 1920, pool, placement,
+  format v3, repair/validasi/snapshot; `ClipIndex` menghitung referensi Timeline/pool.
+- **glTF drop → 3D clip** (`651a07a`, `63a3f56`): background transparan default
+  (`render3d.clear_alpha=0`), 10 slider transform `geo3d` di Clip > Parameters, tombol
+  **Open Camera View...** & **Open Light Editor...** di Clip panel.
+- **3D Camera/Light Editor** (`75f5a0d`, `1b19a99`, `a84dfcd`, `af9e94e`, `7d6d4fd`,
+  `1ab52e7`, `e588ad0`): right-drag pan, Light POV (preview dari posisi/arah light),
+  orbit/pan/dolly kamera-like untuk light spot/point, wheel dolly, Shift+wheel intensity,
+  Ctrl+wheel range, slider ParamSlider untuk Intensity/Range/Spot/FOV/Near/Far, dropdown
+  **Light** untuk switch antar beberapa `light3d` dalam satu clip.
+- **Custom theme + Save Layout** (`63a3f56`): tema custom 27 role warna,
+  `themes.json`, `View > Save Layout`.
+- **UI anti-terpotong** (`4671f97`, `8698740`): Preferences Audio scrollable, tab tidak
+  elide, label `setMinimumWidth`.
+- **v0.2.1 M2/M3**: `SongClock` + `TimelinePlayer` (`src/rona/domain/timeline_playback.*`)
+  dan dock **Timeline** (`src/rona/ui/timeline_panel.*`, klik ruler seek, Add at Playhead,
+  drag clip dari grid Session ke baris Timeline, zoom).
+
+## 2. Build & packaging Windows yang perlu disesuaikan
+
+| Item | Aksi untuk Windows |
+|---|---|
+| CMake sources | Pastikan project VS/CMake Windows mengompilasi source baru: `src/rona/domain/timeline_playback.cpp`, `src/rona/ui/timeline_panel.cpp`, `src/rona/domain/cook.cpp`, `src/media/{cook_job,optimize_job,media_probe}.cpp`, `src/syntetika/media/media_optimize.cpp`. `CMakeLists.txt` sudah memuat semuanya. |
+| Demo project | `library/projects/Rona Demo V020.rona` (825 KB, media **packed** di dalam arsip) sudah dibuat ulang lewat `tools/demo_project.cpp --assets tools/demo_assets --out ...`. Salin ke `resources/projects/` di paket Windows (bukan `Project\\` terpisah) agar auto-open pertama kali & test hook `RONA_TEST_DECK` menemukannya. |
+| Demo assets | `media/demo/` (audio/video HAP/glTF/image/svg) harus ada di `resources/demo/` dalam paket Windows. Jangan menaruh folder demo di luar folder app. |
+| ffmpeg | `HapConvertJob::ffmpegExecutable()` cross-platform: Windows mencari `ffmpeg.exe` di `Contents/MacOS`/`resources`/PATH; pastikan `ffmpeg.exe` + `ffprobe.exe` bundled di folder `rona.exe`. Pesan error OptimizeJob/CookJob sudah netral. |
+| Fixture smoke | `tests/fixtures/smoke-playback.rona` sudah dikembalikan; `scripts/smoke-playback.sh` / `smoke-release.ps1` harus bisa menjalankannya. |
+| Version | CMake `project(rona VERSION 0.2.1)`, `src/rona.rc` `FileVersion`/`ProductVersion` 0.2.1, `update_checker` fallback 0.2.1, `scripts/package-release.ps1` default `0.2.1`. Pastikan resource `.rc` Windows ikut ter-update. |
+| Release asset | Rebuild `Rona-v0.2.1-win64.zip` + `.sha256`, upload ke release `v0.2.1` (atau ganti aset lama di release yang disepakati) dan update release notes Windows agar sejajar dengan catatan macOS. |
+
+## 3. Perbedaan platform yang perlu dicek visual di Windows
+
+1. **High-DPI / font**: perbaikan label `setMinimumWidth` dan `QScrollArea` Preferences
+   sudah lintas platform; capture ulang Preferences & Theme Editor di Windows pada skala
+   100%, 125%, 150%. Hook `RONA_PREF_CAPTURE=<prefix>` (macOS/Linux & Windows) menghasilkan
+   PNG tiap tab.
+2. **Tab bar Preferences**: stylesheet tab eksplisit (`QTabWidget#preferencesTabs`) harus
+   tetap menampilkan label penuh di style Windows (Fusion/WindowsVista).
+3. **Timeline dock**: `QMainWindow` dock & `QSplitter`/tabify bottom (Dashboard + Timeline)
+   sama; cek layout tersimpan lama (`layout.ini`) otomatis menambahkan dock Timeline lewat
+   fallback `restoreLayout`.
+4. **Shortcut**: `Ctrl+Alt+L` (Save Layout) dan shortcut timeline mengikuti Qt `Ctrl` yang
+   dipetakan ke Cmd di macOS; di Windows tetap Ctrl.
+5. **HAP encoder**: build Windows harus menyertakan FFmpeg dengan encoder `hap` + snappy
+   (sudah ada di paket lama); smoke `RONA_COOK_SMOKE=1`, `RONA_COOK_AUDIO_SMOKE=1`,
+   `RONA_THEME_SMOKE=1`, `RONA_SMOKE=1` harus lulus di runner Windows.
+6. **Spout/Syphon**: hanya label platform (Spout2 di Windows, Syphon di macOS); tidak ada
+   perubahan API Spout di commit terbaru.
+
+## 4. Verifikasi minimal sebelum rilis Windows v0.2.1
+
+- [ ] `cmake --build build --target rona rona-tests rona-bench rona-demo-project`
+- [ ] `rona-tests` (target ≥ 8981 assertions / 207 test cases) lulus
+- [ ] `ctest --output-on-failure` lulus (termasuk `framework-boundaries`)
+- [ ] `RONA_SMOKE=1` → `obs=1 camera=1 audio_in=1 image=1 media=1 composition=1`
+- [ ] `RONA_THEME_SMOKE=1` → `theme smoke ok=1` (set `APPDATA` ke temp agar tidak mengubah tema user)
+- [ ] `RONA_COOK_SMOKE=1` → `cook smoke ok=1 hap=1 frames=15`
+- [ ] `RONA_COOK_AUDIO_SMOKE=1` → `cook audio smoke ok=1 ... recook=1 ...`
+- [ ] `scripts/smoke-playback.sh` / `smoke-release.ps1` → `ok=true`, `transport_events_dropped=0`
+- [ ] `scripts/package-release.ps1` menghasilkan ZIP + docs + demo project di dalam resources
+- [ ] Visual check Preferences/Theme Editor/Timeline/Light Editor pada DPI 100%/125%/150%
+
+## 5. Catatan status fitur (per 28 Des 2026)
+
+| Fitur | macOS | Windows (rilis lama `d7e9696`) | Status target |
+|---|---|---|---|
+| Media reference + Pack/Unpack/Cleanup | ✅ | ❌ belum di build lama | synced via shared code |
+| Timeline M1 model + format v3 | ✅ | ❌ | synced |
+| glTF drop 3D + transparent + slider transform | ✅ | ❌ | synced |
+| Open Camera View + Light Editor, Light POV, multi-light switch | ✅ | ❌ | synced |
+| MIDI DAW toggle, Freeze/Cook audio, Batch Optimize Media | ✅ (sync `f63f96f`/`14c0c30`) | ✅ mulai `f63f96f`/`14c0c30` (perlu rebuild) | rebuild dengan fix terbaru |
+| Custom theme + Save Layout | ✅ (`63a3f56`) | ✅ kode sama, perlu rebuild | rebuild |
+| UI anti-terpotong Preferences | ✅ (`4671f97`,`8698740`) | perlu verifikasi DPI | visual check |
+| v0.2.1 M2 core (`SongClock`,`TimelinePlayer`) + M3 dock Timeline | ✅ (panel read-only/add/drop; playback wiring audio penuh masih bertahap) | ❌ | synced, uji di Windows |
+| Release v0.2.1 | dibuat dari macOS | **perlu rebuild `Rona-v0.2.1-win64.zip`** | TODO divisi Windows |
+
+## 6. Yang belum selesai di kedua platform (jangan diasumsikan sudah ada)
+
+- M2 live integration penuh ke AudioEngine callback + renderer override (core `SongClock`/
+  `TimelinePlayer` + test sudah ada; wiring audio callback/automation masih bertahap).
+- M3 editing penuh (move/trim/split/loop-extend/delete/nudge, undo timeline) dan M4/M5.
+- CI GitHub Actions `.github/workflows/` belum bisa di-push dari mesin ini (token tidak
+  punya scope `workflow`); jalankan `scripts/ci-local-macos.sh` / `scripts/ci-windows-workflow.yml`
+  secara lokal, lalu owner repo perlu menyalin workflow ke `.github/workflows`.

@@ -1830,7 +1830,11 @@ setInterval(tick,80);tick();console.log('RONA demo website source running');)JS"
     if (out.has_parent_path()) fs::create_directories(out.parent_path());
     std::error_code ec;
     fs::remove(out, ec);
-    const ProjectResult saved = saveProject(out.string(), comp);
+    // The showcase project is shipped inside the app bundle and auto-opened on first
+    // launch: embed the referenced media so the archive is self-contained and portable.
+    ProjectSaveOptions saveOptions;
+    saveOptions.autoPack = true;
+    const ProjectResult saved = saveProject(out.string(), comp, nullptr, &saveOptions);
     if (!saved.ok) {
         std::fprintf(stderr, "save failed: %s\n", saved.error.c_str());
         return 4;
