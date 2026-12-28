@@ -137,7 +137,9 @@ Implementasi Windows (sudah ada di `main`):
 
 Yang masih perlu dilakukan divisi Windows:
 - Build & upload `Rona-v0.2.8-win64.zip` + `.sha256` ke GitHub Release yang sama (aset
-  Windows belum ada di rilis v0.2.2-v0.2.8).
+  Windows belum ada di rilis v0.2.2-v0.2.8). Di mesin Windows cukup jalankan
+  `.\scripts\release-windows.ps1 -Upload` (bootstrap + build Release OBS ON + test + ctest +
+  package + smoke + verifikasi SHA-256 + upload `gh release upload --clobber`).
 - Uji manual **Help > Check for Updates...** dan tombol **Update Sekarang** di splash/About
   pada DPI 100/125/150%, termasuk skenario gagal (folder tidak writable, checksum salah,
   versi tidak cocok) untuk memastikan rollback.
