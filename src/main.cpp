@@ -2,6 +2,8 @@
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QFile>
+#include <QProcess>
+#include <QTemporaryDir>
 #include <QIcon>
 #include <QTimer>
 
@@ -26,6 +28,7 @@
 #include "rona/platform/preferences.h"
 #include "rona/platform/spout_sender.h"
 #include "rona/platform/update_checker.h"
+#include "rona/platform/update_installer.h"
 #include "extensions/source/source_size.h"
 #include "media/audio_pcm.h"
 #include "media/cook_job.h"
@@ -523,6 +526,113 @@ int runThemeSmoke() {
     return ok ? 0 : 1;
 }
 
+/// Phase 2 in-app updater smoke: builds a tiny signed Rona.app ZIP + .sha256, serves it
+/// through file:// URLs and checks download -> SHA-256 -> extract -> codesign -> version
+/// verification (does not swap the real app bundle).
+int runUpdateSmoke(QApplication& app) {
+#if !defined(__APPLE__)
+    Q_UNUSED(app);
+    std::printf("rona: update smoke skipped (macOS only)\n");
+    return 0;
+#else
+    QTemporaryDir tmp;
+    if (!tmp.isValid()) return 1;
+    const QString root = tmp.path();
+    const QString pkgDir = root + QStringLiteral("/pkg/Rona-v9.9.9-macos-arm64");
+    const QString fakeApp = pkgDir + QStringLiteral("/Rona.app");
+    QDir().mkpath(fakeApp + QStringLiteral("/Contents/MacOS"));
+    auto writeExecutable = [](const QString& path) {
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        file.write("#!/bin/sh\nexit 0\n");
+        file.close();
+        return file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                   QFileDevice::ExeOwner);
+    };
+    if (!writeExecutable(fakeApp + QStringLiteral("/Contents/MacOS/rona")) ||
+        !writeExecutable(fakeApp + QStringLiteral("/Contents/MacOS/ffmpeg")))
+        return 1;
+    {
+        QFile plist(fakeApp + QStringLiteral("/Contents/Info.plist"));
+        if (!plist.open(QIODevice::WriteOnly | QIODevice::Truncate)) return 1;
+        plist.write(R"(<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>rona</string>
+<key>CFBundleIdentifier</key><string>com.rona.smoke</string>
+<key>CFBundleName</key><string>Rona</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>9.9.9</string>
+<key>CFBundleVersion</key><string>9.9.9</string>
+</dict></plist>
+)");
+    }
+    if (QProcess::execute(QStringLiteral("/usr/bin/codesign"),
+                          {QStringLiteral("--force"), QStringLiteral("--deep"),
+                           QStringLiteral("--sign"), QStringLiteral("-"), fakeApp}) != 0) {
+        std::printf("rona: update smoke ok=0 error=codesign-test-app-failed\n");
+        return 1;
+    }
+    const QString zip = root + QStringLiteral("/Rona-v9.9.9-macos-arm64.zip");
+    if (QProcess::execute(QStringLiteral("/usr/bin/ditto"),
+                          {QStringLiteral("-c"), QStringLiteral("-k"),
+                           QStringLiteral("--keepParent"), fakeApp, zip}) != 0) {
+        std::printf("rona: update smoke ok=0 error=zip-failed\n");
+        return 1;
+    }
+    bool hashOk = false;
+    const QString sha = rona::UpdateInstaller::sha256OfFile(zip, &hashOk);
+    if (!hashOk) return 1;
+    {
+        QFile shaFile(zip + QStringLiteral(".sha256"));
+        if (!shaFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) return 1;
+        shaFile.write((sha + QStringLiteral("  ") + QFileInfo(zip).fileName() +
+                       QStringLiteral("\n"))
+                          .toUtf8());
+    }
+    const QString currentApp = root + QStringLiteral("/current/Rona.app");
+    QDir().mkpath(currentApp + QStringLiteral("/Contents/MacOS"));
+    writeExecutable(currentApp + QStringLiteral("/Contents/MacOS/rona"));
+    qputenv("RONA_UPDATE_TEST_APP_BUNDLE", currentApp.toUtf8());
+
+    rona::UpdateInfo info;
+    info.state = rona::UpdateInfo::State::UpdateAvailable;
+    info.currentVersion = QStringLiteral("0.0.1");
+    info.releaseTag = QStringLiteral("v9.9.9");
+    info.releaseVersion = QStringLiteral("9.9.9");
+    info.assetName = QStringLiteral("Rona-v9.9.9-macos-arm64.zip");
+    info.assetSize = QFileInfo(zip).size();
+    info.assetUrl = QUrl::fromLocalFile(zip).toString();
+    info.sha256Url = QUrl::fromLocalFile(zip + QStringLiteral(".sha256")).toString();
+
+    rona::UpdateInstaller installer;
+    QEventLoop loop;
+    bool done = false;
+    bool ok = false;
+    QString message;
+    QObject::connect(&installer, &rona::UpdateInstaller::finished, &loop,
+                     [&](bool success, const QString& msg) {
+                         done = true;
+                         ok = success;
+                         message = msg;
+                         loop.quit();
+                     });
+    QTimer::singleShot(60000, &loop, &QEventLoop::quit);
+    installer.start(info);
+    if (!done) loop.exec();
+    const bool staged = ok && installer.ready() &&
+                        QFileInfo::exists(installer.stagedAppPath() +
+                                          QStringLiteral("/Contents/MacOS/rona")) &&
+                        QFileInfo::exists(installer.stagedAppPath() +
+                                          QStringLiteral("/Contents/MacOS/ffmpeg"));
+    const bool passed = done && ok && staged;
+    std::printf("rona: update smoke ok=%d staged=%d message=%s\n", passed ? 1 : 0,
+                staged ? 1 : 0, message.toUtf8().constData());
+    std::fflush(stdout);
+    return passed ? 0 : 1;
+#endif
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -550,6 +660,7 @@ int main(int argc, char** argv) {
     rona::Preferences::instance().load();
     rona::ui::applyTheme(app, QString::fromStdString(rona::Preferences::instance().theme));
     if (qEnvironmentVariableIsSet("RONA_THEME_SMOKE")) return runThemeSmoke();
+    if (qEnvironmentVariableIsSet("RONA_UPDATE_SMOKE")) return runUpdateSmoke(app);
     rona::platform::SpoutSender::instance().configure(
         rona::Preferences::instance().video.spoutEnabled,
         rona::Preferences::instance().video.spoutSenderName);
@@ -561,8 +672,11 @@ int main(int argc, char** argv) {
 
     std::unique_ptr<rona::ui::SplashScreen> splash;
     std::unique_ptr<rona::UpdateChecker> updateChecker;
+    rona::UpdateInfo splashUpdateInfo;
+    bool splashUpdateRequested = false;
     if (showSplash) {
         splash = std::make_unique<rona::ui::SplashScreen>();
+        splash->setOnUpdateRequested([&splashUpdateRequested] { splashUpdateRequested = true; });
         splash->show();
         splash->raise();
         app.processEvents(QEventLoop::ExcludeUserInputEvents);
@@ -570,10 +684,12 @@ int main(int argc, char** argv) {
         updateChecker = std::make_unique<rona::UpdateChecker>();
         QObject::connect(
             updateChecker.get(), &rona::UpdateChecker::infoChanged, splash.get(),
-            [screen = splash.get()](const rona::UpdateInfo& info) {
+            [screen = splash.get(), &splashUpdateInfo](const rona::UpdateInfo& info) {
+                splashUpdateInfo = info;
                 screen->setUpdateInfo(info);
-                std::fprintf(stderr, "rona: update check state=%d latest=%s message=%s\n",
+                std::fprintf(stderr, "rona: update check state=%d latest=%s tag=%s message=%s\n",
                              static_cast<int>(info.state), info.latestVersion.toUtf8().constData(),
+                             info.releaseTag.toUtf8().constData(),
                              info.message.toUtf8().constData());
             });
         updateChecker->check();
@@ -674,6 +790,14 @@ int main(int argc, char** argv) {
         if (splash) {
             splash->finishWhenReady();
             splash->raise();
+        }
+        if (splashUpdateRequested &&
+            splashUpdateInfo.state == rona::UpdateInfo::State::UpdateAvailable &&
+            !splashUpdateInfo.assetUrl.isEmpty()) {
+            const rona::UpdateInfo infoCopy = splashUpdateInfo;
+            QTimer::singleShot(150, &window, [&window, infoCopy] {
+                window.startAppUpdate(infoCopy);
+            });
         }
         bool openedArgument = false;
         if (argc > 1) {

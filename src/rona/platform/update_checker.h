@@ -26,8 +26,21 @@ struct UpdateInfo {
     QString title;            // latest commit subject
     QString url;              // page to open on GitHub (commit page, or the repo)
     QString message;          // explanation (reason when unavailable, or sync note)
-    QString commit;           // short sha of the latest commit on main
-    QString publishedAt;      // ISO-8601 commit timestamp from GitHub, when known
+    QString commit;           // short sha of the latest commit on main (commit fallback)
+    QString publishedAt;      // ISO-8601 snapshot timestamp from GitHub, when known
+
+    // --- GitHub Releases metadata (Phase 1/2 in-app updater) ---
+    bool fromRelease = false;
+    bool prerelease = false;
+    QString releaseTag;       // e.g. "v0.2.2"
+    QString releaseVersion;   // e.g. "0.2.2"
+    QString releaseUrl;       // GitHub release HTML page
+    QString releaseNotes;     // release body markdown
+    QString assetName;        // e.g. "Rona-v0.2.2-macos-arm64.zip"
+    QString assetUrl;         // browser_download_url of the platform ZIP
+    QString sha256Url;        // browser_download_url of the .sha256 asset
+    QString sha256;           // expected hash when already known (manifest/tests)
+    qint64 assetSize = 0;
 };
 
 /// Asynchronous update checker backed by the GitHub REST API.
@@ -66,8 +79,11 @@ signals:
     void infoChanged(const rona::UpdateInfo& info);
 
 private:
+    void requestLatestRelease();
     void requestLatestCommit();
     void onResponse(int status, const QByteArray& body);
+    void onReleaseResponse(int status, const QByteArray& body);
+    void onCommitResponse(int status, const QByteArray& body);
     void tryCurlFallback(const QString& path);
     void failForStatus(int httpStatus);
     void fail(const QString& message);
@@ -89,6 +105,7 @@ private:
     bool preferCurl_ = false;
     int probeTimeoutMs_ = 1600;
     int generation_ = 0;
+    int requestKind_ = 0; // 1 = releases, 2 = commit fallback
 };
 
 } // namespace rona

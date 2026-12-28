@@ -140,3 +140,6 @@ jobs:
       - name: Smoke playback (fixture)
         run: RONA_BIN="$GITHUB_WORKSPACE/build/bin/rona" ./scripts/smoke-playback.sh
 
+      - name: In-app updater smoke
+        run: RONA_UPDATE_SMOKE=1 ./build/bin/rona
+

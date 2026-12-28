@@ -17,13 +17,13 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Syntetika / RONA"
             VALUE "FileDescription", "RONA Live VJ Mixer"
-            VALUE "FileVersion", "0.2.1"
+            VALUE "FileVersion", "0.2.2"
             VALUE "InternalName", "rona"
             VALUE "LegalCopyright", "Copyright (C) 2026 RONA contributors"
             VALUE "License", "GPL-3.0-or-later"
             VALUE "OriginalFilename", "rona.exe"
             VALUE "ProductName", "RONA"
-            VALUE "ProductVersion", "0.2.1"
+            VALUE "ProductVersion", "0.2.2"
         END
     END
     BLOCK "VarFileInfo"

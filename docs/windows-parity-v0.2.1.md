@@ -1,4 +1,4 @@
-# Catatan Sinkronisasi Divisi Windows — Rilis v0.2.1
+# Catatan Sinkronisasi Divisi Windows — Rilis v0.2.2 (sebelumnya v0.2.1)
 
 > **PERINGATAN / WARNING (28 Des 2026): Timeline UI disembunyikan sementara di `main` dan `macos`.**
 > Panel Timeline, menu Panels > Timeline, drag/drop Session ke Timeline, dan aksi Add at
@@ -9,8 +9,8 @@
 > menghapus flag ini saat membangun rilis berikutnya.
 
 
-Dokumen ini untuk tim build Windows (`rona.exe` / `Rona-v0.2.1-win64.zip`). Semua perubahan
-di bawah sudah ada di `main` (dan `macos`) per commit `4671f97` + pekerjaan v0.2.1
+Dokumen ini untuk tim build Windows (`rona.exe` / `Rona-v0.2.2-win64.zip`). Semua perubahan
+di bawah sudah ada di `main` (dan `macos`) per commit `903a0f8` + pekerjaan v0.2.2
 (`timeline_playback`, `timeline_panel`, demo `.rona`, release v0.2.1). Tujuannya agar fitur
 Windows dan macOS seimbang.
 
@@ -52,8 +52,8 @@ Perubahan bersama yang belum ada di build Windows rilis lama:
 | Demo assets | `media/demo/` (audio/video HAP/glTF/image/svg) harus ada di `resources/demo/` dalam paket Windows. Jangan menaruh folder demo di luar folder app. |
 | ffmpeg | `HapConvertJob::ffmpegExecutable()` cross-platform: Windows mencari `ffmpeg.exe` di `Contents/MacOS`/`resources`/PATH; pastikan `ffmpeg.exe` + `ffprobe.exe` bundled di folder `rona.exe`. Pesan error OptimizeJob/CookJob sudah netral. |
 | Fixture smoke | `tests/fixtures/smoke-playback.rona` sudah dikembalikan; `scripts/smoke-playback.sh` / `smoke-release.ps1` harus bisa menjalankannya. |
-| Version | CMake `project(rona VERSION 0.2.1)`, `src/rona.rc` `FileVersion`/`ProductVersion` 0.2.1, `update_checker` fallback 0.2.1, `scripts/package-release.ps1` default `0.2.1`. Pastikan resource `.rc` Windows ikut ter-update. |
-| Release asset | Rebuild `Rona-v0.2.1-win64.zip` + `.sha256`, upload ke release `v0.2.1` (atau ganti aset lama di release yang disepakati) dan update release notes Windows agar sejajar dengan catatan macOS. |
+| Version | CMake `project(rona VERSION 0.2.2)`, `src/rona.rc` `FileVersion`/`ProductVersion` 0.2.2, `update_checker` fallback 0.2.2, `scripts/package-release.ps1` default `0.2.2`. Pastikan resource `.rc` Windows ikut ter-update. |
+| Release asset | Rebuild `Rona-v0.2.2-win64.zip` + `.sha256`, upload ke release `v0.2.2` (atau ganti aset lama di release yang disepakati) dan update release notes Windows agar sejajar dengan catatan macOS. |
 
 ## 3. Perbedaan platform yang perlu dicek visual di Windows
 
@@ -74,10 +74,10 @@ Perubahan bersama yang belum ada di build Windows rilis lama:
 6. **Spout/Syphon**: hanya label platform (Spout2 di Windows, Syphon di macOS); tidak ada
    perubahan API Spout di commit terbaru.
 
-## 4. Verifikasi minimal sebelum rilis Windows v0.2.1
+## 4. Verifikasi minimal sebelum rilis Windows v0.2.2
 
 - [ ] `cmake --build build --target rona rona-tests rona-bench rona-demo-project`
-- [ ] `rona-tests` (target ≥ 8981 assertions / 207 test cases) lulus
+- [ ] `rona-tests` (target ≥ 8991 assertions / 208 test cases) lulus
 - [ ] `ctest --output-on-failure` lulus (termasuk `framework-boundaries`)
 - [ ] `RONA_SMOKE=1` → `obs=1 camera=1 audio_in=1 image=1 media=1 composition=1`
 - [ ] `RONA_THEME_SMOKE=1` → `theme smoke ok=1` (set `APPDATA` ke temp agar tidak mengubah tema user)
@@ -98,8 +98,8 @@ Perubahan bersama yang belum ada di build Windows rilis lama:
 | MIDI DAW toggle, Freeze/Cook audio, Batch Optimize Media | ✅ (sync `f63f96f`/`14c0c30`) | ✅ mulai `f63f96f`/`14c0c30` (perlu rebuild) | rebuild dengan fix terbaru |
 | Custom theme + Save Layout | ✅ (`63a3f56`) | ✅ kode sama, perlu rebuild | rebuild |
 | UI anti-terpotong Preferences | ✅ (`4671f97`,`8698740`) | perlu verifikasi DPI | visual check |
-| v0.2.1 M2 core (`SongClock`,`TimelinePlayer`) + M3 dock Timeline | ✅ (panel read-only/add/drop; playback wiring audio penuh masih bertahap) | ❌ | synced, uji di Windows |
-| Release v0.2.1 | dibuat dari macOS | **perlu rebuild `Rona-v0.2.1-win64.zip`** | TODO divisi Windows |
+| v0.2.1 M2 core (`SongClock`,`TimelinePlayer`) + M3 dock Timeline | ✅ core + panel (UI Timeline **disembunyikan via `kTimelineFeatureEnabled=false`** di `main_window.cpp`; M1/M2 tetap utuh) | ❌ | synced; jangan tampilkan panel sebelum flag dibuka |
+| Release v0.2.2 | dibuat dari macOS (in-app updater macOS) | **perlu rebuild `Rona-v0.2.2-win64.zip` + updater helper** | TODO divisi Windows |
 
 ## 6. Yang belum selesai di kedua platform (jangan diasumsikan sudah ada)
 
@@ -109,3 +109,24 @@ Perubahan bersama yang belum ada di build Windows rilis lama:
 - CI GitHub Actions `.github/workflows/` belum bisa di-push dari mesin ini (token tidak
   punya scope `workflow`); jalankan `scripts/ci-local-macos.sh` / `scripts/ci-windows-workflow.yml`
   secara lokal, lalu owner repo perlu menyalin workflow ke `.github/workflows`.
+
+## 7. Tambahan v0.2.2 — In-app updater macOS (Phase 1+2)
+
+macOS sekarang punya update in-app tanpa instal ulang: `UpdateChecker` membaca GitHub
+Releases + aset ZIP/`.sha256`, UI splash/About punya tombol **Update Sekarang**, menu
+**Help > Check for Updates...**, dan `UpdateInstaller` (download → SHA-256 → extract →
+codesign/versi → swap `Rona.app` → relaunch/rollback). Smoke: `RONA_UPDATE_SMOKE=1`.
+
+Yang perlu disiapkan divisi Windows untuk paritas:
+- `UpdateInstaller` platform Windows: download ZIP `*-win64.zip` + `.sha256`, verifikasi,
+  ekstrak ke staging, lalu helper updater (`RonaUpdater.exe` / PowerShell detached) yang
+  menunggu `rona.exe` keluar, rename folder lama → backup, pindahkan folder baru, jalankan
+  `rona.exe`, hapus backup; rollback bila gagal. `UpdateChecker` sudah memilih aset
+  `-win64.zip` pada build Windows (macro `_WIN32`).
+- Pastikan release Windows mengunggah `Rona-v<ver>-win64.zip` + `.sha256`; `assetName`
+  pattern `Rona-<tag>-win64.zip`.
+- Uji `Help > Check for Updates...`, tombol Update Sekarang di splash/About, dan
+  `RONA_UPDATE_SMOKE=1` (port test ke Windows) pada DPI 100/125/150%.
+- Jangan lupa versi `.rc`/`package-release.ps1` mengikuti `0.2.2` dan publish aset
+  Windows di release yang sama.
+

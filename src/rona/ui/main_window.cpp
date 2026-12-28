@@ -154,6 +154,7 @@
 #include "rona/ui/mod_slider.h"
 #include "nodes/editor/node_editor_window.h"
 #include "rona/ui/timeline_panel.h"
+#include "rona/platform/update_installer.h"
 #include "rona/ui/output_window.h"
 #include "rona/ui/preferences_dialog.h"
 #include "rona/ui/preview_display.h"
@@ -5080,6 +5081,11 @@ void MainWindow::buildUi() {
     auto* reset = viewMenu->addAction(QStringLiteral("Reset Layout"));
     connect(reset, &QAction::triggered, this, &MainWindow::resetLayout);
     viewMenu->addSeparator();
+    auto* helpMenu = menuBar()->addMenu(QStringLiteral("Help"));
+    auto* checkUpdatesAct = helpMenu->addAction(QStringLiteral("Check for Updates..."));
+    checkUpdatesAct->setObjectName(QStringLiteral("checkForUpdatesAction"));
+    connect(checkUpdatesAct, &QAction::triggered, this,
+            &MainWindow::checkForUpdatesInteractive);
     auto* aboutAction = viewMenu->addAction(QStringLiteral("About RONA..."));
     aboutAction->setObjectName(QStringLiteral("aboutRonaAction"));
     connect(aboutAction, &QAction::triggered, this, &MainWindow::showAboutSplash);
@@ -5776,8 +5782,21 @@ void MainWindow::showAboutSplash() {
     screen->setStartupStatus(QStringLiteral("Tentang RONA - Live VJ Mixer"));
     // The about window keeps the live update card of the startup splash.
     auto* checker = new UpdateChecker(screen);
+    auto lastInfo = std::make_shared<UpdateInfo>();
     QObject::connect(checker, &UpdateChecker::infoChanged, screen,
-                     [screen](const UpdateInfo& info) { screen->setUpdateInfo(info); });
+                     [screen, lastInfo](const UpdateInfo& info) {
+                         *lastInfo = info;
+                         screen->setUpdateInfo(info);
+                     });
+    QObject::connect(screen, &QObject::destroyed, checker, &QObject::deleteLater);
+    screen->setOnUpdateRequested([this, screen, lastInfo] {
+        if (lastInfo->state != UpdateInfo::State::UpdateAvailable ||
+            lastInfo->assetUrl.isEmpty())
+            return;
+        const UpdateInfo info = *lastInfo;
+        screen->close();
+        QTimer::singleShot(0, this, [this, info] { startAppUpdate(info); });
+    });
     screen->show();
     screen->raise();
     screen->activateWindow();
@@ -5785,6 +5804,140 @@ void MainWindow::showAboutSplash() {
     aboutSplash_ = screen;
 }
 
+
+void MainWindow::checkForUpdatesInteractive() {
+    auto* checker = new UpdateChecker(this);
+    connect(checker, &UpdateChecker::infoChanged, this,
+            [this, checker](const UpdateInfo& info) {
+                if (info.state == UpdateInfo::State::Checking ||
+                    info.state == UpdateInfo::State::Idle)
+                    return;
+                checker->deleteLater();
+                if (info.state == UpdateInfo::State::UpToDate) {
+                    QMessageBox::information(
+                        this, QStringLiteral("Check for Updates"),
+                        info.message.isEmpty()
+                            ? QStringLiteral("RONA v%1 sudah versi terbaru.")
+                                  .arg(info.currentVersion)
+                            : info.message);
+                    return;
+                }
+                if (info.state == UpdateInfo::State::Unavailable) {
+                    QMessageBox::warning(this, QStringLiteral("Check for Updates"),
+                                         info.message.isEmpty()
+                                             ? QStringLiteral("Tidak dapat memeriksa update.")
+                                             : info.message);
+                    return;
+                }
+                QString details = QStringLiteral("RONA %1 tersedia (terpasang v%2).")
+                                      .arg(info.releaseTag.isEmpty() ? info.releaseVersion
+                                                                     : info.releaseTag,
+                                           info.currentVersion);
+                if (info.assetSize > 0)
+                    details += QStringLiteral("\nPaket macOS: %1 (%2 MB)")
+                                   .arg(info.assetName)
+                                   .arg(static_cast<double>(info.assetSize) /
+                                            (1024.0 * 1024.0),
+                                        0, 'f', 1);
+                if (!info.releaseNotes.trimmed().isEmpty()) {
+                    QString notes = info.releaseNotes.trimmed();
+                    if (notes.size() > 700) notes = notes.left(700) + QStringLiteral("\n...");
+                    details += QStringLiteral("\n\n") + notes;
+                }
+                if (info.assetUrl.isEmpty()) {
+                    QMessageBox box(QMessageBox::Information, QStringLiteral("Update RONA"),
+                                    details + QStringLiteral("\n\nPaket macOS belum tersedia "
+                                                             "untuk rilis ini."),
+                                    QMessageBox::Ok, this);
+                    QPushButton* open = box.addButton(QStringLiteral("Buka di GitHub"),
+                                                      QMessageBox::ActionRole);
+                    box.exec();
+                    if (box.clickedButton() == open)
+                        QDesktopServices::openUrl(QUrl(info.url));
+                    return;
+                }
+                QMessageBox box(QMessageBox::Question, QStringLiteral("Update RONA"),
+                                details + QStringLiteral("\n\nUnduh dan pasang update sekarang? "
+                                                         "RONA akan restart setelah selesai."),
+                                QMessageBox::NoButton, this);
+                QPushButton* update = box.addButton(QStringLiteral("Update Sekarang"),
+                                                    QMessageBox::AcceptRole);
+                QPushButton* open = box.addButton(QStringLiteral("Buka di GitHub"),
+                                                  QMessageBox::ActionRole);
+                box.addButton(QMessageBox::Cancel);
+                box.exec();
+                if (box.clickedButton() == update)
+                    startAppUpdate(info);
+                else if (box.clickedButton() == open)
+                    QDesktopServices::openUrl(QUrl(info.url));
+            });
+    checker->check();
+}
+
+void MainWindow::startAppUpdate(const rona::UpdateInfo& info) {
+    if (info.assetUrl.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("Update RONA"),
+                                 QStringLiteral("Paket update macOS tidak tersedia untuk rilis "
+                                                "ini. Buka halaman rilis di GitHub."));
+        return;
+    }
+    if (info.sha256Url.isEmpty() && info.sha256.trimmed().isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Update RONA"),
+                             QStringLiteral("Checksum SHA-256 paket update tidak tersedia; "
+                                            "update dibatalkan demi keamanan."));
+        return;
+    }
+    auto* installer = new UpdateInstaller(this);
+    auto* progress = new QProgressDialog(QStringLiteral("Menyiapkan update..."),
+                                         QStringLiteral("Cancel"), 0, 100, this);
+    progress->setWindowTitle(QStringLiteral("Update RONA %1").arg(info.releaseTag));
+    progress->setWindowModality(Qt::WindowModal);
+    progress->setMinimumDuration(0);
+    progress->setAutoClose(false);
+    progress->setAutoReset(false);
+    progress->setValue(0);
+    progress->setMinimumWidth(460);
+    connect(progress, &QProgressDialog::canceled, installer, &UpdateInstaller::cancel);
+    connect(installer, &UpdateInstaller::progress, this,
+            [progress](int percent, const QString& message) {
+                if (!progress) return;
+                progress->setValue(percent);
+                progress->setLabelText(message);
+            });
+    connect(installer, &UpdateInstaller::finished, this,
+            [this, installer, progress](bool ok, const QString& message) {
+                if (progress) {
+                    progress->close();
+                    progress->deleteLater();
+                }
+                if (!ok) {
+                    installer->deleteLater();
+                    QMessageBox::warning(this, QStringLiteral("Update RONA"),
+                                         QStringLiteral("Update gagal: %1").arg(message));
+                    return;
+                }
+                const auto answer = QMessageBox::question(
+                    this, QStringLiteral("Update RONA"),
+                    QStringLiteral("%1\n\nRONA akan restart sekarang untuk menerapkan update. "
+                                   "Project dan pengaturan tidak terhapus. Lanjutkan?")
+                        .arg(message),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+                if (answer != QMessageBox::Yes) {
+                    installer->deleteLater();
+                    return;
+                }
+                QString error;
+                if (!installer->installAndRestart(&error)) {
+                    installer->deleteLater();
+                    QMessageBox::warning(this, QStringLiteral("Update RONA"), error);
+                    return;
+                }
+                installer->deleteLater();
+                QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+            });
+    installer->start(info);
+    if (installer->working()) progress->show();
+}
 
 void MainWindow::closeEvent(QCloseEvent* event) {
     // Outputs are separate top-level windows; close them first or the app would stay alive

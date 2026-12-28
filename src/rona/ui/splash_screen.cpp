@@ -227,18 +227,29 @@ void SplashScreen::updateHitRects() {
     const QString repoLabel = QStringLiteral("Buka Repo \u2197");
     const qreal repoW = std::ceil(fm.horizontalAdvance(repoLabel)) + 30;
     repoRect_ = QRectF(innerRight - repoW, y, repoW, h);
+    updateRect_ = QRectF();
+    if (update_.state == rona::UpdateInfo::State::UpdateAvailable &&
+        !update_.assetUrl.isEmpty()) {
+        const QString updateLabel = QStringLiteral("Update Sekarang");
+        const qreal updateW = std::ceil(fm.horizontalAdvance(updateLabel)) + 36;
+        updateRect_ = QRectF(repoRect_.left() - 10 - updateW, y, updateW, h);
+    }
 }
 
 void SplashScreen::mouseMoveEvent(QMouseEvent* event) {
     const QPointF p = toDesign(event->position());
+    updateHitRects();
     const bool overRepo = repoRect_.contains(p);
-    if (overRepo != hoverRepo_) {
+    const bool overUpdate = updateRect_.contains(p);
+    if (overRepo != hoverRepo_ || overUpdate != hoverUpdate_) {
         hoverRepo_ = overRepo;
+        hoverUpdate_ = overUpdate;
         update();
     }
-    if (overRepo != cursorHand_) {
-        cursorHand_ = overRepo;
-        setCursor(overRepo ? Qt::PointingHandCursor : Qt::ArrowCursor);
+    const bool hand = overRepo || overUpdate;
+    if (hand != cursorHand_) {
+        cursorHand_ = hand;
+        setCursor(hand ? Qt::PointingHandCursor : Qt::ArrowCursor);
     }
     QWidget::mouseMoveEvent(event);
 }
@@ -247,6 +258,10 @@ void SplashScreen::mousePressEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton) {
         updateHitRects();
         const QPointF p = toDesign(event->position());
+        if (updateRect_.contains(p) && onUpdateRequested_) {
+            onUpdateRequested_();
+            return;
+        }
         if (repoRect_.contains(p)) {
             QDesktopServices::openUrl(QUrl(rona::UpdateChecker::repositoryUrl()));
             return;
@@ -406,9 +421,20 @@ void SplashScreen::paintEvent(QPaintEvent* /*event*/) {
         }
         case rona::UpdateInfo::State::UpdateAvailable: {
             const QString sha = update_.commit.isEmpty() ? update_.latestVersion : update_.commit;
-            mainText = QStringLiteral("Update tersedia \u2014 commit %1").arg(sha);
-            detail1 = update_.title;
-            detail2 = QStringLiteral("commit %1").arg(sha);
+            if (!update_.releaseVersion.isEmpty()) {
+                mainText = QStringLiteral("Update tersedia \u2014 v%1").arg(update_.releaseVersion);
+                detail1 = update_.title;
+                detail2 = update_.releaseTag;
+                if (update_.prerelease) detail2 += QStringLiteral(" \u00B7 pre-release");
+                if (update_.assetUrl.isEmpty()) detail2 += QStringLiteral(" \u00B7 paket macOS belum ada");
+                else if (update_.assetSize > 0)
+                    detail2 += QStringLiteral(" \u00B7 %1 MB").arg(
+                        static_cast<double>(update_.assetSize) / (1024.0 * 1024.0), 0, 'f', 1);
+            } else {
+                mainText = QStringLiteral("Update tersedia \u2014 commit %1").arg(sha);
+                detail1 = update_.title;
+                detail2 = QStringLiteral("commit %1").arg(sha);
+            }
             const QString date = formatDate(update_.publishedAt);
             if (!date.isEmpty()) detail2 += QStringLiteral(" \u00B7 ") + date;
             dotColor = QColor(61, 245, 139);
@@ -418,8 +444,11 @@ void SplashScreen::paintEvent(QPaintEvent* /*event*/) {
         case rona::UpdateInfo::State::UpToDate: {
             mainText = QStringLiteral("Sudah versi terbaru");
             detail1 = update_.message;
-            detail2 = update_.commit.isEmpty() ? slug
-                                               : QStringLiteral("commit %1").arg(update_.commit);
+            if (!update_.releaseTag.isEmpty())
+                detail2 = QStringLiteral("Rilis %1").arg(update_.releaseTag);
+            else
+                detail2 = update_.commit.isEmpty() ? slug
+                                                   : QStringLiteral("commit %1").arg(update_.commit);
             const QString date = formatDate(update_.publishedAt);
             if (!date.isEmpty()) detail2 += QStringLiteral(" \u00B7 ") + date;
             dotColor = QColor(61, 245, 139);
@@ -491,6 +520,7 @@ void SplashScreen::paintEvent(QPaintEvent* /*event*/) {
         const qreal ty = rect.center().y() + (buttonFm.ascent() - buttonFm.descent()) / 2.0;
         p.drawText(QPointF(tx, ty), label);
     };
+    drawPill(updateRect_, QStringLiteral("Update Sekarang"), true, hoverUpdate_);
     drawPill(repoRect_, QStringLiteral("Buka Repo \u2197"), false, hoverRepo_);
 
     // Installed version, bottom-left of the card.
@@ -504,7 +534,8 @@ void SplashScreen::paintEvent(QPaintEvent* /*event*/) {
     if (!build.isEmpty() && build.compare(QStringLiteral("unknown"), Qt::CaseInsensitive) != 0)
         fullVersion += QStringLiteral(" \u00B7 build %1").arg(build);
     qreal versionLimit = innerRight;
-    if (!repoRect_.isEmpty()) versionLimit = repoRect_.left() - 10;
+    if (!updateRect_.isEmpty()) versionLimit = updateRect_.left() - 10;
+    else if (!repoRect_.isEmpty()) versionLimit = repoRect_.left() - 10;
     const qreal versionWidth = std::max<qreal>(0, versionLimit - innerLeft);
     const QString installedLabel = QStringLiteral("Terpasang  ");
     const qreal installedW = versionFm.horizontalAdvance(installedLabel);

@@ -577,3 +577,14 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   ditambahkan dengan test total 8981 assertions / 207 test cases. CI GitHub Actions tetap
   terblokir token scope `workflow` (dijalankan lokal).
 
+- **In-app updater macOS Phase 1+2 (28 Des, v0.2.2):** `UpdateChecker` kini membaca GitHub
+  Releases API (`/releases?per_page=20`), memilih rilis semver tertinggi (termasuk
+  pre-release), membaca aset `*-macos-arm64.zip` + `.sha256`, dan fallback ke commit check
+  bila tidak ada release. Splash/About card menampilkan versi + tombol **Update Sekarang**;
+  menu **Help > Check for Updates...** ditambahkan. `UpdateInstaller` mengunduh `.sha256`
+  + ZIP (progress/cancel), verifikasi SHA-256 + ukuran, ekstrak dengan `ditto`, verifikasi
+  `codesign --verify --deep --strict` + `CFBundleShortVersionString`, lalu swap atomik
+  `Rona.app` via helper script detached + relaunch/rollback. Hook `RONA_UPDATE_SMOKE=1`
+  diuji lulus (fake signed app 9.9.9 via file:// URL). Catatan: `RONA_UPDATE_SMOKE` masuk
+  `scripts/ci-local-macos.sh` gate 8/8.
+

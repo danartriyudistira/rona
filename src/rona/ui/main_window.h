@@ -26,6 +26,7 @@
 #include "rona/engine/mix_state.h"
 #include "rona/domain/instance_key.h"
 #include "rona/domain/session_controller.h"
+#include "rona/platform/update_checker.h"
 
 class QCloseEvent;
 class QAction;
@@ -133,6 +134,10 @@ public:
     void resetLayout();
     /// View -> About RONA: opens the splash screen as an about window (stays until closed).
     void showAboutSplash();
+    /// Help -> Check for Updates... / splash update card.
+    void checkForUpdatesInteractive();
+    /// Phase 2 in-app update: download, verify, extract, swap Rona.app and restart.
+    void startAppUpdate(const rona::UpdateInfo& info);
     /// Global transport (Layer Control play/pause/stop): act on every active layer/clip,
     /// not only the selected cell.
     void globalTransportPlay();

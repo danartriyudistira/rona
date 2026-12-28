@@ -7,6 +7,8 @@
 #include <QTimer>
 #include <QWidget>
 
+#include <functional>
+
 #include "rona/platform/update_checker.h"
 
 namespace rona::ui {
@@ -33,6 +35,10 @@ public:
     void setStartupStatus(const QString& text);
     /// Feeds the GitHub update check result into the card.
     void setUpdateInfo(const rona::UpdateInfo& info);
+    /// Called when the user clicks the primary "Update Sekarang" button on the card.
+    void setOnUpdateRequested(std::function<void()> callback) {
+        onUpdateRequested_ = std::move(callback);
+    }
     /// Called once the main window is shown: starts the min-display + fade-out countdown.
     void finishWhenReady();
     /// Dismisses immediately (with the fade-out animation).
@@ -78,8 +84,11 @@ private:
     rona::UpdateInfo update_;
     QString statusText_;
     QRectF repoRect_;
+    QRectF updateRect_;
     bool hoverRepo_ = false;
+    bool hoverUpdate_ = false;
     bool cursorHand_ = false;
+    std::function<void()> onUpdateRequested_;
 };
 
 } // namespace rona::ui

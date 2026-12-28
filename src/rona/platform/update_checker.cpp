@@ -51,6 +51,46 @@ QString updateBranch() {
     return branch;
 }
 
+/// Parses "v0.2.1" / "0.2.1" (ignoring any -suffix) into numeric components.
+QList<int> versionParts(QString text) {
+    text = text.trimmed();
+    if (text.startsWith(QLatin1Char('v'), Qt::CaseInsensitive)) text.remove(0, 1);
+    const int dash = text.indexOf(QLatin1Char('-'));
+    if (dash >= 0) text.truncate(dash);
+    QList<int> parts;
+    const QStringList chunks = text.split(QLatin1Char('.'));
+    if (chunks.isEmpty() || chunks.first().isEmpty()) return parts;
+    for (const QString& chunk : chunks) {
+        bool ok = false;
+        const int value = chunk.toInt(&ok);
+        if (!ok || value < 0) return {};
+        parts.push_back(value);
+    }
+    return parts;
+}
+
+/// Semantic comparison: returns -1 when a < b, 0 equal, +1 when a > b. Invalid versions
+/// compare as 0 so callers can decide to fall back to the commit check.
+int compareVersions(const QString& a, const QString& b) {
+    QList<int> pa = versionParts(a);
+    QList<int> pb = versionParts(b);
+    if (pa.isEmpty() || pb.isEmpty()) return 0;
+    while (pa.size() < 3) pa.push_back(0);
+    while (pb.size() < 3) pb.push_back(0);
+    for (int i = 0; i < 3; ++i) {
+        if (pa[i] != pb[i]) return pa[i] < pb[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+bool assetIsPlatformZip(const QString& name) {
+#if defined(_WIN32)
+    return name.endsWith(QStringLiteral("-win64.zip"), Qt::CaseInsensitive);
+#else
+    return name.endsWith(QStringLiteral("-macos-arm64.zip"), Qt::CaseInsensitive);
+#endif
+}
+
 } // namespace
 
 UpdateChecker::UpdateChecker(QObject* parent) : QObject(parent) {
@@ -77,10 +117,12 @@ UpdateChecker::~UpdateChecker() {
 }
 
 QString UpdateChecker::currentVersion() {
+    const QString override = qEnvironmentVariable("RONA_UPDATE_CURRENT_VERSION").trimmed();
+    if (!override.isEmpty()) return override;
 #if defined(RONA_VERSION)
     return QString::fromLatin1(RONA_VERSION);
 #else
-    return QStringLiteral("0.2.1");
+    return QStringLiteral("0.2.2");
 #endif
 }
 
@@ -166,7 +208,7 @@ void UpdateChecker::check() {
     timeout_->start(kOverallTimeoutMs);
 
     // Public repository: anonymous request works without credentials.
-    requestLatestCommit();
+    requestLatestRelease();
 }
 
 QNetworkRequest UpdateChecker::makeRequest(const QString& path) const {
@@ -194,7 +236,39 @@ QNetworkReply* UpdateChecker::get(const QString& path) {
     return reply;
 }
 
+void UpdateChecker::requestLatestRelease() {
+    requestKind_ = 1;
+    const QString path = QStringLiteral("/repos/%1/releases?per_page=20").arg(slug_);
+    if (preferCurl_ && !curlExecutable().isEmpty()) {
+        tryCurlFallback(path);
+        return;
+    }
+    const int generation = generation_;
+    QNetworkReply* reply = get(path);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, path, generation] {
+                if (reply_ == reply) reply_.clear();
+                reply->deleteLater();
+                if (!active_ || generation != generation_) return;
+                const QVariant statusAttribute =
+                    reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+                const int status = statusAttribute.isValid() ? statusAttribute.toInt() : 0;
+                const QByteArray body = reply->isOpen() ? reply->readAll() : QByteArray();
+                if (status == 0) {
+                    preferCurl_ = true;
+                    if (!curlExecutable().isEmpty()) {
+                        tryCurlFallback(path);
+                        return;
+                    }
+                    onResponse(0, {});
+                    return;
+                }
+                onResponse(status, body);
+            });
+}
+
 void UpdateChecker::requestLatestCommit() {
+    requestKind_ = 2;
     QString path = QStringLiteral("/repos/%1/commits?per_page=1").arg(slug_);
     if (const QString branch = updateBranch(); !branch.isEmpty()) {
         path += QStringLiteral("&sha=") + QString::fromLatin1(QUrl::toPercentEncoding(branch));
@@ -312,6 +386,130 @@ void UpdateChecker::tryCurlFallback(const QString& path) {
 }
 
 void UpdateChecker::onResponse(int status, const QByteArray& body) {
+    if (!active_) return;
+    if (requestKind_ == 1)
+        onReleaseResponse(status, body);
+    else
+        onCommitResponse(status, body);
+}
+
+void UpdateChecker::onReleaseResponse(int status, const QByteArray& body) {
+    if (!active_) return;
+    if (status == 404) {
+        // Repositories without any GitHub release fall back to the legacy commit check.
+        requestLatestCommit();
+        return;
+    }
+    if (status < 200 || status >= 300) {
+        if (status == 0)
+            fail(QStringLiteral("Tidak dapat terhubung ke GitHub (offline atau jaringan diblokir)."));
+        else
+            failForStatus(status);
+        return;
+    }
+    nlohmann::json root;
+    try {
+        root = nlohmann::json::parse(body.constData(), body.constData() + body.size());
+    } catch (...) {
+        fail(QStringLiteral("Respons rilis GitHub tidak dapat dibaca."));
+        return;
+    }
+    if (!root.is_array()) {
+        fail(QStringLiteral("Respons rilis GitHub tidak dapat dibaca."));
+        return;
+    }
+    nlohmann::json best;
+    QString bestVersion;
+    for (const auto& release : root) {
+        if (!release.is_object()) continue;
+        const auto draft = release.find("draft");
+        if (draft != release.end() && draft->is_boolean() && draft->get<bool>()) continue;
+        const QString tag = jsonString(release, "tag_name").trimmed();
+        const QList<int> parts = versionParts(tag);
+        if (parts.isEmpty()) continue;
+        QString version = tag;
+        if (version.startsWith(QLatin1Char('v'), Qt::CaseInsensitive)) version.remove(0, 1);
+        if (bestVersion.isEmpty() || compareVersions(version, bestVersion) > 0) {
+            best = release;
+            bestVersion = version;
+        }
+    }
+    if (best.is_null() || bestVersion.isEmpty()) {
+        requestLatestCommit();
+        return;
+    }
+
+    const QString tag = jsonString(best, "tag_name").trimmed();
+    const QString name = jsonString(best, "name").trimmed();
+    const QString htmlUrl = jsonString(best, "html_url").trimmed();
+    info_.fromRelease = true;
+    info_.releaseTag = tag;
+    info_.releaseVersion = bestVersion;
+    info_.releaseUrl = htmlUrl.isEmpty() ? repositoryUrl() : htmlUrl;
+    info_.releaseNotes = jsonString(best, "body");
+    info_.publishedAt = jsonString(best, "published_at").trimmed();
+    const auto pre = best.find("prerelease");
+    info_.prerelease = pre != best.end() && pre->is_boolean() && pre->get<bool>();
+    info_.latestVersion = bestVersion;
+    info_.title = name.isEmpty() ? QStringLiteral("RONA %1").arg(tag) : name;
+    info_.url = info_.releaseUrl;
+    info_.commit.clear();
+    info_.assetName.clear();
+    info_.assetUrl.clear();
+    info_.sha256Url.clear();
+    info_.assetSize = 0;
+
+    if (const auto assets = best.find("assets");
+        assets != best.end() && assets->is_array()) {
+        const QString preferredName =
+            QStringLiteral("Rona-%1-macos-arm64.zip").arg(tag);
+        auto considerAsset = [&](const nlohmann::json& asset) {
+            const QString aname = jsonString(asset, "name");
+            info_.assetName = aname;
+            info_.assetUrl = jsonString(asset, "browser_download_url");
+            const auto size = asset.find("size");
+            info_.assetSize = size != asset.end() && size->is_number() ? size->get<qint64>() : 0;
+        };
+        for (const auto& asset : *assets) {
+            if (!asset.is_object()) continue;
+            if (jsonString(asset, "name") == preferredName) {
+                considerAsset(asset);
+                break;
+            }
+        }
+        if (info_.assetUrl.isEmpty()) {
+            for (const auto& asset : *assets) {
+                if (!asset.is_object()) continue;
+                if (assetIsPlatformZip(jsonString(asset, "name"))) {
+                    considerAsset(asset);
+                    break;
+                }
+            }
+        }
+        if (!info_.assetName.isEmpty()) {
+            for (const auto& asset : *assets) {
+                if (!asset.is_object()) continue;
+                if (jsonString(asset, "name") == info_.assetName + QStringLiteral(".sha256")) {
+                    info_.sha256Url = jsonString(asset, "browser_download_url");
+                    break;
+                }
+            }
+        }
+    }
+
+    if (compareVersions(bestVersion, currentVersion()) > 0) {
+        info_.state = UpdateInfo::State::UpdateAvailable;
+        info_.message = QStringLiteral("Versi %1 tersedia di GitHub Releases.").arg(tag);
+        if (info_.assetUrl.isEmpty())
+            info_.message += QStringLiteral(" Paket macOS belum tersedia untuk rilis ini.");
+    } else {
+        info_.state = UpdateInfo::State::UpToDate;
+        info_.message = QStringLiteral("RONA v%1 adalah versi terbaru.").arg(currentVersion());
+    }
+    finish(info_);
+}
+
+void UpdateChecker::onCommitResponse(int status, const QByteArray& body) {
     if (!active_) return;
 
     if (status >= 200 && status < 300) {

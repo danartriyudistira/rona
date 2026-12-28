@@ -444,6 +444,21 @@ maupun dock. Model data Timeline, format project v3, dan API internalnya tetap d
 agar project lama tetap aman dibuka; aktivasi kembali menunggu diskusi dan evaluasi
 fitur-fitur sebelumnya.
 
+## Update aplikasi (macOS, in-app — v0.2.2)
+
+- Saat start, splash memeriksa **GitHub Releases** terbaru. Jika ada versi lebih baru,
+  kartu update menampilkan tombol **Update Sekarang** (atau **Buka Repo**).
+- Menu **Help > Check for Updates...** menjalankan pemeriksaan yang sama kapan saja,
+  menampilkan versi terbaru + catatan rilis, lalu tombol **Update Sekarang**.
+- Alur update otomatis (tanpa instal ulang): download ZIP rilis → verifikasi **SHA-256**
+  → ekstrak → verifikasi `codesign` + versi `Info.plist` → ganti `Rona.app` secara atomik
+  lewat helper lalu restart. Jika gagal, helper me-rollback `Rona.app` lama.
+- Pengaturan (`preferences.json`, `themes.json`), project (`Documents/Rona`), dan cache
+  tidak berada di dalam bundle sehingga tidak terhapus saat update. Update dibatalkan bila
+  folder aplikasi tidak bisa ditulis, checksum tidak cocok, atau paket tidak lengkap.
+- Build/rilis macOS saat ini ad-hoc signed; update dari dalam app tetap memverifikasi
+  signature paket. Windows in-app updater menyusul (lihat `docs/windows-parity-v0.2.1.md`).
+
 ## MIDI Clip Editor: seleksi & pindah note
 
 - **Click-drag di area kosong piano roll** untuk membuat marquee selection (bekerja di mode

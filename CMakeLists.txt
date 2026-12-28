@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(rona VERSION 0.2.1 LANGUAGES C CXX)
+project(rona VERSION 0.2.2 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -195,6 +195,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/rona/platform/spout_sender.h
     src/rona/platform/update_checker.cpp
     src/rona/platform/update_checker.h
+    src/rona/platform/update_installer.cpp
+    src/rona/platform/update_installer.h
     src/rona/platform/vst_host.cpp
     src/rona/platform/vst_host.h
     src/rona/engine/mix_state.h

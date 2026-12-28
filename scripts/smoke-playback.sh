@@ -20,8 +20,8 @@ cleanup() {
 }
 trap cleanup EXIT
 if [ ! -x "$BIN" ]; then echo "smoke-playback: missing binary $BIN" >&2; exit 2; fi
-(cd / && RONA_CACHE_DIR="$CACHE" RONA_MCP_PORT="$PORT" RONA_BOUNDARY_DEBUG=1 \
-  "$BIN" "$FIXTURE" > "$LOG" 2>&1) &
+(cd / && exec env APPDATA="$CACHE/appdata" RONA_CACHE_DIR="$CACHE" RONA_MCP_PORT="$PORT" \
+  RONA_BOUNDARY_DEBUG=1 "$BIN" "$FIXTURE" > "$LOG" 2>&1) &
 PID=$!
 python3 - "$PORT" "$SECS" "$CACHE" <<'PY'
 import json, os, socket, sys, time
@@ -47,6 +47,9 @@ else:
     print(json.dumps({"ok": False, "error": "MCP port did not open"}))
     sys.exit(1)
 time.sleep(0.8)  # let the fixture finish loading
+# Video frame telemetry comes from the Spout (Windows) / Syphon (macOS) output; enable it
+# explicitly with an isolated APPDATA so the smoke does not depend on user preferences.
+call({"method": "video.set_output", "enabled": True, "name": "Rona Smoke"})
 call({"method": "composition.launch_column", "column": 0})
 start = time.time()
 v0 = call({"method": "video.status"})
