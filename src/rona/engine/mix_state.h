@@ -25,6 +25,10 @@ struct LayerRuntime {
     /// `Composition::clips` by `clip_id` (placements may reference any pool clip, including
     /// one from another deck); Session launch resets this to 0.
     uint64_t placement_id = 0;
+    /// Clip-local start tick for the active Timeline placement (placement.offsetTick plus
+    /// local offset at seek/start). 0 for Session playback. Media playheads start from the
+    /// corresponding beat-derived seconds.
+    int64_t placement_clip_start_tick = 0;
     /// Instance playback key (G3.3): clip-derived for Session, placementId-based for Timeline.
     uint64_t instance_key = 0;
     uint64_t generation = 0;      ///< bumped on every trigger, so a retrigger restarts

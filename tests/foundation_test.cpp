@@ -2059,6 +2059,24 @@ TEST_CASE("TimelinePlayback transport: play, stop, seek, loop and Session overri
     CHECK_FALSE(playback.playing());
     CHECK(playback.tick() == 0);
     CHECK(playback.activePlacementIds().empty());
+    CHECK(timelineTicksToSeconds(1920, 120.0) == Catch::Approx(0.5));
+    CHECK(timelineTicksToSeconds(3840, 120.0) == Catch::Approx(1.0));
+    CHECK(timelineTicksToSeconds(1920, 60.0) == Catch::Approx(1.0));
+
+    // Without loop, the playhead clamps to timeline duration and pauses.
+    comp.timeline.loop = TimelineLoop{};
+    playback.configure(comp);
+    playback.seek(0);
+    playback.play();
+    events = playback.advanceTicks(30000.0);
+    CHECK_FALSE(playback.playing());
+    CHECK(playback.tick() == playback.durationTicks());
+    CHECK(playback.tick() == 11520);
+    bool endedStop = false;
+    for (const auto& e : events)
+        if (e.kind == TimelinePlaybackEvent::Kind::Stopped && e.placementId == 2)
+            endedStop = true;
+    CHECK(endedStop);
 }
 
 TEST_CASE("LayerRuntime resolves Timeline placement clips from composition pool") {

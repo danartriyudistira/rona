@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -25,6 +26,12 @@ inline constexpr double timelineTicksToBeat(int64_t ticks) {
 inline constexpr int64_t timelineBeatToTicks(double beat) {
     return static_cast<int64_t>(beat * static_cast<double>(kTimelinePpq) +
                                 (beat >= 0.0 ? 0.5 : -0.5));
+}
+
+/// Beat-linear mapping from Timeline ticks to media seconds at a given project BPM.
+inline double timelineTicksToSeconds(int64_t ticks, double bpm) {
+    if (!(bpm > 1.0) || !std::isfinite(bpm)) bpm = 120.0;
+    return timelineTicksToBeat(ticks) * 60.0 / bpm;
 }
 
 struct TimelineMarker {

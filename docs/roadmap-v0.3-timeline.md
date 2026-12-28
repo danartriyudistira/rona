@@ -574,10 +574,15 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   key), menandai override saat Session launch, dan menyediakan `timelinePlay()/stop()/
   seekTick()` untuk UI/MCP berikutnya. Proyek reset/open/undo menghentikan dan
   mengonfigurasi ulang playback.
+- **Offset `offsetTick` ke playhead media**: `LayerRuntime.placement_clip_start_tick`
+  dihitung dari `offsetTick + (event.tick - placement.startTick)` saat Started/seek;
+  `syncAudioEngine` menambahkan `timelineTicksToSeconds()` (beat-linear, mengikuti BPM) ke
+  `AudioClipSpec.position` untuk jalur media biasa, ClipGraph lane, cooked sidecar, dan
+  warped cache; jalur video non-engine memakai `playStart + offset` saat start seek.
 - **Test**: `TimelinePlayback transport...` dan `LayerRuntime resolves Timeline placement
-  clips...` di `tests/foundation_test.cpp`; suite **9132 assertions / 214 test cases**,
+  clips...` di `tests/foundation_test.cpp`; suite **9150 assertions / 215 test cases**,
   `ctest` 2/2, smoke release lulus.
 - **Belum untuk M2 penuh**: eksekusi boundary Timeline di audio callback sample-accurate
-  (saat ini mengikuti delta master beat per tick), offset/trim `offsetTick` ke playhead
-  sumber audio/video, loop-extend media di dalam placement, dan scrub UI.
+  (saat ini mengikuti delta master beat per tick), loop-extend media di dalam placement,
+  dan scrub UI.
 

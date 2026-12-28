@@ -7566,6 +7566,7 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
             rt.active_deck = nowActive ? comp_.current_deck : render::kNoActiveDeck;
             rt.clip_id = st.activeClipId;
             rt.placement_id = 0; // Session launch/stop takes ownership of the layer
+            rt.placement_clip_start_tick = 0;
             rt.instance_key = core::sessionClipInstanceKey(st.activeClipId);
             rt.generation = st.generation;
             rt.active_since = time_;
@@ -7685,6 +7686,14 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
             rt.active_deck = column ? comp_.current_deck : render::kNoActiveDeck;
             rt.clip_id = ev.clipId;
             rt.placement_id = ev.placementId;
+            int64_t clipStartTick = 0;
+            for (const core::Placement& placement : comp_.timeline.placements) {
+                if (placement.id != ev.placementId) continue;
+                clipStartTick = placement.offsetTick +
+                                std::max<int64_t>(0, ev.tick - placement.startTick);
+                break;
+            }
+            rt.placement_clip_start_tick = clipStartTick;
             rt.instance_key = core::placementInstanceKey(ev.placementId);
             rt.queued.reset();
             rt.queuedClear = false;
@@ -7696,6 +7705,7 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
         } else if (ev.kind == core::TimelinePlaybackEvent::Kind::Stopped) {
             if (rt.placement_id != ev.placementId) continue; // Session override/newer placement won
             rt.placement_id = 0;
+            rt.placement_clip_start_tick = 0;
             rt.active.reset();
             rt.active_deck = render::kNoActiveDeck;
             rt.clip_id = 0;
@@ -10733,6 +10743,7 @@ void MainWindow::syncAudioEngine() {
         const std::vector<core::ClipGraphAudioLane>* graphAudioLanes = nullptr;
         float layerGainAudio = 1.0f;
         float layerGainPan = 0.0f;
+        int64_t timelineClipStartTick = 0; ///< Timeline offsetTick/local start (0 = Session)
     };
     std::vector<Pending> pending;   // clips that need stretching
     std::vector<Pending> active;    // every active output clip, for the diagnostic log
@@ -10834,6 +10845,8 @@ void MainWindow::syncAudioEngine() {
                 entry.routeToLayerFx = layerHasActiveFx;
                 entry.directOutputPair = directPair;
                 entry.cookedAudioPath = cookedAudioPath;
+                entry.timelineClipStartTick =
+                    rt.placement_id != 0 ? rt.placement_clip_start_tick : 0;
                 pending.push_back(std::move(entry));
             }
             if (!core::isPureMidiClipSource(slot->source) &&
@@ -10873,6 +10886,8 @@ void MainWindow::syncAudioEngine() {
                  entry.graphAudioLanes = hasGraphAudio ? &graphAudioLanes : nullptr;
                  entry.layerGainAudio = gain.audio;
                  entry.layerGainPan = gain.pan;
+                 entry.timelineClipStartTick =
+                     rt.placement_id != 0 ? rt.placement_clip_start_tick : 0;
                  pending.push_back(std::move(entry));
             }
         }
@@ -11316,6 +11331,10 @@ void MainWindow::syncAudioEngine() {
     }
 
     const double observedAt = render::AudioEngine::nowSeconds();
+    auto timelineOffsetSecondsForTick = [this](int64_t tick) {
+        return tick > 0 ? core::timelineTicksToSeconds(tick, static_cast<double>(comp_.bpm))
+                        : 0.0;
+    };
     const bool transportPaused = transportPaused_;
     std::vector<render::AudioClipSpec> specs;
     specs.reserve(pending.size() + 4);
@@ -11339,6 +11358,7 @@ void MainWindow::syncAudioEngine() {
         if (policy.transport_mode == syntetika::media::kTransportManual) spec.rate = 0.0f;
         if (policy.direction == 2 || transportPaused) spec.rate = 0.0f;
         spec.position = syntetika::media::playStartSeconds(policy, duration);
+        const double timelineOffset = timelineOffsetSecondsForTick(item.timelineClipStartTick);
         spec.in = syntetika::media::trimInSeconds(policy, duration);
         spec.out = policy.out_point > 0.0f ? static_cast<double>(policy.out_point) : 0.0;
         spec.direction = policy.direction == 1 ? -1 : 1;
@@ -11389,6 +11409,11 @@ void MainWindow::syncAudioEngine() {
                 spec.position = std::clamp(spec.position, spec.in, spec.out);
             }
         }
+        if (!warped && timelineOffset > 0.0) {
+            const double maxPos = spec.out > 0.0 ? spec.out : std::max(spec.in, duration);
+            spec.position = std::clamp(spec.position + timelineOffset, spec.in,
+                                       std::max(spec.in, maxPos));
+        }
         if (warped) {
             spec.warpEnabled = true;
             spec.warpMode = edit.warp_mode.empty() ? "stretch" : edit.warp_mode;
@@ -11406,10 +11431,11 @@ void MainWindow::syncAudioEngine() {
                             : 1.0f;
             spec.in = 0.0;
             spec.out = playBeats * 60.0 / spec.projectBpm;
-            const double startSource = syntetika::media::playStartSeconds(policy, duration);
+            const double startSource =
+                syntetika::media::playStartSeconds(policy, duration) + timelineOffset;
             const double cacheStart = core::audioWarpCacheSecondsAtSource(
                 edit.warp_markers, spec.warpPlayStart, spec.warpPlayEnd, spec.projectBpm,
-                startSource, 48000.0);
+                std::clamp(startSource, 0.0, std::max(0.0, duration)), 48000.0);
             spec.position = std::clamp(cacheStart, 0.0, spec.out);
             spec.pitch = 1.0f; // clip pitch is baked into the warp cache
         }
@@ -11432,7 +11458,7 @@ void MainWindow::syncAudioEngine() {
             spec.generation = item.generation;
             spec.path = item.cookedAudioPath;
             spec.directPcm = true;
-            spec.position = 0.0;
+            spec.position = timelineOffsetSecondsForTick(item.timelineClipStartTick);
             spec.in = 0.0;
             spec.out = 0.0;
             spec.rate = 1.0f;
@@ -11492,6 +11518,16 @@ void MainWindow::syncAudioEngine() {
         spec.observedAt = observedAt;
         spec.in = item.clip->in_point >= 0.0f ? item.clip->in_point : 0.0;
         spec.out = item.clip->out_point > 0.0f ? item.clip->out_point : 0.0;
+        if (item.timelineClipStartTick > 0 && !core::audioWarpValid(item.clip->audio_edit)) {
+            const double timelineOffset =
+                timelineOffsetSecondsForTick(item.timelineClipStartTick);
+            const double maxPos =
+                spec.out > 0.0
+                    ? spec.out
+                    : std::max(spec.in, item.clip->media_secs.value_or(0.0));
+            spec.position = std::clamp(spec.position + timelineOffset, spec.in,
+                                       std::max(spec.in, maxPos));
+        }
         core::ClipAudioEdit syncedAudioEdit = item.clip->audio_edit;
         if (syncedAudioEdit.warp_markers.size() >= 2) {
             core::audioWarpSyncWindowToTrim(syncedAudioEdit);
@@ -11550,11 +11586,14 @@ void MainWindow::syncAudioEngine() {
                 // Start at the cue mapped through the warp markers into cache time. With no
                 // cue this is the start of the played window (trim In), legacy behavior.
                 {
-                    const double startSource = core::clipPlayStartSeconds(
-                        *item.clip, item.clip->media_secs.value_or(0.0));
+                    const double duration = item.clip->media_secs.value_or(0.0);
+                    const double startSource = core::clipPlayStartSeconds(*item.clip, duration) +
+                                               timelineOffsetSecondsForTick(
+                                                   item.timelineClipStartTick);
                     const double cacheStart = core::audioWarpCacheSecondsAtSource(
                         edit.warp_markers, spec.warpPlayStart, spec.warpPlayEnd,
-                        spec.projectBpm, startSource, 48000.0);
+                        spec.projectBpm, std::clamp(startSource, 0.0, std::max(0.0, duration)),
+                        48000.0);
                     spec.position = std::clamp(cacheStart, 0.0, spec.out);
                 }
                 spec.pitch = 1.0f; // clip pitch is baked into the warp cache
@@ -12388,9 +12427,25 @@ void MainWindow::enforceUiTransport() {
         // Only plain untrimmed loops can skip the boundary logic entirely.
         const bool hasCustomTrim = (in > 0.015) || (out < duration - 0.04);
         // Playback start/cue: trigger starts here, independent from the In/Out trim loop.
+        // Timeline placements offset the start by their current clip-local tick.
         const double start =
             std::clamp(core::clipPlayStartSeconds(*entry.clip, duration), in, out);
-        const bool hasCustomStart = std::fabs(start - in) > 0.015;
+        const double timelineOffsetSec = [&] {
+            int64_t startTick = 0;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                if (entry.layer >= 0 &&
+                    entry.layer < static_cast<int>(mix_.layers.size()) && !entry.preview) {
+                    const auto& candidate = mix_.layers[static_cast<size_t>(entry.layer)];
+                    if (candidate.placement_id != 0 && candidate.clip_id == entry.clip->id)
+                        startTick = candidate.placement_clip_start_tick;
+                }
+            }
+            if (startTick <= 0) return 0.0;
+            return core::timelineTicksToSeconds(startTick, bpm);
+        }();
+        const bool hasTimelineOffset = timelineOffsetSec > 0.001;
+        const bool hasCustomStart = std::fabs(start - in) > 0.015 || hasTimelineOffset;
         const bool nativeLoop = entry.clip->play_mode == core::PlayMode::Loop &&
                                 entry.clip->direction == 0 &&
                                 (entry.clip->transport_mode == 0 ||
@@ -12473,7 +12528,8 @@ void MainWindow::enforceUiTransport() {
         double effOut = out;
         if (const double span = beatLoopSpan(*entry.clip); span > 0.0)
             effOut = std::clamp(in + span, in + 0.05, out);
-        const double playStart = std::clamp(start, in, std::max(in, effOut));
+        const double playStart = std::clamp(
+            start + timelineOffsetSec, in, std::max(in, effOut));
 
         const bool manual =
             entry.clip->direction != 0 || entry.clip->play_mode == core::PlayMode::Bounce;
