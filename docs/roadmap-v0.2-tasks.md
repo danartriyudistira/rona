@@ -612,7 +612,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   rollback bila gagal. `RONA_UPDATE_SMOKE=1` kini juga jalan di Windows (fake ZIP 9.9.9 +
   `.sha256` via `file://`, override `RONA_UPDATE_TEST_APP_DIR`) dan lulus `ok=1 staged=1`.
   Teks UI update dinetralkan untuk kedua platform. `src/rona.rc` numeric version
-  disamakan ke `0.2.6.0`. Sisa: build/upload `Rona-v0.2.6-win64.zip` + `.sha256` dan uji
+  disamakan ke `0.2.8.0`. Sisa: build/upload `Rona-v0.2.8-win64.zip` + `.sha256` dan uji
   manual end-to-end di DPI 100/125/150%.
 
 - **M4 core timeline editing (28 Des):** fungsi edit murni di `timeline.{h,cpp}` (snap, move,

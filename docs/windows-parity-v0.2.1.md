@@ -52,8 +52,8 @@ Perubahan bersama yang belum ada di build Windows rilis lama:
 | Demo assets | `media/demo/` (audio/video HAP/glTF/image/svg) harus ada di `resources/demo/` dalam paket Windows. Jangan menaruh folder demo di luar folder app. |
 | ffmpeg | `HapConvertJob::ffmpegExecutable()` cross-platform: Windows mencari `ffmpeg.exe` di `Contents/MacOS`/`resources`/PATH; pastikan `ffmpeg.exe` + `ffprobe.exe` bundled di folder `rona.exe`. Pesan error OptimizeJob/CookJob sudah netral. |
 | Fixture smoke | `tests/fixtures/smoke-playback.rona` sudah dikembalikan; `scripts/smoke-playback.sh` / `smoke-release.ps1` harus bisa menjalankannya. |
-| Version | Versi saat ini `0.2.6`: CMake `project(rona VERSION 0.2.6)`, `src/rona.rc` `FileVersion`/`ProductVersion` `0.2.6` (numeric `0,2,6,0`), `update_checker` fallback `0.2.6`, `scripts/package-release.ps1` default `0.2.6`. Pastikan resource `.rc` Windows ikut ter-update. |
-| Release asset | Rebuild `Rona-v0.2.6-win64.zip` + `.sha256`, upload ke release `v0.2.6` dan update release notes Windows agar sejajar dengan catatan macOS. |
+| Version | Versi saat ini `0.2.8`: CMake `project(rona VERSION 0.2.8)`, `src/rona.rc` `FileVersion`/`ProductVersion` `0.2.8` (numeric `0,2,8,0`), `update_checker` fallback `0.2.8`, `scripts/package-release.ps1` default `0.2.8`. Pastikan resource `.rc` Windows ikut ter-update. |
+| Release asset | Rebuild `Rona-v0.2.8-win64.zip` + `.sha256`, upload ke release `v0.2.8` dan update release notes Windows agar sejajar dengan catatan macOS. |
 
 ## 3. Perbedaan platform yang perlu dicek visual di Windows
 
@@ -136,8 +136,8 @@ Implementasi Windows (sudah ada di `main`):
   lewat `RONA_UPDATE_TEST_APP_DIR`, lalu memverifikasi hasil staging (`ok=1 staged=1`).
 
 Yang masih perlu dilakukan divisi Windows:
-- Build & upload `Rona-v0.2.6-win64.zip` + `.sha256` ke GitHub Release yang sama (aset
-  Windows belum ada di rilis v0.2.2-v0.2.6).
+- Build & upload `Rona-v0.2.8-win64.zip` + `.sha256` ke GitHub Release yang sama (aset
+  Windows belum ada di rilis v0.2.2-v0.2.8).
 - Uji manual **Help > Check for Updates...** dan tombol **Update Sekarang** di splash/About
   pada DPI 100/125/150%, termasuk skenario gagal (folder tidak writable, checksum salah,
   versi tidak cocok) untuk memastikan rollback.
@@ -151,5 +151,5 @@ Yang masih perlu dilakukan divisi Windows:
   dan panel MIDI Clip disembunyikan. Saat on, `midiClipDock_` dipaksa docked di
   `LeftDockWidgetArea` dan di-tabify dengan `clipDock_` (rollback layout floating/terlepas).
 - Windows: sinkronkan perubahan ini (shared code di `main_window.cpp`), rebuild ZIP
-  `Rona-v0.2.6-win64.zip` + updater helper; uji toggle MIDI DAW dan layout lama.
+  `Rona-v0.2.8-win64.zip` + updater helper; uji toggle MIDI DAW dan layout lama.
 
