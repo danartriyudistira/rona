@@ -5673,27 +5673,45 @@ private:
         auto styleLabel = [](QLabel* label) {
             ui::applyStoredStyle(label, QStringLiteral("color:#8E8E93;font-size:10px;"));
         };
+        // Camera and light numeric controls share the Clip-panel-style slider row (drag
+        // to adjust, double-click to type, right-click to reset) so both 3D editors feel
+        // the same; a drag is grouped into one undo step.
+        auto makeSlider = [this](double minV, double maxV, double defaultValue, double value,
+                                 std::function<void(double)> onChange) {
+            auto* slider = new ParamSlider(this, minV, maxV, value, defaultValue,
+                                           std::move(onChange));
+            slider->setObjectName(QStringLiteral("scene3dParamSlider"));
+            slider->setOnDragBegin([this] {
+                if (cb_.editGroup) cb_.editGroup(true);
+            });
+            slider->setOnDragEnd([this] {
+                if (cb_.editGroup) cb_.editGroup(false);
+                scheduleRefresh(0);
+            });
+            return slider;
+        };
+        (void)makeSpin;
         if (mode_ == Mode::Camera) {
             auto* fovLabel = new QLabel(QStringLiteral("Field of View"), this);
             styleLabel(fovLabel);
-            fovSpin_ = makeSpin(10.0, 120.0, 1.0, 1, QStringLiteral(" deg"));
-            connect(fovSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                    [this](double value) { setParamNumber("fov", value); });
-            form->addRow(fovLabel, fovSpin_);
+            fovSlider_ = makeSlider(
+                10.0, 120.0, 45.0, editorJsonFloat(params_, "fov", 45.0f),
+                [this](double value) { setParamNumber("fov", value); });
+            form->addRow(fovLabel, fovSlider_);
 
             auto* nearLabel = new QLabel(QStringLiteral("Near Clip"), this);
             styleLabel(nearLabel);
-            nearSpin_ = makeSpin(0.01, 5.0, 0.05, 2);
-            connect(nearSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                    [this](double value) { setParamNumber("near_z", value); });
-            form->addRow(nearLabel, nearSpin_);
+            nearSlider_ = makeSlider(
+                0.01, 5.0, 0.1, editorJsonFloat(params_, "near_z", 0.1f),
+                [this](double value) { setParamNumber("near_z", value); });
+            form->addRow(nearLabel, nearSlider_);
 
             auto* farLabel = new QLabel(QStringLiteral("Far Clip"), this);
             styleLabel(farLabel);
-            farSpin_ = makeSpin(1.0, 300.0, 1.0, 1);
-            connect(farSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                    [this](double value) { setParamNumber("far_z", value); });
-            form->addRow(farLabel, farSpin_);
+            farSlider_ = makeSlider(
+                1.0, 300.0, 100.0, editorJsonFloat(params_, "far_z", 100.0f),
+                [this](double value) { setParamNumber("far_z", value); });
+            form->addRow(farLabel, farSlider_);
 
             auto* reset = new QPushButton(QStringLiteral("Look at Origin"), this);
             connect(reset, &QPushButton::clicked, this, [this] {
@@ -5722,31 +5740,31 @@ private:
 
             auto* intensityLabel = new QLabel(QStringLiteral("Intensity"), this);
             styleLabel(intensityLabel);
-            intensitySpin_ = makeSpin(0.0, 8.0, 0.1, 2);
-            connect(intensitySpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                    [this](double value) { setParamNumber("intensity", value); });
-            form->addRow(intensityLabel, intensitySpin_);
+            intensitySlider_ = makeSlider(
+                0.0, 8.0, 1.6, editorJsonFloat(params_, "intensity", 1.6f),
+                [this](double value) { setParamNumber("intensity", value); });
+            form->addRow(intensityLabel, intensitySlider_);
 
             auto* rangeLabel = new QLabel(QStringLiteral("Range"), this);
             styleLabel(rangeLabel);
-            rangeSpin_ = makeSpin(0.25, 40.0, 0.1, 2);
-            connect(rangeSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                    [this](double value) { setParamNumber("range", value); });
-            form->addRow(rangeLabel, rangeSpin_);
+            rangeSlider_ = makeSlider(
+                0.25, 40.0, 12.0, editorJsonFloat(params_, "range", 12.0f),
+                [this](double value) { setParamNumber("range", value); });
+            form->addRow(rangeLabel, rangeSlider_);
 
             auto* coneInnerLabel = new QLabel(QStringLiteral("Spot Inner"), this);
             styleLabel(coneInnerLabel);
-            coneInnerSpin_ = makeSpin(1.0, 85.0, 1.0, 1, QStringLiteral(" deg"));
-            connect(coneInnerSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                    [this](double value) { setParamNumber("cone_inner", value); });
-            form->addRow(coneInnerLabel, coneInnerSpin_);
+            coneInnerSlider_ = makeSlider(
+                1.0, 85.0, 24.0, editorJsonFloat(params_, "cone_inner", 24.0f),
+                [this](double value) { setParamNumber("cone_inner", value); });
+            form->addRow(coneInnerLabel, coneInnerSlider_);
 
             auto* coneOuterLabel = new QLabel(QStringLiteral("Spot Outer"), this);
             styleLabel(coneOuterLabel);
-            coneOuterSpin_ = makeSpin(2.0, 89.0, 1.0, 1, QStringLiteral(" deg"));
-            connect(coneOuterSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                    [this](double value) { setParamNumber("cone_outer", value); });
-            form->addRow(coneOuterLabel, coneOuterSpin_);
+            coneOuterSlider_ = makeSlider(
+                2.0, 89.0, 40.0, editorJsonFloat(params_, "cone_outer", 40.0f),
+                [this](double value) { setParamNumber("cone_outer", value); });
+            form->addRow(coneOuterLabel, coneOuterSlider_);
 
             shadowCheck_ = new QCheckBox(QStringLiteral("Cast Shadow"), this);
             connect(shadowCheck_, &QCheckBox::toggled, this, [this](bool on) {
@@ -5801,9 +5819,10 @@ private:
     void syncControls() {
         syncingControls_ = true;
         if (mode_ == Mode::Camera) {
-            if (fovSpin_) fovSpin_->setValue(editorJsonFloat(params_, "fov", 45.0f));
-            if (nearSpin_) nearSpin_->setValue(editorJsonFloat(params_, "near_z", 0.1f));
-            if (farSpin_) farSpin_->setValue(editorJsonFloat(params_, "far_z", 100.0f));
+            if (fovSlider_) fovSlider_->setValue(editorJsonFloat(params_, "fov", 45.0f), false);
+            if (nearSlider_)
+                nearSlider_->setValue(editorJsonFloat(params_, "near_z", 0.1f), false);
+            if (farSlider_) farSlider_->setValue(editorJsonFloat(params_, "far_z", 100.0f), false);
         } else {
             const QString type = QString::fromStdString(
                 editorJsonString(params_, "type", "directional"));
@@ -5811,16 +5830,19 @@ private:
                 const int idx = typeCombo_->findText(type);
                 if (idx >= 0) typeCombo_->setCurrentIndex(idx);
             }
-            if (intensitySpin_) intensitySpin_->setValue(editorJsonFloat(params_, "intensity", 1.6f));
-            if (rangeSpin_) rangeSpin_->setValue(editorJsonFloat(params_, "range", 12.0f));
-            if (coneInnerSpin_) coneInnerSpin_->setValue(editorJsonFloat(params_, "cone_inner", 24.0f));
-            if (coneOuterSpin_) coneOuterSpin_->setValue(editorJsonFloat(params_, "cone_outer", 40.0f));
+            if (intensitySlider_)
+                intensitySlider_->setValue(editorJsonFloat(params_, "intensity", 1.6f), false);
+            if (rangeSlider_) rangeSlider_->setValue(editorJsonFloat(params_, "range", 12.0f), false);
+            if (coneInnerSlider_)
+                coneInnerSlider_->setValue(editorJsonFloat(params_, "cone_inner", 24.0f), false);
+            if (coneOuterSlider_)
+                coneOuterSlider_->setValue(editorJsonFloat(params_, "cone_outer", 40.0f), false);
             if (shadowCheck_) shadowCheck_->setChecked(editorJsonBool(params_, "cast_shadow", true));
             const bool positional = type == QStringLiteral("point") || type == QStringLiteral("spot");
             const bool spot = type == QStringLiteral("spot");
-            if (rangeSpin_) rangeSpin_->setEnabled(positional);
-            if (coneInnerSpin_) coneInnerSpin_->setEnabled(spot);
-            if (coneOuterSpin_) coneOuterSpin_->setEnabled(spot);
+            if (rangeSlider_) rangeSlider_->setEnabled(positional);
+            if (coneInnerSlider_) coneInnerSlider_->setEnabled(spot);
+            if (coneOuterSlider_) coneOuterSlider_->setEnabled(spot);
             if (aimButton_) aimButton_->setEnabled(type == QStringLiteral("directional") || spot);
             if (shadowCheck_) shadowCheck_->setEnabled(type != QStringLiteral("ambient"));
         }
@@ -6173,14 +6195,14 @@ private:
     QPointF dragStart_;
     core::json dragBase_;
     bool syncingControls_ = false;
-    QDoubleSpinBox* fovSpin_ = nullptr;
-    QDoubleSpinBox* nearSpin_ = nullptr;
-    QDoubleSpinBox* farSpin_ = nullptr;
+    ParamSlider* fovSlider_ = nullptr;
+    ParamSlider* nearSlider_ = nullptr;
+    ParamSlider* farSlider_ = nullptr;
     QComboBox* typeCombo_ = nullptr;
-    QDoubleSpinBox* intensitySpin_ = nullptr;
-    QDoubleSpinBox* rangeSpin_ = nullptr;
-    QDoubleSpinBox* coneInnerSpin_ = nullptr;
-    QDoubleSpinBox* coneOuterSpin_ = nullptr;
+    ParamSlider* intensitySlider_ = nullptr;
+    ParamSlider* rangeSlider_ = nullptr;
+    ParamSlider* coneInnerSlider_ = nullptr;
+    ParamSlider* coneOuterSlider_ = nullptr;
     QCheckBox* shadowCheck_ = nullptr;
     QPushButton* aimButton_ = nullptr;
 };

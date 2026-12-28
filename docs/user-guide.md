@@ -186,8 +186,10 @@ Editing scene 3D interaktif di Node Editor:
   plus kontrol Field of View / Near / Far dan tombol **Look at Origin**. Semua perubahan
   mengubah parameter node secara live dan tercatat sebagai satu langkah undo per gesture.
 - **Open Light Editor...** (tombol di Clip panel atau klik kanan node `light3d` di Node Editor)
-  membuka editor lighting interaktif: atur Type, Intensity, Range, Spot Inner/Outer, Shadow,
-  dan Aim at Origin. Untuk light bertipe **spot** (dan point), **klik kanan + drag** di preview
+  membuka editor lighting interaktif dengan kontrol slider seperti panel Clip (drag untuk
+  ubah nilai, double-click untuk ketik angka, klik kanan untuk reset): **Intensity**, **Range**,
+  **Spot Inner/Outer**, plus Type, Shadow, dan Aim at Origin. Untuk light bertipe **spot**
+  (dan point), **klik kanan + drag** di preview
   menggeser lokasi light sejajar bidang pandang (pan lokasi, arah cone tetap) seperti
   memindahkan camera pada 3D Camera View; drag kiri mengorbit posisi light, Shift+drag
   mengarahkan spot, wheel mengatur intensity (Ctrl: range).

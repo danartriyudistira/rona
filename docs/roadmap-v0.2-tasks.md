@@ -516,3 +516,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   (pan lokasi, arah `dir_*` tetap) — analog camera pan di 3D Camera View; drag kiri tetap
   orbit, Shift+drag spot tetap aim.
 
+- **Light/Camera editor slider controls (28 Des):** kontrol numerik 3D Camera View (FOV,
+  Near, Far) dan 3D Light Editor (Intensity, Range, Spot Inner/Outer) kini memakai
+  `ParamSlider` seperti panel Clip — cukup drag slider untuk Intensity (angka live, double-click
+  untuk ketik, klik kanan reset) dan satu gesture drag = satu langkah undo. Wheel/Ctrl+wheel
+  tetap bisa mengubah Intensity/Range dan tersinkron dengan slider.
+
