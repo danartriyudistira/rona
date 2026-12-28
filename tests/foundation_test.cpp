@@ -2083,6 +2083,57 @@ TEST_CASE("TimelinePlayback transport: play, stop, seek, loop and Session overri
         if (e.kind == TimelinePlaybackEvent::Kind::Stopped && e.placementId == 2)
             endedStop = true;
     CHECK(endedStop);
+
+    // Scrub holds the song clock during a ruler drag, follows the active placement set at
+    // each tick, and restores the pre-scrub playing state on release.
+    playback.configure(comp);
+    playback.seek(0);
+    playback.play();
+    playback.advanceTicks(480.0);
+    CHECK(playback.playing());
+    playback.beginScrub();
+    CHECK(playback.scrubbing());
+    CHECK_FALSE(playback.playing());
+    auto scrubEvents = playback.scrubTo(2400);
+    CHECK(playback.tick() == 2400);
+    CHECK(playback.snapshot().songTick == 2400);
+    REQUIRE(playback.snapshot().active.size() == 1);
+    CHECK(playback.snapshot().active[0].placementId == 1);
+    CHECK(playback.snapshot().active[0].localTick == 2400);
+    CHECK_FALSE(scrubEvents.empty());
+    // Dragging further re-seats placement 1 -> 2 at the boundary.
+    scrubEvents = playback.scrubTo(5000);
+    bool scrubStopped1 = false, scrubStarted2 = false;
+    for (const auto& e : scrubEvents) {
+        if (e.kind == TimelinePlaybackEvent::Kind::Stopped && e.placementId == 1)
+            scrubStopped1 = true;
+        if (e.kind == TimelinePlaybackEvent::Kind::Started && e.placementId == 2) {
+            scrubStarted2 = true;
+            CHECK(e.tick == 5000);
+        }
+    }
+    CHECK(scrubStopped1);
+    CHECK(scrubStarted2);
+    CHECK(playback.tick() == 5000);
+    CHECK(playback.snapshot().active.size() == 1);
+    CHECK(playback.snapshot().active[0].placementId == 2);
+    CHECK(playback.snapshot().active[0].localTick == 5000 - 3840);
+    // Advancing while scrubbing is a no-op: the clock is held.
+    playback.advanceTicks(500.0);
+    CHECK(playback.tick() == 5000);
+    playback.endScrub();
+    CHECK_FALSE(playback.scrubbing());
+    CHECK(playback.playing());
+    playback.advanceTicks(100.0);
+    CHECK(playback.tick() == 5100);
+    // Scrubbing while stopped must not start playback on release.
+    playback.stop();
+    CHECK_FALSE(playback.playing());
+    playback.beginScrub();
+    playback.scrubTo(960);
+    playback.endScrub();
+    CHECK_FALSE(playback.playing());
+    CHECK(playback.tick() == 960);
 }
 
 TEST_CASE("TransportScheduler carries Timeline boundary identity and sample offsets") {

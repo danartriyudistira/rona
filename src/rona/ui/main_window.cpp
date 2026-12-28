@@ -4904,7 +4904,10 @@ void MainWindow::buildUi() {
     if (kTimelineFeatureEnabled) {
         timelinePanel_ = new TimelinePanel(this);
         timelinePanel_->setObjectName(QStringLiteral("timelinePanel"));
-        timelinePanel_->onSeek = [this](int64_t tick) { onTimelineSeek(tick); };
+        timelinePanel_->onScrubBegin = [this] { onTimelineScrubBegin(); };
+        timelinePanel_->onScrub = [this](int64_t tick) { onTimelineScrub(tick); };
+        timelinePanel_->onScrubEnd = [this](int64_t tick) { onTimelineScrubEnd(tick); };
+        timelinePanel_->onToggleTransport = [this] { onTimelineToggleTransport(); };
         timelinePanel_->onAddAtPlayhead = [this](int layerRow, int64_t tick) {
             onTimelineAddClip(layerRow, tick);
         };
@@ -7796,6 +7799,7 @@ void MainWindow::timelinePlay() {
         (void)anyLaunched;
     }
     if (changed) refreshGrid();
+    refreshTimelinePanel();
 }
 
 void MainWindow::timelineStop() {
@@ -7828,6 +7832,58 @@ void MainWindow::timelineSeekTick(int64_t tick) {
         auto& audio = render::AudioEngine::instance();
         if (audio.running()) audio.resyncTransport(beat);
         applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
+        publishSchedulerQueueLocked();
+        if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
+    }
+    if (changed) refreshGrid();
+    refreshTimelinePanel();
+}
+
+void MainWindow::timelineScrubBegin() {
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    syncTimelinePlaybackConfigurationLocked();
+    timelinePlayback_.beginScrub();
+    timelinePlayheadTick_ = timelinePlayback_.tick();
+}
+
+void MainWindow::timelineScrubTick(int64_t tick) {
+    tick = std::max<int64_t>(0, tick);
+    bool changed = false;
+    bool triggeredNow = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        syncTimelinePlaybackConfigurationLocked();
+        const auto events = timelinePlayback_.scrubTo(tick);
+        timelinePlayheadTick_ = timelinePlayback_.tick();
+        const double beat = timelinePlayback_.beat();
+        clock_.setBeat(beat);
+        auto& audio = render::AudioEngine::instance();
+        if (audio.running()) audio.resyncTransport(beat);
+        applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
+        publishSchedulerQueueLocked();
+        if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
+    }
+    if (changed) refreshGrid();
+    if (timelinePanel_) timelinePanel_->setPlayheadTick(timelinePlayheadTick_);
+}
+
+void MainWindow::timelineScrubEnd(int64_t tick) {
+    tick = std::max<int64_t>(0, tick);
+    bool changed = false;
+    bool triggeredNow = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        syncTimelinePlaybackConfigurationLocked();
+        if (timelinePlayback_.tick() != tick) {
+            const auto events = timelinePlayback_.scrubTo(tick);
+            applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
+        }
+        timelinePlayback_.endScrub();
+        timelinePlayheadTick_ = timelinePlayback_.tick();
+        const double beat = timelinePlayback_.beat();
+        clock_.setBeat(beat);
+        auto& audio = render::AudioEngine::instance();
+        if (audio.running()) audio.resyncTransport(beat);
         publishSchedulerQueueLocked();
         if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
     }
@@ -16422,13 +16478,31 @@ void MainWindow::refreshTimelinePanel() {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         timelinePanel_->setComposition(comp_);
         timelinePanel_->setPlayheadTick(timelinePlayheadTick_);
+        timelinePanel_->setPlaying(timelinePlayback_.playing());
     }
 }
 
-void MainWindow::onTimelineSeek(int64_t tick) {
+void MainWindow::onTimelineScrubBegin() {
     if (!kTimelineFeatureEnabled) return;
-    timelineSeekTick(tick);
-    if (timelinePanel_) timelinePanel_->setPlayheadTick(timelinePlayheadTick_);
+    timelineScrubBegin();
+}
+
+void MainWindow::onTimelineScrub(int64_t tick) {
+    if (!kTimelineFeatureEnabled) return;
+    timelineScrubTick(tick);
+}
+
+void MainWindow::onTimelineScrubEnd(int64_t tick) {
+    if (!kTimelineFeatureEnabled) return;
+    timelineScrubEnd(tick);
+}
+
+void MainWindow::onTimelineToggleTransport() {
+    if (!kTimelineFeatureEnabled) return;
+    if (timelinePlayback_.playing())
+        timelineStop();
+    else
+        timelinePlay();
 }
 
 void MainWindow::onTimelineAddClip(int layerRow, int64_t tick) {

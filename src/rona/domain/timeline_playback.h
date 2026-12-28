@@ -201,6 +201,16 @@ public:
     /// Explicit transport jump; wraps into loop when enabled, emits Stopped/Started events.
     std::vector<TimelinePlaybackEvent> seek(int64_t tick);
 
+    /// Interactive scrub (Timeline ruler drag). `beginScrub()` holds the song clock and
+    /// remembers the playing state; `scrubTo(tick)` re-seats the active placement set at
+    /// that tick (clearing overrides, emitting Stopped/Started events so media seeks to the
+    /// local placement offset); `endScrub()` restores the pre-scrub playing state so
+    /// playback resumes from the last scrub tick without re-emitting Started events.
+    bool scrubbing() const { return scrubbing_; }
+    void beginScrub();
+    std::vector<TimelinePlaybackEvent> scrubTo(int64_t tick);
+    void endScrub();
+
     /// Advances the song by ticks/beats/frames while playing. Loop wraps emit Looped and
     /// reseed placements; without loop the playhead clamps to durationTicks() and pauses.
     std::vector<TimelinePlaybackEvent> advanceTicks(double deltaTicks, int* wrapped = nullptr);
@@ -218,6 +228,8 @@ private:
     SongClock clock_;
     TimelinePlayer player_;
     bool seeded_ = false;
+    bool scrubbing_ = false;
+    bool playBeforeScrub_ = false;
 };
 
 } // namespace rona::core

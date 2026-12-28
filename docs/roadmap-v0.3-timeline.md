@@ -591,9 +591,18 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   engine `clockMode` untuk media biasa/ClipGraph lane dan video transport `enforceUiTransport`
   memakai mode efektif yang sama, termasuk mode manual). Saat Session mengambil alih layer,
   `placement_loop` dibersihkan.
+- **Scrub UI + transport Timeline**: `TimelinePlayback::beginScrub()/scrubTo()/endScrub()`
+  menahan song clock selama drag, memindahkan active placement set sesuai `snapshot()` di
+  tiap tick (Stopped/Started events membawa offset lokal), dan mengembalikan status playing
+  sebelum scrub saat release. Panel Timeline (`timeline_panel.{h,cpp}`) sekarang mengubah
+  drag ruler menjadi scrub (press/move/release -> `onScrubBegin/onScrub/onScrubEnd`), punya
+  tombol Play/Stop (`onToggleTransport`) dan `Space` saat panel fokus; `MainWindow` menjembatani
+  `timelineScrubBegin()/timelineScrubTick()/timelineScrubEnd()` (resync master clock/audio,
+  apply events, refresh panel) dan `refreshTimelinePanel()` menyinkronkan status playing.
+  Semua UI tetap di belakang `kTimelineFeatureEnabled=false`.
 - **Test**: `TimelinePlayback transport...`, `TransportScheduler carries Timeline boundary...`,
   dan `LayerRuntime resolves Timeline placement clips...` di `tests/foundation_test.cpp`;
-  suite **9165 assertions / 216 test cases**, `ctest` 2/2, smoke release lulus.
-- **Belum untuk M2 penuh**: scrub UI dan sinkronisasi audio-block start untuk voice (event
-  boundary sudah sample-accurate; scene audio tetap di-publish per tick UI).
+  suite **9188 assertions / 216 test cases**, `ctest` 2/2, smoke release lulus.
+- **Belum untuk M2 penuh**: sinkronisasi audio-block start untuk voice (event boundary sudah
+  sample-accurate; scene audio tetap di-publish per tick UI).
 

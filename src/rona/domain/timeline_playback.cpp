@@ -402,7 +402,7 @@ void TimelinePlayback::setLoop(const TimelineLoop& loop) {
 }
 
 std::vector<TimelinePlaybackEvent> TimelinePlayback::play() {
-    if (clock_.playing()) return {};
+    if (scrubbing_ || clock_.playing()) return {};
     clock_.play();
     if (seeded_) return {};
     seeded_ = true;
@@ -420,6 +420,8 @@ std::vector<TimelinePlaybackEvent> TimelinePlayback::stop() {
     clock_.seekTick(resetTick);
     clock_.pause();
     seeded_ = false;
+    scrubbing_ = false;
+    playBeforeScrub_ = false;
     return events;
 }
 
@@ -427,6 +429,27 @@ std::vector<TimelinePlaybackEvent> TimelinePlayback::seek(int64_t tick) {
     clock_.seekTick(tick);
     seeded_ = true;
     return player_.seek(clock_.tick());
+}
+
+void TimelinePlayback::beginScrub() {
+    if (scrubbing_) return;
+    playBeforeScrub_ = clock_.playing();
+    if (clock_.playing()) clock_.pause();
+    scrubbing_ = true;
+}
+
+std::vector<TimelinePlaybackEvent> TimelinePlayback::scrubTo(int64_t tick) {
+    if (!scrubbing_) beginScrub();
+    clock_.seekTick(tick);
+    seeded_ = true;
+    return player_.seek(clock_.tick());
+}
+
+void TimelinePlayback::endScrub() {
+    if (!scrubbing_) return;
+    scrubbing_ = false;
+    if (playBeforeScrub_) clock_.play();
+    playBeforeScrub_ = false;
 }
 
 std::vector<TimelinePlaybackEvent> TimelinePlayback::advanceTicks(double deltaTicks, int* wrapped) {

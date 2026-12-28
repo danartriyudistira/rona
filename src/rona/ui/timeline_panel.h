@@ -2,7 +2,9 @@
 
 #include <QWidget>
 
+class QKeyEvent;
 class QLabel;
+class QPushButton;
 
 #include <cstdint>
 #include <functional>
@@ -27,6 +29,8 @@ public:
     /// Snapshot of the composition timeline to display (called after load/save/edits).
     void setComposition(const core::Composition& composition);
     void setPlayheadTick(int64_t tick);
+    void setPlaying(bool playing);
+    bool playing() const { return playing_; }
     int64_t playheadTick() const { return playheadTick_; }
     int64_t durationTicks() const;
     void setSelectedRow(int row);
@@ -35,8 +39,12 @@ public:
     double zoom() const { return pxPerTick_; }
     void fitToWidth();
 
-    /// User clicked the ruler at a snapped tick.
-    std::function<void(int64_t tick)> onSeek;
+    /// Ruler drag scrub: press begins, moves report snapped ticks, release ends.
+    std::function<void()> onScrubBegin;
+    std::function<void(int64_t tick)> onScrub;
+    std::function<void(int64_t tick)> onScrubEnd;
+    /// Toolbar Play/Stop button or Space while the Timeline panel has focus.
+    std::function<void()> onToggleTransport;
     /// Toolbar "Add at Playhead" or double-click on a row: add the selected Session clip.
     std::function<void(int layerRow, int64_t tick)> onAddAtPlayhead;
     /// A Session clip was dropped from the grid: (session layer, session column,
@@ -45,6 +53,9 @@ public:
 
     // Visual test hook: optional standalone capture target.
     QSize sizeHint() const override { return QSize(720, 220); }
+
+protected:
+    void keyPressEvent(QKeyEvent* event) override;
 
 private:
     friend class TimelineCanvas;
@@ -55,10 +66,14 @@ private:
         int color = 0;
     };
 
-    void seekFromCanvas(int64_t tick, bool notify);
+    void beginScrubFromCanvas(int64_t tick);
+    void continueScrubFromCanvas(int64_t tick);
+    void endScrubFromCanvas();
+    void toggleTransportFromCanvas();
     void addAtFromCanvas(int layerRow, int64_t tick);
     void dropClip(int sessionLayer, int sessionColumn, int row, int64_t tick);
     void refreshCaption();
+    void updatePlayButton();
 
     std::vector<LayerRow> rows_;
     std::vector<core::Placement> placements_;
@@ -68,8 +83,11 @@ private:
     uint64_t selectedPlacementId_ = 0;
     int selectedRow_ = 0;
     double pxPerTick_ = 0.03;
+    bool playing_ = false;
+    bool draggingPlayhead_ = false;
     TimelineCanvas* canvas_ = nullptr;
     QLabel* caption_ = nullptr;
+    QPushButton* playButton_ = nullptr;
 };
 
 } // namespace rona::ui

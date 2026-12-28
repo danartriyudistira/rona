@@ -176,10 +176,13 @@ private:
     void syncTimelinePlaybackConfigurationLocked();
     void applyTimelineEventsLocked(const std::vector<core::TimelinePlaybackEvent>& events,
                                    double beat, bool& changed, bool& triggeredNow);
-    /// Starts/Stops/seeks the composition Timeline through the shared master clock.
+    /// Starts/Stops/seeks/scrubs the composition Timeline through the shared master clock.
     void timelinePlay();
     void timelineStop();
     void timelineSeekTick(int64_t tick);
+    void timelineScrubBegin();
+    void timelineScrubTick(int64_t tick);
+    void timelineScrubEnd(int64_t tick);
     /// Manual Session launch on a layer takes over until the next Timeline boundary.
     void noteManualSessionOverrideLocked(int layer);
     /// Where a dragged panel dock/tab will land: tab with a target panel, split one side of
@@ -385,7 +388,10 @@ private:
     /// v0.3 M3 Timeline panel: refresh from comp_, seek transport, add selected clip at
     /// playhead, and accept Session cell drops from the grid.
     void refreshTimelinePanel();
-    void onTimelineSeek(int64_t tick);
+    void onTimelineScrubBegin();
+    void onTimelineScrub(int64_t tick);
+    void onTimelineScrubEnd(int64_t tick);
+    void onTimelineToggleTransport();
     void onTimelineAddClip(int layerRow, int64_t tick);
     void onTimelineDropClip(int sessionLayer, int sessionColumn, int layerRow, int64_t tick);
     void addClipToTimeline(int sessionLayer, int sessionColumn, int layerRow, int64_t tick);

@@ -6,6 +6,7 @@
 #include <QDropEvent>
 #include <QFontMetrics>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -47,12 +48,13 @@ public:
     explicit TimelineCanvas(TimelinePanel* owner) : QWidget(owner), owner_(owner) {
         setAcceptDrops(true);
         setMouseTracking(true);
+        setFocusPolicy(Qt::StrongFocus);
         setMinimumHeight(160);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         setCursor(Qt::PointingHandCursor);
         setToolTip(QStringLiteral(
-            "Timeline: klik ruler untuk seek, drag clip dari Session ke baris layer, "
-            "double-click baris untuk Add at Playhead, wheel untuk zoom."));
+            "Timeline: drag ruler untuk scrub playhead, Space play/stop, drag clip dari "
+            "Session ke baris layer, double-click baris untuk Add at Playhead, wheel untuk zoom."));
     }
 
 protected:
@@ -232,11 +234,12 @@ protected:
 
     void mousePressEvent(QMouseEvent* event) override {
         if (event->button() != Qt::LeftButton) return;
+        setFocus(Qt::MouseFocusReason);
         const QPointF pos = event->position();
         if (pos.y() < kRulerHeight) {
             if (pos.x() >= kGutterWidth) {
                 const int64_t tick = snapTick(xToTick(pos.x()));
-                owner_->seekFromCanvas(tick, true);
+                owner_->beginScrubFromCanvas(tick);
             }
             return;
         }
@@ -254,6 +257,38 @@ protected:
             }
             update();
         }
+    }
+
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (!owner_->draggingPlayhead_) {
+            QWidget::mouseMoveEvent(event);
+            return;
+        }
+        if (!(event->buttons() & Qt::LeftButton)) {
+            owner_->endScrubFromCanvas();
+            return;
+        }
+        const double x = std::max<double>(event->position().x(), kGutterWidth);
+        owner_->continueScrubFromCanvas(snapTick(xToTick(x)));
+        event->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && owner_->draggingPlayhead_) {
+            owner_->endScrubFromCanvas();
+            event->accept();
+            return;
+        }
+        QWidget::mouseReleaseEvent(event);
+    }
+
+    void keyPressEvent(QKeyEvent* event) override {
+        if (event->key() == Qt::Key_Space) {
+            owner_->toggleTransportFromCanvas();
+            event->accept();
+            return;
+        }
+        QWidget::keyPressEvent(event);
     }
 
     void mouseDoubleClickEvent(QMouseEvent* event) override {
@@ -334,6 +369,7 @@ private:
 };
 
 TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
+    setFocusPolicy(Qt::StrongFocus);
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(6, 4, 6, 4);
     root->setSpacing(4);
@@ -343,6 +379,9 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     caption_->setWordWrap(true);
     ui::applyStoredStyle(caption_, QStringLiteral("color:#8E8E93;font-size:10px;"));
     bar->addWidget(caption_, 1);
+    playButton_ = new QPushButton(QStringLiteral("Play"), this);
+    playButton_->setObjectName(QStringLiteral("timelinePlayStop"));
+    playButton_->setToolTip(QStringLiteral("Play/Stop Timeline (Space)"));
     auto* zoomOut = new QPushButton(QStringLiteral("-"), this);
     zoomOut->setFixedWidth(26);
     zoomOut->setToolTip(QStringLiteral("Zoom out timeline"));
@@ -355,6 +394,7 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     add->setObjectName(QStringLiteral("timelineAddAtPlayhead"));
     add->setToolTip(QStringLiteral(
         "Tambahkan clip Session yang sedang dipilih ke layer terpilih di posisi playhead"));
+    bar->addWidget(playButton_);
     bar->addWidget(zoomOut);
     bar->addWidget(zoomIn);
     bar->addWidget(fit);
@@ -363,6 +403,9 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     canvas_ = new TimelineCanvas(this);
     root->addWidget(canvas_, 1);
 
+    connect(playButton_, &QPushButton::clicked, this, [this] {
+        if (onToggleTransport) onToggleTransport();
+    });
     connect(zoomOut, &QPushButton::clicked, this, [this] { setZoom(pxPerTick_ / 1.25); });
     connect(zoomIn, &QPushButton::clicked, this, [this] { setZoom(pxPerTick_ * 1.25); });
     connect(fit, &QPushButton::clicked, this, [this] { fitToWidth(); });
@@ -370,7 +413,31 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
         if (onAddAtPlayhead) onAddAtPlayhead(selectedRow_, playheadTick_);
     });
     setContextMenuPolicy(Qt::NoContextMenu);
+    updatePlayButton();
     refreshCaption();
+}
+
+void TimelinePanel::keyPressEvent(QKeyEvent* event) {
+    if (event->key() == Qt::Key_Space) {
+        toggleTransportFromCanvas();
+        event->accept();
+        return;
+    }
+    QWidget::keyPressEvent(event);
+}
+
+void TimelinePanel::setPlaying(bool playing) {
+    if (playing_ == playing) return;
+    playing_ = playing;
+    updatePlayButton();
+    refreshCaption();
+}
+
+void TimelinePanel::updatePlayButton() {
+    if (!playButton_) return;
+    playButton_->setText(playing_ ? QStringLiteral("Stop") : QStringLiteral("Play"));
+    playButton_->setToolTip(playing_ ? QStringLiteral("Stop Timeline (Space)")
+                                     : QStringLiteral("Play Timeline (Space)"));
 }
 
 void TimelinePanel::setComposition(const core::Composition& composition) {
@@ -441,12 +508,33 @@ void TimelinePanel::fitToWidth() {
     setZoom(available / static_cast<double>(durationTicks()));
 }
 
-void TimelinePanel::seekFromCanvas(int64_t tick, bool notify) {
+void TimelinePanel::beginScrubFromCanvas(int64_t tick) {
+    draggingPlayhead_ = true;
     playheadTick_ = std::max<int64_t>(0, tick);
     selectedPlacementId_ = 0;
     if (canvas_) canvas_->update();
     refreshCaption();
-    if (notify && onSeek) onSeek(playheadTick_);
+    if (onScrubBegin) onScrubBegin();
+    if (onScrub) onScrub(playheadTick_);
+}
+
+void TimelinePanel::continueScrubFromCanvas(int64_t tick) {
+    tick = std::max<int64_t>(0, tick);
+    if (tick == playheadTick_) return;
+    playheadTick_ = tick;
+    if (canvas_) canvas_->update();
+    refreshCaption();
+    if (onScrub) onScrub(playheadTick_);
+}
+
+void TimelinePanel::endScrubFromCanvas() {
+    if (!draggingPlayhead_) return;
+    draggingPlayhead_ = false;
+    if (onScrubEnd) onScrubEnd(playheadTick_);
+}
+
+void TimelinePanel::toggleTransportFromCanvas() {
+    if (onToggleTransport) onToggleTransport();
 }
 
 void TimelinePanel::addAtFromCanvas(int layerRow, int64_t tick) {
@@ -465,10 +553,11 @@ void TimelinePanel::dropClip(int sessionLayer, int sessionColumn, int row, int64
 
 void TimelinePanel::refreshCaption() {
     if (!caption_) return;
-    caption_->setText(QStringLiteral("Timeline — %1 placement(s) · playhead bar %2 · %3")
+    caption_->setText(QStringLiteral("Timeline — %1 placement(s) · playhead bar %2 · %3 · %4")
                           .arg(placements_.size())
                           .arg(playheadTick_ / kBarTicks + 1)
-                          .arg(static_cast<int>(std::llround(pxPerTick_ * 1000.0))));
+                          .arg(static_cast<int>(std::llround(pxPerTick_ * 1000.0)))
+                          .arg(playing_ ? QStringLiteral("Play") : QStringLiteral("Stop")));
 }
 
 } // namespace rona::ui
