@@ -651,3 +651,8 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
 - **v0.2.7 — Safe Area Guide dihapus dari menu View:** toggle Safe Area tetap ada di menu
   klik kanan monitor Preview/Program (`PreviewDisplay`), tidak lagi di View.
 
+- **v0.2.7 — Edit menu dirapikan (28 Des):** menu **Edit** kini berisi **Undo**, **Redo**,
+  dan **Settings...** (shortcut `Ctrl+,`/Cmd+,; tombol toolbar Settings tidak lagi memegang
+  shortcut ganda). Item sistem macOS yang disuntikkan AppKit ke menu Edit (*Writing Tools*,
+  *Start Dictation*, *Emoji & Symbols*) dihapus otomatis saat menu dibuka.
+

@@ -2616,6 +2616,34 @@ void MainWindow::buildUi() {
     connect(redoAction_, &QAction::triggered, this, &MainWindow::redo);
     undoAction_->setEnabled(false);
     redoAction_->setEnabled(false);
+    editMenu->addSeparator();
+    auto* settingsAction = editMenu->addAction(QStringLiteral("Settings..."));
+    settingsAction->setObjectName(QStringLiteral("editSettingsAction"));
+    settingsAction->setShortcut(QKeySequence::Preferences);
+    connect(settingsAction, &QAction::triggered, this, &MainWindow::openPreferences);
+    // macOS AppKit injects "Writing Tools", "Start Dictation" and "Emoji & Symbols" into
+    // any menu titled "Edit". Strip those system items so Edit only contains RONA's own
+    // Undo / Redo / Settings actions.
+    auto stripSystemEditItems = [editMenu] {
+        if (!editMenu) return;
+        const QList<QAction*> actions = editMenu->actions();
+        for (QAction* act : actions) {
+            if (!act || act->objectName() == QLatin1String("editSettingsAction")) continue;
+            const QString text = act->text().trimmed().toLower();
+            if (text.contains(QStringLiteral("writing tools")) ||
+                text.contains(QStringLiteral("start dictation")) ||
+                text.contains(QStringLiteral("emoji"))) {
+                editMenu->removeAction(act);
+                act->deleteLater();
+            }
+        }
+    };
+    connect(editMenu, &QMenu::aboutToShow, editMenu, [stripSystemEditItems] {
+        stripSystemEditItems();
+        // AppKit may insert the system items lazily while opening the native menu.
+        QTimer::singleShot(0, stripSystemEditItems);
+    });
+    stripSystemEditItems();
 
     QMenu* layerMenu = menuBar()->addMenu(QStringLiteral("Layer"));
     auto* newLayerAction = layerMenu->addAction(QStringLiteral("New Layer"));
@@ -2945,7 +2973,6 @@ void MainWindow::buildUi() {
     auto* settingsButton = new QPushButton(QStringLiteral("Settings"), this);
     settingsButton->setToolTip(
         QStringLiteral("Audio, MIDI, content and plugin preferences (Ctrl+,)"));
-    settingsButton->setShortcut(QKeySequence(QStringLiteral("Ctrl+,")));
     connect(settingsButton, &QPushButton::clicked, this, &MainWindow::openPreferences);
     bar->addWidget(settingsButton);
 

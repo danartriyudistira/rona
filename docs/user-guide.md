@@ -449,10 +449,12 @@ fitur-fitur sebelumnya.
 
 ## Update aplikasi (in-app — macOS & Windows)
 
-> Catatan menu **View**: item **MIDI DAW**, **Studio mode**, dan **Safe Area Guide** sudah
-> dihapus dari menu View. MIDI DAW diatur lewat **Preferences > Features > Enable MIDI DAW**;
-> mode Studio/Live lewat tombol **Live / Studio** di footer monitor Preview; Safe Area Guide
-> tersedia di menu klik kanan monitor Preview/Program.
+> Catatan menu: di **View**, item **MIDI DAW**, **Studio mode**, dan **Safe Area Guide** sudah
+> dihapus. MIDI DAW diatur lewat **Preferences > Features > Enable MIDI DAW**; mode
+> Studio/Live lewat tombol **Live / Studio** di footer monitor Preview; Safe Area Guide
+> tersedia di menu klik kanan monitor Preview/Program. Menu **Edit** berisi **Undo**,
+> **Redo**, dan **Settings...** (Cmd+,); item sistem macOS *Writing Tools*, *Start Dictation*,
+> dan *Emoji & Symbols* dihapus otomatis dari menu Edit.
 
 - Saat start, splash memeriksa **GitHub Releases** terbaru. Jika ada versi lebih baru,
   kartu update menampilkan tombol **Update Sekarang** (tanpa tombol buka GitHub).
