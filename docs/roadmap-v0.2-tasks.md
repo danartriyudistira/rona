@@ -558,3 +558,13 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Theme Editor diberi lebar minimum 620 + default 660x660 agar grid 2 kolom tidak menekan
   label/swatch.
 
+- **Fix Preferences overlap/terpotong (28 Des):** akar masalah setelah dicek visual via
+  capture PNG per-tab: (1) `QFormLayout` Audio diisi baris sebelum layout dipasang ke
+  halaman → widget (combo "Audio backend"/"512 samples") sempat tampil di (0,0) menumpuk
+  label; form kini dimasukkan ke layout lebih dulu, widget ASIO yang tak dipakai di macOS
+  di-hide (dan kotak Input/Output Configuration kosong tidak ditampilkan), tab Audio
+  dibungkus scroll; (2) label tab "Au.../Featur.../Vid..." ter-elide karena mewarisi
+  stylesheet tab dock MainWindow → `tabs_` diberi stylesheet sendiri + `ElideNone` +
+  `setExpanding(false)`; (3) teks "?" pada Core Foundation diganti em dash. Hook
+  `RONA_PREF_CAPTURE` menangkap tiap tab Preferences ke PNG untuk verifikasi.
+

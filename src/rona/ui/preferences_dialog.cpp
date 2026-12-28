@@ -7,6 +7,7 @@
 #include <cstdlib>
 
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -119,6 +120,17 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     root->addWidget(title);
 
     tabs_ = new QTabWidget(this);
+    tabs_->setObjectName(QStringLiteral("preferencesTabs"));
+    tabs_->tabBar()->setExpanding(false);
+    tabs_->tabBar()->setElideMode(Qt::ElideNone);
+    tabs_->tabBar()->setUsesScrollButtons(false);
+    tabs_->setStyleSheet(QStringLiteral(
+        "QTabWidget::pane{border:1px solid #2A2C2E;background:#141516;top:-1px;}"
+        "QTabBar{background:transparent;}"
+        "QTabBar::tab{background:#1B1C1D;color:#9A9DA1;padding:6px 16px;"
+        "border:1px solid #2A2C2E;border-bottom:none;font-size:12px;font-weight:600;}"
+        "QTabBar::tab:selected{background:#23403C;color:#F0F0F0;}"
+        "QTabBar::tab:hover{color:#FFFFFF;}"));
     // Audio settings are taller than a small laptop window: scroll the whole tab instead of
     // squeezing rows together (which clipped labels and controls).
     auto* audioScroll = new QScrollArea(tabs_);
@@ -136,9 +148,12 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     form->setLabelAlignment(Qt::AlignLeft);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    audioLayout->addLayout(form);
 
     monitorDevice_ = new QComboBox(audioPage);
     monitorDevice_->setMinimumWidth(340);
+    monitorDevice_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    monitorDevice_->setMinimumContentsLength(24);
     backendBox_ = new QComboBox(audioPage);
 #if defined(__APPLE__)
     backendBox_->addItem(QStringLiteral("OBS / CoreAudio (native)"), QStringLiteral("obs"));
@@ -165,6 +180,12 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     form->addRow(QStringLiteral("ASIO device"), asioDevice_);
     form->addRow(QStringLiteral("Sample rate"), asioSampleRate_);
     form->addRow(QStringLiteral("Buffer size"), asioBufferFrames_);
+#else
+    // Not in the macOS form; hide the unparented-to-layout widgets so they never paint at
+    // the page origin on top of the "Audio backend" row.
+    asioDevice_->hide();
+    asioSampleRate_->hide();
+    asioBufferFrames_->hide();
 #endif
     latencyState_ = new QLabel(audioPage);
     latencyState_->setWordWrap(true);
@@ -179,22 +200,31 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
 
     auto* asioInputLabel = new QLabel(QStringLiteral("Input Configuration"), audioPage);
     ui::applyStoredStyle(asioInputLabel, QStringLiteral("font-weight:600;color:#E8FFF8;"));
-    audioLayout->addWidget(asioInputLabel);
     asioInputList_ = new QListWidget(audioPage);
     asioInputList_->setMaximumHeight(90);
-    audioLayout->addWidget(asioInputList_);
-
     auto* asioOutputLabel = new QLabel(QStringLiteral("Output Configuration"), audioPage);
     ui::applyStoredStyle(asioOutputLabel, QStringLiteral("font-weight:600;color:#E8FFF8;"));
-    audioLayout->addWidget(asioOutputLabel);
     asioOutputList_ = new QListWidget(audioPage);
     asioOutputList_->setMaximumHeight(120);
+#if !defined(__APPLE__)
+    audioLayout->addWidget(asioInputLabel);
+    audioLayout->addWidget(asioInputList_);
+    audioLayout->addWidget(asioOutputLabel);
     audioLayout->addWidget(asioOutputList_);
+#else
+    // ASIO backend is not available on macOS; keep the widgets for shared code paths but
+    // do not show empty configuration boxes in the Audio tab.
+    asioInputLabel->hide();
+    asioInputList_->hide();
+    asioOutputLabel->hide();
+    asioOutputList_->hide();
+#endif
 
     inputDevice_ = new QComboBox(audioPage);
     inputDevice_->setMinimumWidth(340);
+    inputDevice_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    inputDevice_->setMinimumContentsLength(24);
     form->addRow(QStringLiteral("Audio input device"), inputDevice_);
-    audioLayout->addLayout(form);
 
     monitorInputs_ = new QCheckBox(
         QStringLiteral("Monitor audio inputs (speakers/mic feedback risk)"), audioPage);
@@ -267,11 +297,13 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     appearanceForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     appearanceForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
     appearanceForm->setContentsMargins(0, 0, 0, 0);
+    featuresLayout->addLayout(appearanceForm);
     themeBox_ = new QComboBox(featuresPage_);
     themeBox_->setMinimumWidth(340);
+    themeBox_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    themeBox_->setMinimumContentsLength(24);
     refreshThemeCombo(QString());
     appearanceForm->addRow(QStringLiteral("Application theme"), themeBox_);
-    featuresLayout->addLayout(appearanceForm);
     auto* themeButtonRow = new QHBoxLayout();
     themeButtonRow->setSpacing(6);
     auto* customizeTheme = new QPushButton(QStringLiteral("Customize Theme..."), featuresPage_);
@@ -288,14 +320,14 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
         "preferences.json; built-in themes are never modified."));
     featuresLayout->addSpacing(6);
 
-    addFeatureSectionTitle(QStringLiteral("Core Foundation ? always on"));
+    addFeatureSectionTitle(QStringLiteral("Core Foundation \u2014 always on"));
     auto* coreMixer = new QLabel(
-        QStringLiteral("Audio & Video Mixer ? clip playback, routing, buses and mixing"),
+        QStringLiteral("Audio & Video Mixer \u2014 clip playback, routing, buses and mixing"),
         featuresPage_);
     ui::applyStoredStyle(coreMixer, QStringLiteral("color:#C8C8C8;font-size:11px;"));
     featuresLayout->addWidget(coreMixer);
     auto* coreEffects = new QLabel(
-        QStringLiteral("Visual Effects ? clip, layer and composition effect chains"),
+        QStringLiteral("Visual Effects \u2014 clip, layer and composition effect chains"),
         featuresPage_);
     ui::applyStoredStyle(coreEffects, QStringLiteral("color:#C8C8C8;font-size:11px;"));
     featuresLayout->addWidget(coreEffects);
@@ -398,6 +430,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
                        "without the external Spout2 SDK this page still saves the preference but "
                        "the sender stays off.");
 #endif
+    videoLayout->addLayout(videoForm);
     spoutEnabled_ = new QCheckBox(shareToggle, videoPage_);
     spoutName_ = new QLineEdit(videoPage_);
     spoutName_->setMinimumWidth(260);
@@ -405,7 +438,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     spoutName_->setPlaceholderText(QStringLiteral("Rona Output"));
     videoForm->addRow(shareLabel, spoutEnabled_);
     videoForm->addRow(QStringLiteral("Sender name"), spoutName_);
-    videoLayout->addLayout(videoForm);
 
     spoutStatus_ = new QLabel(videoPage_);
     spoutStatus_->setWordWrap(true);
@@ -482,6 +514,18 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     // Test hook: apply the first device without clicking, then inspect preferences.json.
     if (qEnvironmentVariableIsSet("RONA_PREF_APPLY")) {
         QTimer::singleShot(1200, this, [this] { apply(); });
+    }
+    // Test hook: capture every Preferences tab to PNG for visual clipping checks.
+    if (const QByteArray capture = qgetenv("RONA_PREF_CAPTURE"); !capture.isEmpty()) {
+        QTimer::singleShot(700, this, [this, capture] {
+            const QString base = QString::fromUtf8(capture);
+            for (int i = 0; i < tabs_->count(); ++i) {
+                tabs_->setCurrentIndex(i);
+                QCoreApplication::processEvents();
+                grab().save(base + QStringLiteral("_") + QString::number(i) + QStringLiteral(".png"));
+            }
+            accept();
+        });
     }
 }
 
