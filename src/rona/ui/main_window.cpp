@@ -178,10 +178,17 @@ namespace rona::ui {
 
 namespace fs = std::filesystem;
 
-/// Timeline M3 UI is hidden for now until the earlier features are evaluated and the
-/// timeline workflow is discussed. The M1/M2 model, project format and tests stay intact so
-/// this can be re-enabled by flipping this flag without data migration.
+/// Timeline UI stays hidden by default until end-to-end evaluation and approval (v0.2.10
+/// remains frozen). For a local trial run set RONA_TIMELINE_UI=1 to show the Timeline dock
+/// without changing the compiled default; flipping this flag still enables it permanently.
 constexpr bool kTimelineFeatureEnabled = false;
+bool timelineUiEnabled() {
+    static const bool envEnabled = [] {
+        const QByteArray value = qgetenv("RONA_TIMELINE_UI").trimmed();
+        return value == "1" || value.compare("true", Qt::CaseInsensitive) == 0;
+    }();
+    return kTimelineFeatureEnabled || envEnabled;
+}
 
 /// Translucent top-level overlay that previews the exact dock rectangle a dragged panel
 /// will occupy. A top-level window is used (instead of a child QRubberBand) because native
@@ -4901,13 +4908,16 @@ void MainWindow::buildUi() {
     dashboardPanel_->setEditorAvailable(true);
     dashboardDock_ =
         makePanelDock(QStringLiteral("Dashboard"), QStringLiteral("dashboardDock"), dashboardPanel_);
-    if (kTimelineFeatureEnabled) {
+    if (timelineUiEnabled()) {
         timelinePanel_ = new TimelinePanel(this);
         timelinePanel_->setObjectName(QStringLiteral("timelinePanel"));
         timelinePanel_->onScrubBegin = [this] { onTimelineScrubBegin(); };
         timelinePanel_->onScrub = [this](int64_t tick) { onTimelineScrub(tick); };
         timelinePanel_->onScrubEnd = [this](int64_t tick) { onTimelineScrubEnd(tick); };
         timelinePanel_->onToggleTransport = [this] { onTimelineToggleTransport(); };
+        timelinePanel_->onEdit = [this](const TimelineEditRequest& request) {
+            onTimelineEdit(request);
+        };
         timelinePanel_->onAddAtPlayhead = [this](int layerRow, int64_t tick) {
             onTimelineAddClip(layerRow, tick);
         };
@@ -7690,9 +7700,13 @@ void MainWindow::syncTimelinePlaybackConfigurationLocked() {
     std::vector<uint64_t> layerIds;
     layerIds.reserve(comp_.layers.size());
     for (const core::Layer& layer : comp_.layers) layerIds.push_back(layer.id);
-    const bool changed = !timelineConfigValid_ || comp_.timeline != timelineConfigured_ ||
-                         layerIds != timelineLayerIdsConfigured_;
-    if (changed) {
+    const bool structureChanged =
+        !timelineConfigValid_ ||
+        timelineConfigured_.placements != comp_.timeline.placements ||
+        timelineConfigured_.version != comp_.timeline.version ||
+        timelineConfigured_.ppq != comp_.timeline.ppq ||
+        layerIds != timelineLayerIdsConfigured_;
+    if (structureChanged) {
         timelinePlayback_.configure(comp_);
         timelineConfigured_ = comp_.timeline;
         timelineLayerIdsConfigured_ = std::move(layerIds);
@@ -7702,6 +7716,7 @@ void MainWindow::syncTimelinePlaybackConfigurationLocked() {
         timelinePlayback_.setBpm(comp_.bpm);
         if (timelinePlayback_.loop() != comp_.timeline.loop)
             timelinePlayback_.setLoop(comp_.timeline.loop);
+        timelineConfigured_ = comp_.timeline;
     }
 }
 
@@ -16483,30 +16498,369 @@ void MainWindow::refreshTimelinePanel() {
 }
 
 void MainWindow::onTimelineScrubBegin() {
-    if (!kTimelineFeatureEnabled) return;
+    if (!timelineUiEnabled()) return;
     timelineScrubBegin();
 }
 
 void MainWindow::onTimelineScrub(int64_t tick) {
-    if (!kTimelineFeatureEnabled) return;
+    if (!timelineUiEnabled()) return;
     timelineScrubTick(tick);
 }
 
 void MainWindow::onTimelineScrubEnd(int64_t tick) {
-    if (!kTimelineFeatureEnabled) return;
+    if (!timelineUiEnabled()) return;
     timelineScrubEnd(tick);
 }
 
 void MainWindow::onTimelineToggleTransport() {
-    if (!kTimelineFeatureEnabled) return;
+    if (!timelineUiEnabled()) return;
     if (timelinePlayback_.playing())
         timelineStop();
     else
         timelinePlay();
 }
 
+void MainWindow::onTimelineEdit(const TimelineEditRequest& request) {
+    if (!timelineUiEnabled()) return;
+    QString error;
+    bool ok = false;
+    bool changed = false;
+    bool triggeredNow = false;
+    std::vector<uint64_t> newSelection;
+    const bool structural = request.action == TimelineEditAction::Move ||
+                            request.action == TimelineEditAction::TrimStart ||
+                            request.action == TimelineEditAction::TrimEnd ||
+                            request.action == TimelineEditAction::Split ||
+                            request.action == TimelineEditAction::Duplicate ||
+                            request.action == TimelineEditAction::Delete ||
+                            request.action == TimelineEditAction::Nudge;
+    QString actionName;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        auto failWith = [&](const std::string& message) {
+            error = QString::fromStdString(message);
+        };
+        auto findById = [&](uint64_t id) -> const core::Placement* {
+            for (const core::Placement& p : comp_.timeline.placements)
+                if (p.id == id) return &p;
+            return nullptr;
+        };
+        if (structural &&
+            (timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty())) {
+            const auto stopped = timelinePlayback_.stop();
+            applyTimelineEventsLocked(stopped, clock_.beat(), changed, triggeredNow);
+            timelinePlayheadTick_ = timelinePlayback_.tick();
+        }
+        switch (request.action) {
+            case TimelineEditAction::Move: {
+                actionName = QStringLiteral("Move");
+                std::vector<uint64_t> ids = request.placementIds;
+                if (ids.empty() && request.placementId != 0) ids.push_back(request.placementId);
+                if (ids.empty()) {
+                    failWith("tidak ada placement terpilih");
+                    break;
+                }
+                std::vector<core::Placement> edited;
+                bool valid = true;
+                for (uint64_t id : ids) {
+                    const core::Placement* existing = findById(id);
+                    if (!existing) {
+                        failWith("placement tidak ditemukan");
+                        valid = false;
+                        break;
+                    }
+                    int row = -1;
+                    for (int r = 0; r < static_cast<int>(comp_.layers.size()); ++r)
+                        if (comp_.layers[static_cast<size_t>(r)].id == existing->layerId) {
+                            row = r;
+                            break;
+                        }
+                    if (row < 0) {
+                        failWith("layer placement tidak ditemukan");
+                        valid = false;
+                        break;
+                    }
+                    const int targetRow =
+                        std::clamp(row + request.rowDelta, 0,
+                                   std::max(0, static_cast<int>(comp_.layers.size()) - 1));
+                    core::Placement updated = *existing;
+                    updated.startTick = existing->startTick + request.deltaTicks;
+                    updated.layerId = comp_.layers[static_cast<size_t>(targetRow)].id;
+                    edited.push_back(updated);
+                }
+                if (!valid) break;
+                const auto result =
+                    core::timelineApplyPlacementEdits(comp_.timeline, comp_, edited);
+                if (!result.ok) {
+                    failWith(result.error);
+                    break;
+                }
+                ok = true;
+                newSelection = ids;
+                break;
+            }
+            case TimelineEditAction::TrimStart: {
+                actionName = QStringLiteral("Trim head");
+                const auto result = core::timelineTrimPlacementStart(
+                    comp_.timeline, comp_, request.placementId, request.tick, request.snapTicks);
+                if (!result.ok) {
+                    failWith(result.error);
+                    break;
+                }
+                ok = true;
+                newSelection = {request.placementId};
+                break;
+            }
+            case TimelineEditAction::TrimEnd: {
+                actionName = QStringLiteral("Trim/loop-extend");
+                const core::Placement* existing = findById(request.placementId);
+                if (!existing) {
+                    failWith("placement tidak ditemukan");
+                    break;
+                }
+                const core::TimelineEditResult result =
+                    request.tick > existing->endTick()
+                        ? core::timelineLoopExtendPlacement(comp_.timeline, comp_,
+                                                            request.placementId, request.tick,
+                                                            true, request.snapTicks)
+                        : core::timelineTrimPlacementEnd(comp_.timeline, comp_,
+                                                         request.placementId, request.tick,
+                                                         request.snapTicks);
+                if (!result.ok) {
+                    failWith(result.error);
+                    break;
+                }
+                ok = true;
+                newSelection = {request.placementId};
+                break;
+            }
+            case TimelineEditAction::Split: {
+                actionName = QStringLiteral("Split");
+                std::vector<uint64_t> ids = request.placementIds;
+                if (ids.empty() && request.placementId != 0) ids.push_back(request.placementId);
+                if (ids.empty()) {
+                    failWith("pilih placement untuk split");
+                    break;
+                }
+                const auto backup = comp_.timeline.placements;
+                std::vector<uint64_t> newIds;
+                bool allOk = true;
+                std::string splitError;
+                for (uint64_t id : ids) {
+                    const core::Placement* existing = findById(id);
+                    if (!existing) continue;
+                    if (!(request.tick > existing->startTick &&
+                          request.tick < existing->endTick())) {
+                        if (ids.size() == 1) {
+                            allOk = false;
+                            splitError = "titik split harus di dalam placement";
+                        }
+                        continue;
+                    }
+                    const auto result = core::timelineSplitPlacement(
+                        comp_.timeline, comp_, id, request.tick, request.snapTicks);
+                    if (!result.ok) {
+                        allOk = false;
+                        splitError = result.error;
+                        break;
+                    }
+                    newIds.push_back(result.newPlacementId);
+                }
+                if (!allOk) {
+                    comp_.timeline.placements = backup;
+                    failWith(splitError);
+                    break;
+                }
+                if (newIds.empty()) {
+                    failWith("playhead tidak berada di dalam placement terpilih");
+                    break;
+                }
+                ok = true;
+                newSelection = newIds;
+                break;
+            }
+            case TimelineEditAction::Duplicate: {
+                actionName = QStringLiteral("Duplicate");
+                const core::Placement* existing = findById(request.placementId);
+                if (!existing) {
+                    failWith("placement tidak ditemukan");
+                    break;
+                }
+                int64_t target = request.tick;
+                core::TimelineEditResult result;
+                for (int guard = 0; guard < 4096; ++guard) {
+                    int64_t start = target;
+                    if (request.snapTicks > 0)
+                        start = core::timelineSnapTick(start, request.snapTicks);
+                    if (start < 0) start = 0;
+                    const core::Placement* blocker = nullptr;
+                    for (const core::Placement& p : comp_.timeline.placements) {
+                        if (p.layerId != existing->layerId) continue;
+                        if (!core::timelineRangesOverlap(start, existing->lengthTicks,
+                                                         p.startTick, p.lengthTicks))
+                            continue;
+                        if (!blocker || p.endTick() > blocker->endTick()) blocker = &p;
+                    }
+                    if (!blocker) {
+                        result = core::timelineDuplicatePlacement(comp_.timeline, comp_,
+                                                                  existing->id, start, 0);
+                        break;
+                    }
+                    target = blocker->endTick();
+                }
+                if (!result.ok) {
+                    failWith(result.error.empty() ? "duplicate gagal" : result.error);
+                    break;
+                }
+                ok = true;
+                newSelection = {result.newPlacementId};
+                break;
+            }
+            case TimelineEditAction::Delete: {
+                actionName = QStringLiteral("Delete");
+                std::vector<uint64_t> ids = request.placementIds;
+                if (ids.empty() && request.placementId != 0) ids.push_back(request.placementId);
+                if (ids.empty()) {
+                    failWith("tidak ada placement terpilih");
+                    break;
+                }
+                bool any = false;
+                for (uint64_t id : ids) any |= core::timelineDeletePlacement(comp_.timeline, id);
+                if (!any) {
+                    failWith("placement tidak ditemukan");
+                    break;
+                }
+                ok = true;
+                newSelection.clear();
+                break;
+            }
+            case TimelineEditAction::Nudge: {
+                actionName = QStringLiteral("Nudge");
+                std::vector<uint64_t> ids = request.placementIds;
+                if (ids.empty() && request.placementId != 0) ids.push_back(request.placementId);
+                if (ids.empty()) {
+                    failWith("tidak ada placement terpilih");
+                    break;
+                }
+                std::vector<core::Placement> edited;
+                bool valid = true;
+                for (uint64_t id : ids) {
+                    const core::Placement* existing = findById(id);
+                    if (!existing) {
+                        failWith("placement tidak ditemukan");
+                        valid = false;
+                        break;
+                    }
+                    core::Placement updated = *existing;
+                    int64_t target = existing->startTick + request.deltaTicks;
+                    if (request.snapTicks > 0)
+                        target = core::timelineSnapTick(target, request.snapTicks);
+                    updated.startTick = target;
+                    edited.push_back(updated);
+                }
+                if (!valid) break;
+                const auto result =
+                    core::timelineApplyPlacementEdits(comp_.timeline, comp_, edited);
+                if (!result.ok) {
+                    failWith(result.error);
+                    break;
+                }
+                ok = true;
+                newSelection = ids;
+                break;
+            }
+            case TimelineEditAction::AddMarker: {
+                actionName = QStringLiteral("Marker");
+                int64_t tick = std::max<int64_t>(0, request.tick);
+                if (request.snapTicks > 0)
+                    tick = std::max<int64_t>(0, core::timelineSnapTick(tick, request.snapTicks));
+                uint64_t maxId = 0;
+                for (const core::Placement& p : comp_.timeline.placements)
+                    maxId = std::max(maxId, p.id);
+                for (const core::TimelineMarker& m : comp_.timeline.markers)
+                    maxId = std::max(maxId, m.id);
+                for (const auto& [id, clip] : comp_.clips) {
+                    (void)clip;
+                    maxId = std::max(maxId, id);
+                }
+                if (comp_.next_id > 0) maxId = std::max(maxId, comp_.next_id - 1);
+                core::TimelineMarker marker;
+                marker.id = maxId + 1;
+                marker.tick = tick;
+                marker.name =
+                    "Marker " + std::to_string(comp_.timeline.markers.size() + 1);
+                marker.color =
+                    static_cast<int>(comp_.timeline.markers.size() % 8) + 1;
+                comp_.timeline.markers.push_back(std::move(marker));
+                std::sort(comp_.timeline.markers.begin(), comp_.timeline.markers.end(),
+                          [](const core::TimelineMarker& a, const core::TimelineMarker& b) {
+                              if (a.tick != b.tick) return a.tick < b.tick;
+                              return a.id < b.id;
+                          });
+                ok = true;
+                break;
+            }
+            case TimelineEditAction::ToggleLoop: {
+                actionName = QStringLiteral("Loop");
+                if (comp_.timeline.loop.enabled) {
+                    comp_.timeline.loop.enabled = false;
+                } else {
+                    int64_t start = std::max<int64_t>(0, request.tick);
+                    if (request.snapTicks > 0)
+                        start = std::max<int64_t>(
+                            0, core::timelineSnapTick(start, request.snapTicks));
+                    comp_.timeline.loop.enabled = true;
+                    comp_.timeline.loop.startTick = start;
+                    comp_.timeline.loop.endTick = start + core::kTimelinePpq * 4;
+                }
+                ok = true;
+                break;
+            }
+            case TimelineEditAction::SetLoop: {
+                actionName = QStringLiteral("Loop region");
+                int64_t start = std::max<int64_t>(0, request.tick);
+                int64_t end = std::max<int64_t>(0, request.endTick);
+                const int64_t step =
+                    request.snapTicks > 0 ? request.snapTicks : core::kTimelinePpq;
+                if (request.snapTicks > 0) {
+                    start = std::max<int64_t>(0, core::timelineSnapTick(start, step));
+                    end = std::max<int64_t>(0, core::timelineSnapTick(end, step));
+                }
+                if (end <= start) end = start + step;
+                comp_.timeline.loop.enabled = request.loopEnabled;
+                comp_.timeline.loop.startTick = start;
+                comp_.timeline.loop.endTick = end;
+                ok = true;
+                break;
+            }
+        }
+        if (ok) {
+            syncTimelinePlaybackConfigurationLocked();
+            if (structural) {
+                // Timeline transport was stopped above; nothing else to publish.
+            }
+        }
+        if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
+    }
+    if (!ok) {
+        if (!error.isEmpty())
+            setStatusNotice(QStringLiteral("Timeline: %1").arg(error), 3.0);
+        refreshTimelinePanel();
+        if (changed) refreshGrid();
+        return;
+    }
+    if (changed) refreshGrid();
+    refreshTimelinePanel();
+    if (timelinePanel_ && !newSelection.empty())
+        timelinePanel_->selectPlacement(newSelection.front());
+    commitUndo(true);
+    rebuildInspector();
+    if (!actionName.isEmpty())
+        setStatusNotice(QStringLiteral("Timeline: %1").arg(actionName), 1.2);
+}
+
 void MainWindow::onTimelineAddClip(int layerRow, int64_t tick) {
-    if (!kTimelineFeatureEnabled) return;
+    if (!timelineUiEnabled()) return;
     int sl = selectedLayer_;
     int sc = selectedColumn_;
     if (sl < 0 || sc < 0) {
@@ -16527,13 +16881,13 @@ void MainWindow::onTimelineAddClip(int layerRow, int64_t tick) {
 
 void MainWindow::onTimelineDropClip(int sessionLayer, int sessionColumn, int layerRow,
                                     int64_t tick) {
-    if (!kTimelineFeatureEnabled) return;
+    if (!timelineUiEnabled()) return;
     addClipToTimeline(sessionLayer, sessionColumn, layerRow, tick);
 }
 
 void MainWindow::addClipToTimeline(int sessionLayer, int sessionColumn, int layerRow,
                                    int64_t tick) {
-    if (!kTimelineFeatureEnabled) return;
+    if (!timelineUiEnabled()) return;
     uint64_t placementId = 0;
     int64_t finalTick = tick;
     QString clipName;
@@ -17603,6 +17957,7 @@ void MainWindow::restoreUndoState(const UndoState& state) {
     if (!sameShape) rebuildGrid();
     refreshGrid();
     rebuildInspector();
+    refreshTimelinePanel();
     syncCanvasSize();
     if (!liveMode_) render::takeProgram(mix_);
     applyPreviewSource();

@@ -1943,6 +1943,45 @@ TEST_CASE("Timeline M4 edit commands: move, trim, split, duplicate, nudge, delet
     CHECK(validateTimeline(timeline, comp, &error));
 }
 
+TEST_CASE("Timeline batch placement edits move multi-selection atomically") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    Clip clip;
+    clip.id = 10;
+    comp.clips[10] = clip;
+    Timeline timeline;
+    timeline.placements = {
+        Placement{1, 10, layerA, 0, 3840, 0, true, "A1"},
+        Placement{2, 10, layerA, 3840, 3840, 0, true, "A2"},
+    };
+    // Move both adjacent placements right by one beat in one atomic edit (no transient overlap).
+    std::vector<Placement> edited = timeline.placements;
+    for (Placement& p : edited) p.startTick += 1920;
+    TimelineEditResult r = timelineApplyPlacementEdits(timeline, comp, edited);
+    REQUIRE(r.ok);
+    CHECK(timeline.placements[0].startTick == 1920);
+    CHECK(timeline.placements[1].startTick == 5760);
+    std::string error;
+    CHECK(validateTimeline(timeline, comp, &error));
+    // An overlapping batch is rejected and leaves the timeline unchanged.
+    std::vector<Placement> overlapping = timeline.placements;
+    overlapping[0].startTick = 5760;
+    overlapping[1].startTick = 5760;
+    r = timelineApplyPlacementEdits(timeline, comp, overlapping);
+    CHECK_FALSE(r.ok);
+    CHECK(timeline.placements[0].startTick == 1920);
+    CHECK(timeline.placements[1].startTick == 5760);
+    // Negative start and unknown ids are rejected atomically.
+    std::vector<Placement> negative = timeline.placements;
+    negative[0].startTick = -1920;
+    CHECK_FALSE(timelineApplyPlacementEdits(timeline, comp, negative).ok);
+    std::vector<Placement> unknown = {Placement{99, 10, layerA, 0, 1920, 0, false, ""}};
+    CHECK_FALSE(timelineApplyPlacementEdits(timeline, comp, unknown).ok);
+    CHECK(timeline.placements.size() == 2);
+}
+
 TEST_CASE("TimelinePlayback transport: play, stop, seek, loop and Session override rules") {
     Composition comp = Composition::create_default();
     comp.layers.resize(2);

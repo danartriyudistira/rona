@@ -18,10 +18,37 @@ namespace rona::ui {
 
 class TimelineCanvas;
 
-/// v0.3 M3 Timeline dock panel: ruler, layer rows, placement blocks, playhead, zoom and
-/// drag/drop from the Session grid. Read-only for existing blocks (editing is M4); clicking
-/// the ruler seeks, double-click adds the selected Session clip at the playhead, and a
-/// Session clip cell dragged from the grid lands as a new placement on the target row.
+/// Edit action requested by the Timeline panel. MainWindow applies it to the live
+/// Composition through the pure M4 edit commands and commits one undo step.
+enum class TimelineEditAction {
+    Move,
+    TrimStart,
+    TrimEnd,
+    Split,
+    Duplicate,
+    Delete,
+    Nudge,
+    AddMarker,
+    ToggleLoop,
+    SetLoop
+};
+
+struct TimelineEditRequest {
+    TimelineEditAction action = TimelineEditAction::Move;
+    std::vector<uint64_t> placementIds;
+    uint64_t placementId = 0;
+    int64_t tick = 0;        ///< target start/end/split tick, playhead, marker or loop start
+    int64_t deltaTicks = 0;  ///< move/nudge delta
+    int rowDelta = 0;        ///< move across Timeline layer rows
+    int64_t endTick = 0;     ///< loop end for SetLoop
+    bool loopEnabled = false;
+    int64_t snapTicks = 0;
+};
+
+/// v0.3 M3/M4 Timeline dock panel: ruler (bars + seconds), layer rows, placement blocks,
+/// markers, loop region, playhead, zoom, scrub, and clip editing (select/multi-select,
+/// move across rows, trim head/tail, loop-extend, split, duplicate, delete, nudge, snap).
+/// Session clips dragged from the grid land as new placements; double-click adds at a tick.
 class TimelinePanel : public QWidget {
 public:
     explicit TimelinePanel(QWidget* parent = nullptr);
@@ -38,6 +65,10 @@ public:
     void setZoom(double pxPerTick);
     double zoom() const { return pxPerTick_; }
     void fitToWidth();
+    bool snapEnabled() const { return snapEnabled_; }
+    bool razorMode() const { return razorMode_; }
+    /// Selects a placement and its row (used after duplicate/split).
+    void selectPlacement(uint64_t placementId);
 
     /// Ruler drag scrub: press begins, moves report snapped ticks, release ends.
     std::function<void()> onScrubBegin;
@@ -50,9 +81,12 @@ public:
     /// A Session clip was dropped from the grid: (session layer, session column,
     /// timeline layer row, start tick).
     std::function<void(int, int, int, int64_t)> onDropSessionClip;
+    /// Editing gestures/keyboard commands (move, trim, split, duplicate, delete, nudge,
+    /// markers, loop region).
+    std::function<void(const TimelineEditRequest&)> onEdit;
 
     // Visual test hook: optional standalone capture target.
-    QSize sizeHint() const override { return QSize(720, 220); }
+    QSize sizeHint() const override { return QSize(720, 240); }
 
 protected:
     void keyPressEvent(QKeyEvent* event) override;
@@ -65,6 +99,12 @@ private:
         std::string name;
         int color = 0;
     };
+    struct PreviewBlock {
+        uint64_t id = 0;
+        uint64_t layerId = 0;
+        int64_t startTick = 0;
+        int64_t lengthTicks = 0;
+    };
 
     void beginScrubFromCanvas(int64_t tick);
     void continueScrubFromCanvas(int64_t tick);
@@ -72,22 +112,53 @@ private:
     void toggleTransportFromCanvas();
     void addAtFromCanvas(int layerRow, int64_t tick);
     void dropClip(int sessionLayer, int sessionColumn, int row, int64_t tick);
+    void handleKey(QKeyEvent* event);
+    void seekTo(int64_t tick);
+    void addMarker();
+    void toggleLoop();
+    void toggleSnap();
+    void setRazor(bool on);
+    void deleteSelected();
+    void duplicateSelected();
+    void splitSelectedAtPlayhead();
+    void nudgeSelected(int64_t deltaTicks);
+
+    bool isSelected(uint64_t placementId) const;
+    void selectOnlyPlacement(uint64_t placementId, int row);
+    void togglePlacementSelection(uint64_t placementId, int row);
+    void clearSelection();
+    const core::Placement* findPlacement(uint64_t placementId) const;
+    int rowForLayer(uint64_t layerId) const;
+    int64_t snapValue(int64_t tick) const;
+    int64_t snapStep() const;
+    void emitEdit(TimelineEditRequest request);
     void refreshCaption();
     void updatePlayButton();
+    void updateToolButtons();
 
     std::vector<LayerRow> rows_;
     std::vector<core::Placement> placements_;
+    std::vector<core::TimelineMarker> markers_;
     std::map<uint64_t, std::string> clipNames_;
     core::TimelineLoop loop_;
+    float bpm_ = 120.0f;
     int64_t playheadTick_ = 0;
-    uint64_t selectedPlacementId_ = 0;
+    std::vector<uint64_t> selectedIds_;
+    uint64_t primarySelection_ = 0;
     int selectedRow_ = 0;
     double pxPerTick_ = 0.03;
     bool playing_ = false;
     bool draggingPlayhead_ = false;
+    bool snapEnabled_ = true;
+    bool razorMode_ = false;
+    bool dragActive_ = false;
+    std::vector<PreviewBlock> previewBlocks_;
     TimelineCanvas* canvas_ = nullptr;
     QLabel* caption_ = nullptr;
     QPushButton* playButton_ = nullptr;
+    QPushButton* snapButton_ = nullptr;
+    QPushButton* razorButton_ = nullptr;
+    QPushButton* loopButton_ = nullptr;
 };
 
 } // namespace rona::ui

@@ -606,3 +606,35 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
 - **Belum untuk M2 penuh**: sinkronisasi audio-block start untuk voice (event boundary sudah
   sample-accurate; scene audio tetap di-publish per tick UI).
 
+## 14. M3/M4 editing Timeline + jalur uji lokal (28 Des 2026)
+
+- **Panel editing (`src/rona/ui/timeline_panel.{h,cpp}`):** ruler dual (bar + detik dari
+  BPM project), blok placement dengan badge `LOOP`, marker, loop region + brace yang bisa
+  di-drag, dan seleksi multi (`Ctrl/Cmd`+klik). Gestur edit:
+  - drag badan blok = move (snap beat, boleh lintas baris layer; multi-select bergerak
+    bersama secara atomik lewat `core::timelineApplyPlacementEdits()`);
+  - tarik tepi kiri/kanan = trim head/tail; extend melewati end = loop-extend (`loop=true`);
+  - `C` razor lalu klik blok = split di titik klik; `Ctrl/Cmd+K` = split placement terpilih
+    di playhead; `Ctrl/Cmd+D` = duplicate (auto geser ke slot bebas berikutnya);
+  - `Del`/`Backspace` = delete tanpa ripple; panah kiri/kanan = nudge 1 beat (`Shift` ×10);
+  - `S` snap on/off, `M` marker di playhead, `L` toggle loop region (1 bar dari playhead),
+    `F` fit, `+`/`-` zoom, `Home`/`End`, `Esc`.
+- **MainWindow:** `onTimelineEdit()` menerapkan `TimelineEditRequest` ke `comp_.timeline`
+  lewat perintah edit murni M4, menghentikan transport Timeline saat edit struktural agar
+  tidak ada layer yatim, menggabungkan satu gestur jadi satu `commitUndo(true)`, refresh
+  panel/grid, dan `restoreUndoState()` kini me-refresh panel Timeline. Perubahan loop/marker
+  tidak me-reset playback (sync config hanya `configure` ulang saat placements/versi/ppq/
+  layer berubah).
+- **Verifikasi:** `rona-tests` **9198 assertions / 217 test cases** (termasuk batch edit
+  atomik), `ctest` 2/2, release smoke + theme smoke + update smoke lulus, dan app smoke
+  dengan `RONA_TIMELINE_UI=1` lulus (panel Timeline dibuat tanpa crash).
+- **Jalur uji lokal:** default tetap `kTimelineFeatureEnabled = false` (v0.2.10 beku, tanpa
+  bump/tag/rilis). Untuk mencoba UI Timeline tanpa mengubah default, jalankan dengan
+  environment `RONA_TIMELINE_UI=1`; dock Timeline muncul di area bawah (tab bersama
+  Dashboard) dan bisa dipakai drag Session → Timeline, Add at Playhead, scrub, move/trim/
+  split/duplicate/delete/nudge, marker, loop region, undo/redo, simpan/buka `.rona` (format
+  v3).
+- **Belum (M4/M5 polish):** command registry internal UI+MCP, Add scene/column to timeline,
+  waveform/filmstrip di blok, sinkronisasi voice audio-block, autosave/recovery Timeline
+  khusus (sudah ikut autosave snapshot global), dan finalisasi rilis v0.3.0.
+

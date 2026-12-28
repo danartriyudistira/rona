@@ -86,6 +86,7 @@ class MidiClipPanel;
 class AudioClipPanel;
 class DashboardPanel;
 class TimelinePanel;
+struct TimelineEditRequest;
 class ElidedLabel;
 class DockDropPreview;
 class DockDragGhost;
@@ -392,6 +393,7 @@ private:
     void onTimelineScrub(int64_t tick);
     void onTimelineScrubEnd(int64_t tick);
     void onTimelineToggleTransport();
+    void onTimelineEdit(const TimelineEditRequest& request);
     void onTimelineAddClip(int layerRow, int64_t tick);
     void onTimelineDropClip(int sessionLayer, int sessionColumn, int layerRow, int64_t tick);
     void addClipToTimeline(int sessionLayer, int sessionColumn, int layerRow, int64_t tick);

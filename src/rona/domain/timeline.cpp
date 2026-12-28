@@ -588,4 +588,35 @@ TimelineEditResult timelineNudgePlacement(Timeline& timeline, const Composition&
     return timelineMovePlacement(timeline, composition, placementId, p->layerId, target, 0);
 }
 
+TimelineEditResult timelineApplyPlacementEdits(Timeline& timeline,
+                                               const Composition& composition,
+                                               const std::vector<Placement>& edited) {
+    if (edited.empty()) return editFail("no placement edits");
+    std::unordered_map<uint64_t, Placement> replacements;
+    for (const Placement& p : edited) {
+        if (p.id == 0 || !findEditablePlacement(timeline, p.id))
+            return editFail("placement not found");
+        if (!replacements.emplace(p.id, p).second)
+            return editFail("duplicate placement id in edit batch");
+        std::string error;
+        if (!validPlacementForEdit(composition, p, &error)) return editFail(error);
+    }
+    std::vector<Placement> next = timeline.placements;
+    for (Placement& p : next) {
+        if (const auto it = replacements.find(p.id); it != replacements.end())
+            p = it->second;
+    }
+    for (size_t i = 0; i < next.size(); ++i) {
+        for (size_t j = i + 1; j < next.size(); ++j) {
+            if (next[i].layerId != next[j].layerId) continue;
+            if (timelineRangesOverlap(next[i].startTick, next[i].lengthTicks,
+                                      next[j].startTick, next[j].lengthTicks))
+                return editFail("placement overlaps another placement on the layer");
+        }
+    }
+    timeline.placements = std::move(next);
+    sortTimelinePlacements(timeline);
+    return editOk(edited.front().id);
+}
+
 } // namespace rona::core

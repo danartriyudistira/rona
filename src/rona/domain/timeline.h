@@ -200,4 +200,10 @@ TimelineEditResult timelineNudgePlacement(Timeline& timeline, const Composition&
                                           uint64_t placementId, int64_t deltaTicks,
                                           int64_t snapTicks = 0);
 
+/// Atomically applies edits to existing placements (all-or-nothing). Every edited placement
+/// must match an existing id, stay valid, and the resulting timeline must not overlap.
+TimelineEditResult timelineApplyPlacementEdits(Timeline& timeline,
+                                               const Composition& composition,
+                                               const std::vector<Placement>& edited);
+
 } // namespace rona::core
