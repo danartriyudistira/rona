@@ -154,9 +154,10 @@ Benchmark & analisa performa: [docs/performance.md](docs/performance.md).
   bahan benchmark, dan perbaikan stabilitas/FFT/MIDI.
 - **v0.1.0** — pondasi: clip grid, Live/Studio, clip panel, Node Editor, efek, proyek
   `.rona`.
-- **v0.3.0** — **Timeline / Arrange**: panel Timeline berdampingan dengan Session;
-  clip dari grid Session di-drag ke Timeline untuk disusun sebagai sequence
-  audio-visual dengan perilaku track DAW.
+- **v0.3.0 (ditunda - menunggu diskusi/evaluasi fitur sebelumnya)** - **Timeline /
+  Arrange**: panel Timeline sementara disembunyikan dari UI; rencana awal panel
+  Timeline berdampingan dengan Session dan clip grid di-drag ke Timeline untuk
+  disusun sebagai sequence audio-visual dengan perilaku track DAW.
 
 Detail visi, model data, milestone, dan gate v0.2.0:
 [roadmap-v0.3-timeline.md](docs/roadmap-v0.3-timeline.md) ·

@@ -1,5 +1,14 @@
 # Catatan Sinkronisasi Divisi Windows — Rilis v0.2.1
 
+> **PERINGATAN / WARNING (28 Des 2026): Timeline UI disembunyikan sementara di `main` dan `macos`.**
+> Panel Timeline, menu Panels > Timeline, drag/drop Session ke Timeline, dan aksi Add at
+> Playhead dinonaktifkan lewat flag `kTimelineFeatureEnabled = false` di `main_window.cpp`.
+> Model M1 (format v3/pool/placement) dan core M2 (`SongClock`/`TimelinePlayer`) tetap ada
+> agar project lama aman, tetapi **jangan mengaktifkan atau merilis UI/workflow Timeline
+> sebelum diskusi dan evaluasi fitur-fitur sebelumnya selesai**. Tim macOS: jangan
+> menghapus flag ini saat membangun rilis berikutnya.
+
+
 Dokumen ini untuk tim build Windows (`rona.exe` / `Rona-v0.2.1-win64.zip`). Semua perubahan
 di bawah sudah ada di `main` (dan `macos`) per commit `4671f97` + pekerjaan v0.2.1
 (`timeline_playback`, `timeline_panel`, demo `.rona`, release v0.2.1). Tujuannya agar fitur

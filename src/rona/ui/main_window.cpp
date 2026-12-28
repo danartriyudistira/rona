@@ -177,6 +177,11 @@ namespace rona::ui {
 
 namespace fs = std::filesystem;
 
+/// Timeline M3 UI is hidden for now until the earlier features are evaluated and the
+/// timeline workflow is discussed. The M1/M2 model, project format and tests stay intact so
+/// this can be re-enabled by flipping this flag without data migration.
+constexpr bool kTimelineFeatureEnabled = false;
+
 /// Translucent top-level overlay that previews the exact dock rectangle a dragged panel
 /// will occupy. A top-level window is used (instead of a child QRubberBand) because native
 /// libobs monitor views are separate NSViews and would otherwise cover an in-window child.
@@ -4837,18 +4842,20 @@ void MainWindow::buildUi() {
     dashboardPanel_->setEditorAvailable(true);
     dashboardDock_ =
         makePanelDock(QStringLiteral("Dashboard"), QStringLiteral("dashboardDock"), dashboardPanel_);
-    timelinePanel_ = new TimelinePanel(this);
-    timelinePanel_->setObjectName(QStringLiteral("timelinePanel"));
-    timelinePanel_->onSeek = [this](int64_t tick) { onTimelineSeek(tick); };
-    timelinePanel_->onAddAtPlayhead = [this](int layerRow, int64_t tick) {
-        onTimelineAddClip(layerRow, tick);
-    };
-    timelinePanel_->onDropSessionClip = [this](int sessionLayer, int sessionColumn,
-                                               int layerRow, int64_t tick) {
-        onTimelineDropClip(sessionLayer, sessionColumn, layerRow, tick);
-    };
-    timelineDock_ =
-        makePanelDock(QStringLiteral("Timeline"), QStringLiteral("timelineDock"), timelinePanel_);
+    if (kTimelineFeatureEnabled) {
+        timelinePanel_ = new TimelinePanel(this);
+        timelinePanel_->setObjectName(QStringLiteral("timelinePanel"));
+        timelinePanel_->onSeek = [this](int64_t tick) { onTimelineSeek(tick); };
+        timelinePanel_->onAddAtPlayhead = [this](int layerRow, int64_t tick) {
+            onTimelineAddClip(layerRow, tick);
+        };
+        timelinePanel_->onDropSessionClip = [this](int sessionLayer, int sessionColumn,
+                                                   int layerRow, int64_t tick) {
+            onTimelineDropClip(sessionLayer, sessionColumn, layerRow, tick);
+        };
+        timelineDock_ = makePanelDock(QStringLiteral("Timeline"),
+                                      QStringLiteral("timelineDock"), timelinePanel_);
+    }
     dashboardServer_ = new platform::DashboardServer(this);
     dashboardServer_->setStateProvider([this] { return dashboardEditorState(); });
     dashboardServer_->setApplyHandler(
@@ -15929,6 +15936,7 @@ void MainWindow::refreshTimelinePanel() {
 }
 
 void MainWindow::onTimelineSeek(int64_t tick) {
+    if (!kTimelineFeatureEnabled) return;
     tick = std::max<int64_t>(0, tick);
     timelinePlayheadTick_ = tick;
     const double beat = core::timelineTicksToBeat(tick);
@@ -15939,6 +15947,7 @@ void MainWindow::onTimelineSeek(int64_t tick) {
 }
 
 void MainWindow::onTimelineAddClip(int layerRow, int64_t tick) {
+    if (!kTimelineFeatureEnabled) return;
     int sl = selectedLayer_;
     int sc = selectedColumn_;
     if (sl < 0 || sc < 0) {
@@ -15959,11 +15968,13 @@ void MainWindow::onTimelineAddClip(int layerRow, int64_t tick) {
 
 void MainWindow::onTimelineDropClip(int sessionLayer, int sessionColumn, int layerRow,
                                     int64_t tick) {
+    if (!kTimelineFeatureEnabled) return;
     addClipToTimeline(sessionLayer, sessionColumn, layerRow, tick);
 }
 
 void MainWindow::addClipToTimeline(int sessionLayer, int sessionColumn, int layerRow,
                                    int64_t tick) {
+    if (!kTimelineFeatureEnabled) return;
     uint64_t placementId = 0;
     int64_t finalTick = tick;
     QString clipName;

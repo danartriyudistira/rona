@@ -1,5 +1,14 @@
 # RONA v0.3 — Timeline / Arrange: Visi & Rencana
 
+> **PERINGATAN / WARNING (28 Des 2026): Timeline UI disembunyikan sementara di `main` dan `macos`.**
+> Panel Timeline, menu Panels > Timeline, drag/drop Session ke Timeline, dan aksi Add at
+> Playhead dinonaktifkan lewat flag `kTimelineFeatureEnabled = false` di `main_window.cpp`.
+> Model M1 (format v3/pool/placement) dan core M2 (`SongClock`/`TimelinePlayer`) tetap ada
+> agar project lama aman, tetapi **jangan mengaktifkan atau merilis UI/workflow Timeline
+> sebelum diskusi dan evaluasi fitur-fitur sebelumnya selesai**. Tim macOS: jangan
+> menghapus flag ini saat membangun rilis berikutnya.
+
+
 > **Status:** draft visi - 25 Desember 2026; status sinkronisasi per `7d4e61e`
 > **Rilis saat ini:** v0.1.0 (Early Alpha)
 > **Rilis 2:** v0.2.0 — penyempurnaan + 3D

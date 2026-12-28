@@ -437,17 +437,12 @@ mematikan video, audio FX, atau 3D Engine:
 - Preferensi disimpan di `preferences.json` (`daw.enabled`) dan project `.rona` tidak
   diubah; mengaktifkan kembali langsung memulihkan fitur.
 
-## Timeline (v0.3 M3 — panel awal)
+## Timeline (disembunyikan sementara)
 
-- Buka **View > Panels > Timeline** (dock bawah, satu tab dengan Dashboard).
-- **Klik ruler** untuk seek posisi lagu; playhead mengikuti transport beat.
-- **Add at Playhead** / double-click baris layer menambahkan clip Session yang sedang
-  dipilih ke baris tersebut di posisi playhead (1 bar = 4 beat, PPK 1920 tick/beat).
-- **Drag clip dari grid Session** ke baris Timeline untuk menaruhnya sebagai placement;
-  jika bertabrakan dengan placement lain di layer yang sama, placement digeser ke kanan
-  sampai slot kosong.
-- **Wheel** / tombol **+ / - / Fit** untuk zoom timeline. Edit move/trim/split/undo
-  placement penuh (M4) menyusul.
+Fitur panel dan alur kerja Timeline **dinonaktifkan sementara** dan tidak muncul di menu
+maupun dock. Model data Timeline, format project v3, dan API internalnya tetap dipertahankan
+agar project lama tetap aman dibuka; aktivasi kembali menunggu diskusi dan evaluasi
+fitur-fitur sebelumnya.
 
 ## MIDI Clip Editor: seleksi & pindah note
 
