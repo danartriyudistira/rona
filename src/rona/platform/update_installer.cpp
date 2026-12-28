@@ -769,7 +769,7 @@ void UpdateInstaller::cleanupStaging() {
 bool UpdateInstaller::installAndRestart(QString* error) {
 #if defined(_WIN32)
     if (installerMode_) {
-        if (!ready_ || zipPath_.isEmpty() || !QFileInfo::isFile(zipPath_)) {
+        if (!ready_ || zipPath_.isEmpty() || !QFileInfo(zipPath_).isFile()) {
             if (error) *error = QStringLiteral("Installer update belum siap dipasang.");
             return false;
         }
