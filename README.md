@@ -184,7 +184,17 @@ Perintah lain:
 .\run-rona.cmd                     # jalankan dari build tree
 .\scripts\smoke-release.ps1        # smoke test build
 .\scripts\package-release.ps1      # buat ZIP rilis bersih + SHA-256
+.\scripts\release-windows.ps1 -Upload  # satu perintah: bootstrap + build Release + test + package + smoke + upload ke GitHub Release
 ```
+
+> **Rilis Windows saat ini (v0.2.8):** di mesin Windows 10/11 x64 jalankan dari `main` terbaru:
+> ```powershell
+> git pull
+> .\scripts\release-windows.ps1 -Upload
+> ```
+> Script membaca versi dari `CMakeLists.txt`, menghasilkan `dist\Rona-v0.2.8-win64.zip` + `.sha256`,
+> lalu mengunggahnya ke GitHub Release `v0.2.8` (`gh release upload --clobber`) sehingga paket
+> Windows sejajar dengan paket macOS.
 
 ### macOS (Apple Silicon)
 
