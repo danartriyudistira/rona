@@ -8,7 +8,7 @@ RONA dikembangkan untuk kebutuhan personal saya dalam berkarya dan bereksperimen
 wilayah audio visual. Software ini dibuka untuk publik agar bisa dipelajari, dicoba, dan
 dikembangkan, tetapi tetap merupakan proyek eksperimen berstatus **Early Alpha**.
 
-> **Status:** v0.2.5 — Early Alpha. Fitur inti sudah bisa dipakai, tetapi format project
+> **Status:** v0.2.6 — Early Alpha. Fitur inti sudah bisa dipakai, tetapi format project
 > dan perilaku node/ClipGraph masih bisa berubah.
 
 ![RONA - Live VJ Mixer](docs/assets/rona-screenshot.png)
@@ -72,7 +72,7 @@ for uses outside its intended personal capacity.*
 
 ## Download & menjalankan
 
-1. Download ZIP rilis `Rona-v0.2.5-win64.zip` dari GitHub Releases.
+1. Download ZIP rilis `Rona-v0.2.6-win64.zip` dari GitHub Releases.
 2. Ekstrak ke folder mana pun (tidak perlu installer).
 3. Jalankan `rona.exe`; pada instalasi baru RONA otomatis membuka project default
    `Project\Rona Demo V020.rona` (semua modul dalam satu project).
@@ -85,7 +85,7 @@ belum ditandatangani secara digital.
 
 ### macOS (Apple Silicon)
 
-1. Download `Rona-v0.2.5-macos-arm64.zip` dari GitHub Releases.
+1. Download `Rona-v0.2.6-macos-arm64.zip` dari GitHub Releases.
 2. Ekstrak, lalu buka `Rona.app` (klik kanan → `Open` saat pertama kali karena build
    ditandatangani ad-hoc/unsigned). Pada instalasi baru RONA otomatis membuka project
    default `Rona Demo V020.rona`; file project juga tersedia sebagai aset rilis

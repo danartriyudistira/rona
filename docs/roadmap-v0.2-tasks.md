@@ -628,3 +628,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `timeline.{h,cpp}` + test; UI Timeline tetap di belakang `kTimelineFeatureEnabled=false`.
   Test suite 9040 assertions / 209 test cases.
 
+- **v0.2.6 — Pesan MIDI DAW dirapikan (28 Des):** semua tooltip/status "View > MIDI DAW"
+  diganti menjadi **Preferences > Features > Enable MIDI DAW**; tidak ada lagi rujukan ke
+  item View yang sudah dihapus. Studio/Live tetap hanya di tombol footer Preview.
+

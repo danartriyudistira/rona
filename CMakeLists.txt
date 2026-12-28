@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(rona VERSION 0.2.5 LANGUAGES C CXX)
+project(rona VERSION 0.2.6 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)

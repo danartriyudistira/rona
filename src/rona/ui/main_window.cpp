@@ -17546,7 +17546,7 @@ void MainWindow::refreshLayerPanel() {
     // even when no layer is selected.
     if (layerBody_) layerBody_->setEnabled(have);
     const bool dawOn = core::midiDawEnabled();
-    const QString dawOffTip = QStringLiteral("MIDI DAW nonaktif (View > MIDI DAW / Preferences > Features)");
+    const QString dawOffTip = QStringLiteral("MIDI DAW nonaktif (Preferences > Features > Enable MIDI DAW)");
     if (layerInstrumentCombo_) {
         layerInstrumentCombo_->setEnabled(dawOn);
         layerInstrumentCombo_->setToolTip(
@@ -22156,8 +22156,8 @@ void MainWindow::addCuratedSource(const QString& id) { addCuratedSourceAt(id, -1
 void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
     if (id.startsWith(QStringLiteral("midi_clip:"))) {
         if (!core::midiDawEnabled()) {
-            setStatusNotice(QStringLiteral("MIDI DAW nonaktif. Aktifkan lewat View > MIDI DAW "
-                                           "atau Preferences > Features."),
+            setStatusNotice(QStringLiteral("MIDI DAW nonaktif. Aktifkan lewat Preferences > Features > "
+                                           "Enable MIDI DAW."),
                             4.0);
             return;
         }
@@ -23435,8 +23435,8 @@ void MainWindow::createMidiClipAt(int layer, int column, const core::MidiClipDat
                                   const QString& clipTitle) {
     if (layer < 0 || column < 0) return;
     if (!core::midiDawEnabled()) {
-        setStatusNotice(QStringLiteral("MIDI DAW nonaktif. Aktifkan lewat View > MIDI DAW "
-                                       "atau Preferences > Features."),
+        setStatusNotice(QStringLiteral("MIDI DAW nonaktif. Aktifkan lewat Preferences > Features > "
+                                       "Enable MIDI DAW."),
                         4.0);
         return;
     }
