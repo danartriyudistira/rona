@@ -413,6 +413,7 @@ add_library(rona-core STATIC
     src/rona/domain/timeline_playback.cpp
     src/rona/domain/cook.cpp
     src/rona/domain/session_controller.cpp
+    src/rona/platform/atomic_file.cpp
     src/rona/project/project.cpp
     src/rona/domain/transform.cpp
     vendor/miniz/miniz.c

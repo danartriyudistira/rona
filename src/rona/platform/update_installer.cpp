@@ -105,10 +105,26 @@ bool safeZipEntryPath(const QString& rawName, QString* relativeOut) {
     const QStringList parts = name.split(QLatin1Char('/'), Qt::SkipEmptyParts);
     QStringList clean;
     clean.reserve(parts.size());
+    static const QStringList kReservedDeviceNames = {
+        QStringLiteral("CON"),  QStringLiteral("PRN"),  QStringLiteral("AUX"),
+        QStringLiteral("NUL"),  QStringLiteral("COM1"), QStringLiteral("COM2"),
+        QStringLiteral("COM3"), QStringLiteral("COM4"), QStringLiteral("COM5"),
+        QStringLiteral("COM6"), QStringLiteral("COM7"), QStringLiteral("COM8"),
+        QStringLiteral("COM9"), QStringLiteral("LPT1"), QStringLiteral("LPT2"),
+        QStringLiteral("LPT3"), QStringLiteral("LPT4"), QStringLiteral("LPT5"),
+        QStringLiteral("LPT6"), QStringLiteral("LPT7"), QStringLiteral("LPT8"),
+        QStringLiteral("LPT9")};
     for (const QString& part : parts) {
         if (part == QStringLiteral(".")) continue;
         if (part == QStringLiteral("..")) return false;
         if (part.contains(QLatin1Char(':')) || part.contains(QChar(0))) return false;
+        // Win32 strips trailing spaces/dots from path components; reject them so a
+        // component like ".. " or "..." can never be normalized into a parent traversal.
+        if (part.endsWith(QLatin1Char(' ')) || part.endsWith(QLatin1Char('.'))) return false;
+        QString base = part;
+        const int dot = base.indexOf(QLatin1Char('.'));
+        if (dot >= 0) base.truncate(dot);
+        if (kReservedDeviceNames.contains(base.toUpper())) return false;
         clean.append(part);
     }
     if (clean.isEmpty()) return false;
@@ -306,6 +322,7 @@ QString UpdateInstaller::currentAppBundlePath() const {
 
 void UpdateInstaller::start(const UpdateInfo& info) {
     if (working_ || ready_) return;
+    cancelled_ = false;
 #if defined(_WIN32)
     if (info.assetUrl.isEmpty()) {
         emit finished(false, QStringLiteral("Rilis ini tidak memiliki paket update untuk Windows."));
@@ -546,9 +563,13 @@ void UpdateInstaller::extractAndVerify() {
             return;
         }
     }
-    if (!QFileInfo(found + QStringLiteral("/resources")).isDir()) {
-        fail(QStringLiteral("Paket update tidak lengkap (folder resources tidak ditemukan)."));
-        return;
+    const QStringList requiredDirs = {QStringLiteral("resources"), QStringLiteral("core"),
+                                      QStringLiteral("data"), QStringLiteral("platforms")};
+    for (const QString& name : requiredDirs) {
+        if (!QFileInfo(found + QLatin1Char('/') + name).isDir()) {
+            fail(QStringLiteral("Paket update tidak lengkap (folder %1 tidak ditemukan).").arg(name));
+            return;
+        }
     }
     emit progress(93, QStringLiteral("Memeriksa versi paket..."));
     QCoreApplication::processEvents();
@@ -748,11 +769,20 @@ function Move-DirWithRetry {
 }
 
 function Start-Rona {
+    param([int]$VerifyMs = 0)
     $exePath = Join-Path $App 'rona.exe'
-    if (Test-Path -LiteralPath $exePath) {
-        try {
-            Start-Process -FilePath $exePath -WorkingDirectory $App | Out-Null
-        } catch { }
+    if (-not (Test-Path -LiteralPath $exePath)) { return $false }
+    try {
+        $proc = Start-Process -FilePath $exePath -WorkingDirectory $App -PassThru
+        if ($null -eq $proc) { return $false }
+        if ($VerifyMs -gt 0) {
+            Start-Sleep -Milliseconds $VerifyMs
+            $proc.Refresh()
+            if ($proc.HasExited) { return $false }
+        }
+        return $true
+    } catch {
+        return $false
     }
 }
 
@@ -772,7 +802,7 @@ try {
     if (-not (Move-DirWithRetry -From $App -To $Backup)) { throw 'app-move-failed' }
     $oldMoved = $true
     if (-not (Move-DirWithRetry -From $New -To $App)) { throw 'new-move-failed' }
-    Start-Rona
+    if (-not (Start-Rona -VerifyMs 1500)) { throw 'launch-failed' }
     $null = Remove-PathWithRetry -Path $Backup
     $exitCode = 0
 } catch {
@@ -784,7 +814,7 @@ try {
             $null = Move-DirWithRetry -From $Backup -To $App
         }
     }
-    Start-Rona
+    $null = Start-Rona
     $exitCode = 1
 }
 $null = Remove-PathWithRetry -Path $Clean

@@ -1,6 +1,7 @@
 #include "rona/domain/platform_sources.h"
 #include "rona/ui/theme.h"
 #include "rona/ui/resolume_theme.h"
+#include "rona/platform/atomic_file.h"
 #include "rona/platform/paths.h"
 
 #include <QAbstractItemView>
@@ -450,11 +451,10 @@ bool saveCustomThemesFile(std::string& error) {
             return false;
         }
     }
-    fs::remove(path, ec);
-    fs::rename(temp, path, ec);
-    if (ec) {
+    if (!replaceFilePreservingOld(temp, path, ec)) {
         error = "Cannot replace themes.json: " + ec.message();
-        fs::remove(temp, ec);
+        std::error_code cleanupEc;
+        fs::remove(temp, cleanupEc);
         return false;
     }
     return true;

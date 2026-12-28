@@ -5759,6 +5759,9 @@ void MainWindow::resetLayout() {
     applyDefaultDockLayout();
     applyDefaultSizes();
     layoutRestored_ = false;
+    // applyDefaultDockLayout() shows every dock (including MIDI Clip); re-apply the feature
+    // toggle so a disabled MIDI DAW keeps the dock hidden and its Panels action removed.
+    applyMidiDawEnabled(core::midiDawEnabled(), false);
 }
 
 void MainWindow::showAboutSplash() {
@@ -5894,9 +5897,12 @@ void MainWindow::startAppUpdate(const rona::UpdateInfo& info) {
                     progress->deleteLater();
                 }
                 if (!ok) {
+                    const bool cancelled = installer->wasCancelled();
                     installer->deleteLater();
-                    QMessageBox::warning(this, QStringLiteral("Update RONA"),
-                                         QStringLiteral("Update gagal: %1").arg(message));
+                    if (!cancelled) {
+                        QMessageBox::warning(this, QStringLiteral("Update RONA"),
+                                             QStringLiteral("Update gagal: %1").arg(message));
+                    }
                     return;
                 }
                 const auto answer = QMessageBox::question(

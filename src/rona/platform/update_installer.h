@@ -28,6 +28,7 @@ public:
     void cancel();
     bool working() const { return working_; }
     bool ready() const { return ready_; }
+    bool wasCancelled() const { return cancelled_; }
     QString stagedAppPath() const { return stagedAppPath_; }
     /// Launches the detached swap+relaunch helper. Returns true when the caller should
     /// quit the current process immediately. On failure fills `error`.

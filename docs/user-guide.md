@@ -464,9 +464,10 @@ fitur-fitur sebelumnya.
   - **macOS:** ekstrak `Rona.app` dengan `ditto`, verifikasi `codesign` + versi
     `Info.plist`, lalu swap atomik bundle.
   - **Windows:** ekstrak ZIP dengan validasi path (anti zip-slip), pastikan `rona.exe`,
-    `ffmpeg.exe`, `obs.dll`, `Qt6Core.dll`, dan folder `resources` lengkap, verifikasi
-    versi file `rona.exe`, lalu helper PowerShell menunggu proses keluar, menukar folder
-    lama dengan baru, menjalankan `rona.exe`, dan menghapus backup.
+    `ffmpeg.exe`, `obs.dll`, `Qt6Core.dll`, dan folder `resources`, `core`, `data`,
+    `platforms` lengkap, verifikasi versi file `rona.exe`, lalu helper PowerShell
+    menunggu proses keluar, menukar folder lama dengan baru, menjalankan `rona.exe`,
+    dan menghapus backup.
 - Pengaturan (`preferences.json`, `themes.json`), project (`Documents/Rona`), dan cache
   tidak berada di dalam folder aplikasi/bundle sehingga tidak terhapus saat update. Update
   dibatalkan bila folder aplikasi tidak bisa ditulis, checksum tidak cocok, atau paket tidak

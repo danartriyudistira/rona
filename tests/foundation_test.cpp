@@ -17,6 +17,7 @@
 #include "rona/domain/timeline_playback.h"
 #include "rona/domain/undo_snapshot.h"
 #include "rona/engine/mix_state.h"
+#include "rona/platform/atomic_file.h"
 #include "rona/project/project.h"
 #include "syntetika/core/transport_scheduler.h"
 
@@ -1940,5 +1941,37 @@ TEST_CASE("Timeline M4 edit commands: move, trim, split, duplicate, nudge, delet
     // Resulting timeline still validates.
     std::string error;
     CHECK(validateTimeline(timeline, comp, &error));
+}
+
+TEST_CASE("Failed atomic file replace keeps the previous file intact") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-atomic-replace-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path target = dir / "project.rona";
+    const fs::path temp = dir / "project.rona.tmp";
+    const fs::path missingTemp = dir / "missing.tmp";
+    auto writeText = [](const fs::path& p, const std::string& text) {
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    auto readText = [](const fs::path& p) {
+        std::ifstream in(p, std::ios::binary);
+        std::string data;
+        std::getline(in, data);
+        return data;
+    };
+    writeText(target, "old-data");
+    // Simulate a failed replace: the temp file does not exist. The old target must survive.
+    CHECK_FALSE(rona::replaceFilePreservingOld(missingTemp, target, ec));
+    CHECK(fs::exists(target));
+    CHECK(readText(target) == "old-data");
+
+    writeText(temp, "new-data");
+    CHECK(rona::replaceFilePreservingOld(temp, target, ec));
+    CHECK_FALSE(fs::exists(temp));
+    CHECK(readText(target) == "new-data");
+    fs::remove_all(dir, ec);
 }
 

@@ -437,6 +437,10 @@ void UpdateChecker::onReleaseResponse(int status, const QByteArray& body) {
         if (parts.isEmpty()) continue;
         QString version = tag;
         if (version.startsWith(QLatin1Char('v'), Qt::CaseInsensitive)) version.remove(0, 1);
+        // Package manifests (Info.plist / rona.exe version resource) carry the numeric
+        // version; drop a pre-release suffix so e.g. tag v0.2.5-beta matches package 0.2.5.
+        const int dash = version.indexOf(QLatin1Char('-'));
+        if (dash >= 0) version.truncate(dash);
         if (bestVersion.isEmpty() || compareVersions(version, bestVersion) > 0) {
             best = release;
             bestVersion = version;

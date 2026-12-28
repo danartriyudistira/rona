@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "rona/platform/atomic_file.h"
 #include "rona/platform/paths.h"
 
 namespace rona {
@@ -194,12 +195,11 @@ bool Preferences::save() const {
         }
     }
 
-    // std::filesystem::rename does not replace an existing file on Windows.
-    fs::remove(path, ec);
-    fs::rename(temporary, path, ec);
-    if (ec) {
-        std::fprintf(stderr, "rona: preferences save failed: %s\n", ec.message().c_str());
-        fs::remove(temporary, ec);
+    if (!replaceFilePreservingOld(temporary, path, ec)) {
+        const std::string error = ec.message();
+        std::fprintf(stderr, "rona: preferences save failed: %s\n", error.c_str());
+        std::error_code cleanupEc;
+        fs::remove(temporary, cleanupEc);
         return false;
     }
     return true;

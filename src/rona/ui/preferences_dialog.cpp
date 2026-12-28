@@ -867,7 +867,14 @@ bool PreferencesDialog::apply() {
 }
 
 void PreferencesDialog::showAppearanceTab() {
-    if (tabs_ && featuresPage_) tabs_->setCurrentWidget(featuresPage_);
+    if (!tabs_ || !featuresPage_) return;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        QWidget* page = tabs_->widget(i);
+        if (page == featuresPage_ || (page && page->isAncestorOf(featuresPage_))) {
+            tabs_->setCurrentIndex(i);
+            return;
+        }
+    }
 }
 
 } // namespace rona::ui

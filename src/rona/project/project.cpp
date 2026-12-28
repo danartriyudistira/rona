@@ -21,6 +21,7 @@
 #include "rona/domain/clip_index.h"
 #include "rona/domain/model.h"
 #include "rona/domain/timeline.h"
+#include "rona/platform/atomic_file.h"
 
 namespace rona::core {
 namespace {
@@ -860,13 +861,7 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
 
     if (ok) {
         std::error_code renameEc;
-#if defined(_WIN32)
-        // std::filesystem::rename does not replace an existing file on Windows.
-        fs::remove(path, renameEc);
-        renameEc.clear();
-#endif
-        fs::rename(tempPath, path, renameEc);
-        if (renameEc) {
+        if (!replaceFilePreservingOld(fs::path(tempPath), fs::path(path), renameEc)) {
             ok = false;
             result.error = "could not replace " + path + ": " + renameEc.message();
         }

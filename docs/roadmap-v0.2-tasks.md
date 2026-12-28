@@ -612,7 +612,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   rollback bila gagal. `RONA_UPDATE_SMOKE=1` kini juga jalan di Windows (fake ZIP 9.9.9 +
   `.sha256` via `file://`, override `RONA_UPDATE_TEST_APP_DIR`) dan lulus `ok=1 staged=1`.
   Teks UI update dinetralkan untuk kedua platform. `src/rona.rc` numeric version
-  disamakan ke `0.2.4.0`. Sisa: build/upload `Rona-v0.2.4-win64.zip` + `.sha256` dan uji
+  disamakan ke `0.2.6.0`. Sisa: build/upload `Rona-v0.2.6-win64.zip` + `.sha256` dan uji
   manual end-to-end di DPI 100/125/150%.
 
 - **M4 core timeline editing (28 Des):** fungsi edit murni di `timeline.{h,cpp}` (snap, move,
@@ -621,7 +621,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   (in-app updater parity) sudah di-pull, build + test macOS lulus (9040 assertions / 209 test
   cases, ctest 2/2).
 
-- **v0.2.5 — View menu cleanup + M4 core (28 Des):** item **MIDI DAW** dan **Studio mode**
+- **v0.2.5 - View menu cleanup + M4 core (28 Des):** item **MIDI DAW** dan **Studio mode**
   dihapus dari menu **View** (MIDI DAW tetap di Preferences > Features; Studio/Live tetap
   lewat tombol footer Preview; `midiDawAction_`/`studioAction_` dihapus). Core M4 timeline
   edit commands (snap/move/trim/loop-extend/split/duplicate/delete/nudge) ditambahkan di
@@ -636,3 +636,14 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   hanya menampilkan **Update Sekarang** + **Cancel** (tombol "Buka di GitHub" dihapus);
   kartu splash juga hanya menampilkan **Update Sekarang** (tombol "Buka Repo" dihapus).
 
+- **Perbaikan bug pra-rilis (28 Des, v0.2.6):** helper `replaceFilePreservingOld`
+  (`MoveFileExW(MOVEFILE_REPLACE_EXISTING)` di Windows) dipakai untuk save project,
+  `preferences.json`, dan `themes.json` agar kegagalan replace tidak menghapus file lama;
+  ditambah test regresi. Updater Windows: validasi ZIP menolak komponen berakhiran
+  titik/spasi dan nama device Windows, paket wajib memuat folder `resources`, `core`,
+  `data`, `platforms`, helper memverifikasi `rona.exe` baru tetap berjalan sebelum
+  menghapus backup, Cancel tidak lagi memunculkan warning gagal, dan tag pre-release
+  dinormalisasi ke versi numerik untuk verifikasi paket. Reset Layout menerapkan ulang
+  status MIDI DAW (dock tidak bocor saat DAW off); `PreferencesDialog::showAppearanceTab`
+  memilih tab Features dengan benar; fallback `Rona.Info.plist` disamakan ke `0.2.6`.
+  Test suite total 9046 assertions / 210 test cases.

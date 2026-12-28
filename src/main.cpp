@@ -538,7 +538,12 @@ int runUpdateSmoke(QApplication& app) {
     const QString root = tmp.path();
     const QString pkgName = QStringLiteral("Rona-v9.9.9-win64");
     const QString pkgDir = root + QStringLiteral("/pkg/") + pkgName;
-    if (!QDir().mkpath(pkgDir + QStringLiteral("/resources/branding"))) return 1;
+    if (!QDir().mkpath(pkgDir + QStringLiteral("/resources/branding")) ||
+        !QDir().mkpath(pkgDir + QStringLiteral("/core")) ||
+        !QDir().mkpath(pkgDir + QStringLiteral("/data")) ||
+        !QDir().mkpath(pkgDir + QStringLiteral("/platforms"))) {
+        return 1;
+    }
     const QString sourceExe =
         QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("rona.exe"));
     if (!QFileInfo::exists(sourceExe)) {
@@ -555,7 +560,11 @@ int runUpdateSmoke(QApplication& app) {
         !writeDummy(pkgDir + QStringLiteral("/obs.dll"), QByteArrayLiteral("fake-obs")) ||
         !writeDummy(pkgDir + QStringLiteral("/Qt6Core.dll"), QByteArrayLiteral("fake-qt")) ||
         !writeDummy(pkgDir + QStringLiteral("/resources/branding/icon.ico"),
-                    QByteArrayLiteral("fake-icon"))) {
+                    QByteArrayLiteral("fake-icon")) ||
+        !writeDummy(pkgDir + QStringLiteral("/core/dummy.dll"), QByteArrayLiteral("fake-core")) ||
+        !writeDummy(pkgDir + QStringLiteral("/data/dummy.txt"), QByteArrayLiteral("fake-data")) ||
+        !writeDummy(pkgDir + QStringLiteral("/platforms/dummy.dll"),
+                    QByteArrayLiteral("fake-platform"))) {
         return 1;
     }
     const QString zip = root + QStringLiteral("/Rona-v9.9.9-win64.zip");
@@ -572,7 +581,11 @@ int runUpdateSmoke(QApplication& app) {
         addFile(pkgDir + QStringLiteral("/obs.dll"), QStringLiteral("obs.dll")) &&
         addFile(pkgDir + QStringLiteral("/Qt6Core.dll"), QStringLiteral("Qt6Core.dll")) &&
         addFile(pkgDir + QStringLiteral("/resources/branding/icon.ico"),
-                QStringLiteral("resources/branding/icon.ico"));
+                QStringLiteral("resources/branding/icon.ico")) &&
+        addFile(pkgDir + QStringLiteral("/core/dummy.dll"), QStringLiteral("core/dummy.dll")) &&
+        addFile(pkgDir + QStringLiteral("/data/dummy.txt"), QStringLiteral("data/dummy.txt")) &&
+        addFile(pkgDir + QStringLiteral("/platforms/dummy.dll"),
+                QStringLiteral("platforms/dummy.dll"));
     if (zipOk) zipOk = mz_zip_writer_finalize_archive(&archive) == MZ_TRUE;
     mz_zip_writer_end(&archive);
     if (!zipOk) {
@@ -627,7 +640,10 @@ int runUpdateSmoke(QApplication& app) {
                         QFileInfo::exists(stagedDir + QStringLiteral("/ffmpeg.exe")) &&
                         QFileInfo::exists(stagedDir + QStringLiteral("/obs.dll")) &&
                         QFileInfo::exists(stagedDir + QStringLiteral("/Qt6Core.dll")) &&
-                        QFileInfo(stagedDir + QStringLiteral("/resources")).isDir();
+                        QFileInfo(stagedDir + QStringLiteral("/resources")).isDir() &&
+                        QFileInfo(stagedDir + QStringLiteral("/core")).isDir() &&
+                        QFileInfo(stagedDir + QStringLiteral("/data")).isDir() &&
+                        QFileInfo(stagedDir + QStringLiteral("/platforms")).isDir();
     const bool passed = done && ok && staged;
     std::printf("rona: update smoke ok=%d staged=%d message=%s\n", passed ? 1 : 0,
                 staged ? 1 : 0, message.toUtf8().constData());
