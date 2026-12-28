@@ -7508,6 +7508,45 @@ void MainWindow::publishSchedulerQueueLocked() {
             events.push_back(ev);
         }
     }
+    // Timeline boundaries: schedule upcoming placement start/stop boundaries into the same
+    // audio-block transport scheduler so they are timestamped with sample offsets by the
+    // audio callback. The UI drains the due events and applies them to the runtime. Loop-end
+    // transitions are emitted by TimelinePlayback itself; boundaries after loop end are
+    // rescheduled on the next tick after the wrap.
+    if (timelinePlayback_.playing()) {
+        const int64_t currentTick = timelinePlayback_.tick();
+        const double masterNow = clock_.beat();
+        const core::TimelineLoop loop = timelinePlayback_.loop();
+        const int64_t duration = timelinePlayback_.durationTicks();
+        for (const core::Placement& placement : comp_.timeline.placements) {
+            int layerIndex = -1;
+            for (size_t i = 0; i < comp_.layers.size(); ++i) {
+                if (comp_.layers[i].id == placement.layerId) {
+                    layerIndex = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (layerIndex < 0) continue;
+            auto addBoundary = [&](syntetika::core::TransportEventKind kind, int64_t tick) {
+                if (tick <= currentTick) return;
+                if (loop.enabled && loop.endTick > loop.startTick && tick >= loop.endTick)
+                    return;
+                if (!loop.enabled && duration > 0 && tick > duration) return;
+                syntetika::core::TransportEvent ev;
+                ev.kind = kind;
+                ev.atBeat = masterNow + core::timelineTicksToBeat(tick - currentTick);
+                ev.layerId = layerIndex;
+                ev.target = -1;
+                ev.placementId = placement.id;
+                ev.clipId = placement.clipId;
+                ev.placementLayerId = placement.layerId;
+                ev.tick = tick;
+                events.push_back(ev);
+            };
+            addBoundary(syntetika::core::TransportEventKind::TimelineStart, placement.startTick);
+            addBoundary(syntetika::core::TransportEventKind::TimelineStop, placement.endTick());
+        }
+    }
     engine.replaceTransportEvents(events);
 }
 
@@ -7521,6 +7560,7 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
     const bool engineRunning = engine.running();
     sessionController_.setExternalBoundaryExecution(engineRunning);
     std::vector<syntetika::core::DueTransportEvent> due;
+    std::vector<core::TimelinePlaybackEvent> timelineDue;
     if (engineRunning) {
         engine.takeDueTransportEvents(due);
         for (const auto& fired : due) {
@@ -7540,6 +7580,20 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
                     break;
                 case syntetika::core::TransportEventKind::Seek:
                     continue;
+                case syntetika::core::TransportEventKind::TimelineStart:
+                case syntetika::core::TransportEventKind::TimelineStop: {
+                    core::TimelinePlaybackEvent te;
+                    te.kind = fired.event.kind == syntetika::core::TransportEventKind::TimelineStart
+                                  ? core::TimelinePlaybackEvent::Kind::Started
+                                  : core::TimelinePlaybackEvent::Kind::Stopped;
+                    te.placementId = fired.event.placementId;
+                    te.clipId = fired.event.clipId;
+                    te.layerId = fired.event.placementLayerId;
+                    te.layerIndex = fired.event.layerId;
+                    te.tick = fired.event.tick;
+                    timelineDue.push_back(te);
+                    continue;
+                }
             }
             sessionController_.applyTransportEvent(kind, fired.event.layerId,
                                                    fired.event.target, fired.event.atBeat,
@@ -7620,8 +7674,11 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
                 break;
         }
     }
+    if (!timelineDue.empty())
+        applyTimelineEventsLocked(timelineDue, beat, changed, triggeredNow);
     // Republish the remaining queue for the next boundary so the scheduler always mirrors
-    // the controller's queued state (launch, quantise change, cancel, pause/resume).
+    // the controller's queued state (launch, quantise change, cancel, pause/resume) and
+    // upcoming Timeline boundaries.
     publishSchedulerQueueLocked();
 }
 
@@ -7729,6 +7786,7 @@ void MainWindow::timelinePlay() {
         const auto events = timelinePlayback_.play();
         applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
         timelinePlayheadTick_ = timelinePlayback_.tick();
+        publishSchedulerQueueLocked();
         if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
         (void)anyLaunched;
     }
@@ -7743,6 +7801,7 @@ void MainWindow::timelineStop() {
         const auto events = timelinePlayback_.stop();
         applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
         timelinePlayheadTick_ = timelinePlayback_.tick();
+        publishSchedulerQueueLocked();
         if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
     }
     if (changed) refreshGrid();
@@ -7764,6 +7823,7 @@ void MainWindow::timelineSeekTick(int64_t tick) {
         auto& audio = render::AudioEngine::instance();
         if (audio.running()) audio.resyncTransport(beat);
         applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
+        publishSchedulerQueueLocked();
         if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
     }
     if (changed) refreshGrid();
@@ -8004,6 +8064,7 @@ void MainWindow::tick() {
         // autopilot walk and ended handling; the audio engine scheduler (G2.3/G2.4) fires
         // quantised boundaries and the controller applies them here. LayerRuntime stays the
         // render-facing mirror updated from controller state/events below.
+        syncTimelinePlaybackConfigurationLocked();
         syncSessionControllerLocked();
         for (const auto& event : endedEvents) {
             if (event.layer < mix_.layers.size() && mix_.layers[event.layer].placement_id != 0)
@@ -8028,12 +8089,24 @@ void MainWindow::tick() {
             changed = true;
             triggeredNow = true;
         }
-        // v0.3 M2: advance the composition Timeline with the shared master beat. Dormant
-        // until Timeline playback is started (UI remains behind kTimelineFeatureEnabled).
-        syncTimelinePlaybackConfigurationLocked();
+        // v0.3 M2: advance the composition Timeline with the shared master beat. When the
+        // audio engine is running, placement boundaries were scheduled into the sample-accurate
+        // transport scheduler and are applied from its due-event ring; the advance result is
+        // only used for loop wraps / final end-of-timeline stops. Without the engine the UI
+        // tick delta is the fallback executor.
         if (timelinePlayback_.playing() && beatDelta > 0.0) {
             const auto timelineEvents = timelinePlayback_.advanceBeats(beatDelta);
-            applyTimelineEventsLocked(timelineEvents, clock_.beat(), changed, triggeredNow);
+            bool looped = false;
+            for (const auto& ev : timelineEvents) {
+                if (ev.kind == core::TimelinePlaybackEvent::Kind::Looped) {
+                    looped = true;
+                    break;
+                }
+            }
+            const bool engineRunning = render::AudioEngine::instance().running();
+            if (!engineRunning || looped || !timelinePlayback_.playing()) {
+                applyTimelineEventsLocked(timelineEvents, clock_.beat(), changed, triggeredNow);
+            }
         }
         if (timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty())
             timelinePlayheadTick_ = timelinePlayback_.tick();

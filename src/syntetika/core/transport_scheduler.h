@@ -16,7 +16,9 @@ enum class TransportEventKind {
     LaunchColumn, ///< launch a column (target = column)
     Stop,         ///< stop a layer or placement (target = optional id)
     Clear,        ///< clear/eject a layer (target = optional id)
-    Seek          ///< seek transport (atBeat carries the target beat)
+    Seek,         ///< seek transport (atBeat carries the target beat)
+    TimelineStart,///< start a Timeline placement (placementId/clipId/tick carry identity)
+    TimelineStop  ///< stop a Timeline placement at its end boundary
 };
 
 struct TransportEvent {
@@ -25,6 +27,11 @@ struct TransportEvent {
     TransportEventKind kind = TransportEventKind::Launch;
     int layerId = -1;
     int target = -1;
+    // Timeline boundary identity (0 for Session events). layerId above stores the layer row.
+    uint64_t placementId = 0;
+    uint64_t clipId = 0;
+    uint64_t placementLayerId = 0;
+    int64_t tick = 0;
 };
 
 struct DueTransportEvent {
@@ -41,10 +48,13 @@ struct DueTransportEvent {
 class TransportScheduler {
 public:
     uint64_t schedule(TransportEventKind kind, double atBeat, int layerId = -1,
-                      int target = -1) {
+                      int target = -1, uint64_t placementId = 0, uint64_t clipId = 0,
+                      uint64_t placementLayerId = 0, int64_t tick = 0) {
         if (!std::isfinite(atBeat)) atBeat = 0.0;
         for (TransportEvent& event : events_) {
-            if (event.kind == kind && event.layerId == layerId && event.target == target) {
+            if (event.kind == kind && event.layerId == layerId && event.target == target &&
+                event.placementId == placementId && event.clipId == clipId &&
+                event.placementLayerId == placementLayerId && event.tick == tick) {
                 event.atBeat = std::max(0.0, atBeat);
                 return event.id;
             }
@@ -55,6 +65,10 @@ public:
         event.kind = kind;
         event.layerId = layerId;
         event.target = target;
+        event.placementId = placementId;
+        event.clipId = clipId;
+        event.placementLayerId = placementLayerId;
+        event.tick = tick;
         events_.push_back(event);
         return event.id;
     }

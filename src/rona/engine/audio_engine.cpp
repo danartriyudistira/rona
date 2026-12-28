@@ -2279,7 +2279,9 @@ void AudioEngine::replaceTransportEvents(
     std::lock_guard<std::mutex> lock(e.transportEventsMutex_);
     e.transportScheduler_.clear();
     for (const syntetika::core::TransportEvent& event : events)
-        e.transportScheduler_.schedule(event.kind, event.atBeat, event.layerId, event.target);
+        e.transportScheduler_.schedule(event.kind, event.atBeat, event.layerId, event.target,
+                                      event.placementId, event.clipId, event.placementLayerId,
+                                      event.tick);
 #else
     (void)events;
 #endif

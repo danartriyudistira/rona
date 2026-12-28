@@ -2079,6 +2079,26 @@ TEST_CASE("TimelinePlayback transport: play, stop, seek, loop and Session overri
     CHECK(endedStop);
 }
 
+TEST_CASE("TransportScheduler carries Timeline boundary identity and sample offsets") {
+    TransportScheduler scheduler;
+    scheduler.schedule(TransportEventKind::TimelineStart, 1.0, 2, -1, 11, 77, 5, 3840);
+    scheduler.schedule(TransportEventKind::TimelineStop, 1.0, 2, -1, 11, 77, 5, 7680);
+    // Re-scheduling the same placement/tick updates timing instead of duplicating.
+    scheduler.schedule(TransportEventKind::TimelineStart, 1.0, 2, -1, 11, 77, 5, 3840);
+    CHECK(scheduler.size() == 2);
+    auto due = scheduler.collectDue(0.5, 1.0, 48000);
+    REQUIRE(due.size() == 2);
+    CHECK(due[0].event.kind == TransportEventKind::TimelineStart);
+    CHECK(due[0].event.placementId == 11);
+    CHECK(due[0].event.clipId == 77);
+    CHECK(due[0].event.placementLayerId == 5);
+    CHECK(due[0].event.layerId == 2);
+    CHECK(due[0].event.tick == 3840);
+    CHECK(due[0].offsetSamples == 24000);
+    CHECK(due[1].event.kind == TransportEventKind::TimelineStop);
+    CHECK(due[1].event.tick == 7680);
+}
+
 TEST_CASE("LayerRuntime resolves Timeline placement clips from composition pool") {
     Composition comp = Composition::create_default();
     ensureLayerIds(comp);

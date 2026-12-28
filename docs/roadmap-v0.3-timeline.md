@@ -579,10 +579,17 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   `syncAudioEngine` menambahkan `timelineTicksToSeconds()` (beat-linear, mengikuti BPM) ke
   `AudioClipSpec.position` untuk jalur media biasa, ClipGraph lane, cooked sidecar, dan
   warped cache; jalur video non-engine memakai `playStart + offset` saat start seek.
-- **Test**: `TimelinePlayback transport...` dan `LayerRuntime resolves Timeline placement
-  clips...` di `tests/foundation_test.cpp`; suite **9150 assertions / 215 test cases**,
-  `ctest` 2/2, smoke release lulus.
-- **Belum untuk M2 penuh**: eksekusi boundary Timeline di audio callback sample-accurate
-  (saat ini mengikuti delta master beat per tick), loop-extend media di dalam placement,
-  dan scrub UI.
+- **Boundary sample-accurate**: `TransportEvent`/`TransportScheduler` kini membawa identitas
+  boundary Timeline (`TimelineStart`/`TimelineStop`, `placementId`, `clipId`,
+  `placementLayerId`, `tick`) dan dideduplikasi per placement/tick. `publishSchedulerQueueLocked`
+  menjadwalkan boundary placement ke scheduler audio callback; `applySessionControllerEventsLocked`
+  menerima `DueTransportEvent` (dengan `offsetSamples`) dan menerapkan event Timeline ke
+  runtime. Loop wrap dan akhir timeline memakai event `TimelinePlayback` (fallback tick
+  berlaku saat AudioEngine tidak berjalan).
+- **Test**: `TimelinePlayback transport...`, `TransportScheduler carries Timeline boundary...`,
+  dan `LayerRuntime resolves Timeline placement clips...` di `tests/foundation_test.cpp`;
+  suite **9161 assertions / 216 test cases**, `ctest` 2/2, smoke release lulus.
+- **Belum untuk M2 penuh**: loop-extend media di dalam placement, scrub UI, dan sinkronisasi
+  audio-block start untuk voice (event boundary sudah sample-accurate; scene audio tetap
+  di-publish per tick UI).
 
