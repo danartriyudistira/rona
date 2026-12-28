@@ -632,3 +632,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   diganti menjadi **Preferences > Features > Enable MIDI DAW**; tidak ada lagi rujukan ke
   item View yang sudah dihapus. Studio/Live tetap hanya di tombol footer Preview.
 
+- **Update UI tanpa tombol GitHub (28 Des):** dialog **Help > Check for Updates...** kini
+  hanya menampilkan **Update Sekarang** + **Cancel** (tombol "Buka di GitHub" dihapus);
+  kartu splash juga hanya menampilkan **Update Sekarang** (tombol "Buka Repo" dihapus).
+

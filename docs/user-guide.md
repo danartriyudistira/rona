@@ -454,9 +454,9 @@ fitur-fitur sebelumnya.
 > lewat tombol **Live / Studio** di footer monitor Preview.
 
 - Saat start, splash memeriksa **GitHub Releases** terbaru. Jika ada versi lebih baru,
-  kartu update menampilkan tombol **Update Sekarang** (atau **Buka Repo**).
+  kartu update menampilkan tombol **Update Sekarang** (tanpa tombol buka GitHub).
 - Menu **Help > Check for Updates...** menjalankan pemeriksaan yang sama kapan saja,
-  menampilkan versi terbaru + catatan rilis, lalu tombol **Update Sekarang**.
+  menampilkan versi terbaru + catatan rilis, lalu cukup tombol **Update Sekarang** dan **Cancel** (tanpa tombol buka GitHub).
 - Alur update otomatis (tanpa instal ulang): download paket ZIP rilis platform
   (`Rona-<tag>-macos-arm64.zip` atau `Rona-<tag>-win64.zip`) + `.sha256` → verifikasi
   **ukuran & SHA-256** → ekstrak ke folder staging → verifikasi isi & versi paket → ganti

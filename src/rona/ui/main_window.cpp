@@ -5837,15 +5837,10 @@ void MainWindow::checkForUpdatesInteractive() {
                     details += QStringLiteral("\n\n") + notes;
                 }
                 if (info.assetUrl.isEmpty()) {
-                    QMessageBox box(QMessageBox::Information, QStringLiteral("Update RONA"),
-                                    details + QStringLiteral("\n\nPaket update untuk platform ini "
-                                                             "belum tersedia untuk rilis ini."),
-                                    QMessageBox::Ok, this);
-                    QPushButton* open = box.addButton(QStringLiteral("Buka di GitHub"),
-                                                      QMessageBox::ActionRole);
-                    box.exec();
-                    if (box.clickedButton() == open)
-                        QDesktopServices::openUrl(QUrl(info.url));
+                    QMessageBox::information(
+                        this, QStringLiteral("Update RONA"),
+                        details + QStringLiteral("\n\nPaket update untuk platform ini belum "
+                                                 "tersedia untuk rilis ini."));
                     return;
                 }
                 QMessageBox box(QMessageBox::Question, QStringLiteral("Update RONA"),
@@ -5854,14 +5849,10 @@ void MainWindow::checkForUpdatesInteractive() {
                                 QMessageBox::NoButton, this);
                 QPushButton* update = box.addButton(QStringLiteral("Update Sekarang"),
                                                     QMessageBox::AcceptRole);
-                QPushButton* open = box.addButton(QStringLiteral("Buka di GitHub"),
-                                                  QMessageBox::ActionRole);
                 box.addButton(QMessageBox::Cancel);
+                box.setDefaultButton(update);
                 box.exec();
-                if (box.clickedButton() == update)
-                    startAppUpdate(info);
-                else if (box.clickedButton() == open)
-                    QDesktopServices::openUrl(QUrl(info.url));
+                if (box.clickedButton() == update) startAppUpdate(info);
             });
     checker->check();
 }

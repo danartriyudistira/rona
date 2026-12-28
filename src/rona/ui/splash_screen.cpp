@@ -226,29 +226,27 @@ void SplashScreen::updateHitRects() {
     const QFont buttonFont = inter(13, QFont::DemiBold);
     const QFontMetricsF fm(buttonFont);
 
-    const QString repoLabel = QStringLiteral("Buka Repo \u2197");
-    const qreal repoW = std::ceil(fm.horizontalAdvance(repoLabel)) + 30;
-    repoRect_ = QRectF(innerRight - repoW, y, repoW, h);
+    // While updating, the card only offers "Update Sekarang" (no "open GitHub" button).
+    repoRect_ = QRectF();
     updateRect_ = QRectF();
     if (update_.state == rona::UpdateInfo::State::UpdateAvailable &&
         !update_.assetUrl.isEmpty()) {
         const QString updateLabel = QStringLiteral("Update Sekarang");
         const qreal updateW = std::ceil(fm.horizontalAdvance(updateLabel)) + 36;
-        updateRect_ = QRectF(repoRect_.left() - 10 - updateW, y, updateW, h);
+        updateRect_ = QRectF(innerRight - updateW, y, updateW, h);
     }
 }
 
 void SplashScreen::mouseMoveEvent(QMouseEvent* event) {
     const QPointF p = toDesign(event->position());
     updateHitRects();
-    const bool overRepo = repoRect_.contains(p);
     const bool overUpdate = updateRect_.contains(p);
-    if (overRepo != hoverRepo_ || overUpdate != hoverUpdate_) {
-        hoverRepo_ = overRepo;
+    if (overUpdate != hoverUpdate_ || hoverRepo_) {
+        hoverRepo_ = false;
         hoverUpdate_ = overUpdate;
         update();
     }
-    const bool hand = overRepo || overUpdate;
+    const bool hand = overUpdate;
     if (hand != cursorHand_) {
         cursorHand_ = hand;
         setCursor(hand ? Qt::PointingHandCursor : Qt::ArrowCursor);
@@ -262,10 +260,6 @@ void SplashScreen::mousePressEvent(QMouseEvent* event) {
         const QPointF p = toDesign(event->position());
         if (updateRect_.contains(p) && onUpdateRequested_) {
             onUpdateRequested_();
-            return;
-        }
-        if (repoRect_.contains(p)) {
-            QDesktopServices::openUrl(QUrl(rona::UpdateChecker::repositoryUrl()));
             return;
         }
         if (aboutMode_ || elapsedMs() - shownAtMs_ > 500) {
@@ -523,11 +517,11 @@ void SplashScreen::paintEvent(QPaintEvent* /*event*/) {
         p.drawText(QPointF(tx, ty), label);
     };
     drawPill(updateRect_, QStringLiteral("Update Sekarang"), true, hoverUpdate_);
-    drawPill(repoRect_, QStringLiteral("Buka Repo \u2197"), false, hoverRepo_);
 
     // Installed version, bottom-left of the card.
     const qreal versionBase =
-        repoRect_.center().y() + (buttonFm.ascent() - buttonFm.descent()) / 2.0;
+        (updateRect_.isEmpty() ? QRectF(innerLeft, kCardY + 196, 1, 38) : updateRect_).center().y() +
+        (buttonFm.ascent() - buttonFm.descent()) / 2.0;
     const QFont versionFont = inter(11.5, QFont::Medium);
     const QFontMetricsF versionFm(versionFont);
     const QString build = rona::UpdateChecker::buildCommit();
@@ -537,7 +531,6 @@ void SplashScreen::paintEvent(QPaintEvent* /*event*/) {
         fullVersion += QStringLiteral(" \u00B7 build %1").arg(build);
     qreal versionLimit = innerRight;
     if (!updateRect_.isEmpty()) versionLimit = updateRect_.left() - 10;
-    else if (!repoRect_.isEmpty()) versionLimit = repoRect_.left() - 10;
     const qreal versionWidth = std::max<qreal>(0, versionLimit - innerLeft);
     const QString installedLabel = QStringLiteral("Terpasang  ");
     const qreal installedW = versionFm.horizontalAdvance(installedLabel);
