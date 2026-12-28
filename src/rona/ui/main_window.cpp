@@ -2619,7 +2619,12 @@ void MainWindow::buildUi() {
     editMenu->addSeparator();
     auto* settingsAction = editMenu->addAction(QStringLiteral("Settings..."));
     settingsAction->setObjectName(QStringLiteral("editSettingsAction"));
-    settingsAction->setShortcut(QKeySequence::Preferences);
+    // QKeySequence::Preferences is populated on macOS (Cmd+,) but empty on Windows in Qt,
+    // so keep an explicit Ctrl+, fallback to preserve the documented shortcut there.
+    QKeySequence preferencesShortcut(QKeySequence::Preferences);
+    if (preferencesShortcut.isEmpty())
+        preferencesShortcut = QKeySequence(QStringLiteral("Ctrl+,"));
+    settingsAction->setShortcut(preferencesShortcut);
     connect(settingsAction, &QAction::triggered, this, &MainWindow::openPreferences);
     // macOS AppKit injects "Writing Tools", "Start Dictation" and "Emoji & Symbols" into
     // any menu titled "Edit". Strip those system items so Edit only contains RONA's own
@@ -2972,7 +2977,8 @@ void MainWindow::buildUi() {
 
     auto* settingsButton = new QPushButton(QStringLiteral("Settings"), this);
     settingsButton->setToolTip(
-        QStringLiteral("Audio, MIDI, content and plugin preferences (Ctrl+,)"));
+        QStringLiteral("Audio, MIDI, content and plugin preferences (%1)")
+            .arg(preferencesShortcut.toString(QKeySequence::NativeText)));
     connect(settingsButton, &QPushButton::clicked, this, &MainWindow::openPreferences);
     bar->addWidget(settingsButton);
 

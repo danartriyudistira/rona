@@ -656,9 +656,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   shortcut ganda). Item sistem macOS yang disuntikkan AppKit ke menu Edit (*Writing Tools*,
   *Start Dictation*, *Emoji & Symbols*) dihapus otomatis saat menu dibuka.
 
-- **v0.2.8 — Preferences > Video: Composition Canvas (28 Des):** tab Video mendapat bagian
-  **Composition Canvas** (preset 16:9/9:16/4:3/1:1/21:9 + Custom, spin width 16–7680 px /
-  height 16–4320 px). Apply/OK memanggil `MainWindow::setCanvasSize()` untuk project aktif
+- **v0.2.8 - Preferences > Video: Composition Canvas (28 Des):** tab Video mendapat bagian
+  **Composition Canvas** (preset 16:9/9:16/4:3/1:1/21:9 + Custom, spin width 16-7680 px /
+  height 16-4320 px). Apply/OK memanggil `MainWindow::setCanvasSize()` untuk project aktif
   lewat callback `onCanvasChanged`; Cancel tidak mengubah canvas. Tab Video dibungkus
   QScrollArea agar tetap muat di jendela kecil.
 
@@ -671,3 +671,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `-win64-setup.exe` (fallback `-win64.zip` lama): verifikasi versi file installer, lalu helper
   PowerShell menjalankan installer senyap dengan backup/rollback folder aplikasi.
 
+- **Paritas Windows shortcut Settings (28 Des):** `QKeySequence::Preferences` kosong di Qt
+  Windows (hanya terisi `Cmd+,` di macOS), sementara shortcut tombol toolbar sudah dihapus
+  pada penyesuaian menu Edit. `Edit > Settings...` kini memakai fallback eksplisit `Ctrl+,`
+  bila standard key kosong, dan tooltip tombol Settings menampilkan native shortcut.
