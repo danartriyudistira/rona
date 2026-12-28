@@ -704,6 +704,9 @@ private:
                         if (!spec->hidden &&
                             (spec->category != core::NodeCategory::Visual3D ||
                              core::engine3DEnabled()) &&
+                            ((spec->category != core::NodeCategory::AudioInstrument &&
+                              spec->category != core::NodeCategory::Midi) ||
+                             core::midiDawEnabled()) &&
                             (!filter_ || filter_(*spec)))
                             group.specs.push_back(spec);
                 if (!group.specs.empty()) groups.push_back(std::move(group));

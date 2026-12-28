@@ -3,9 +3,14 @@
 #include <string>
 #include <vector>
 
+#include "nodes/core/node_graph.h"
+#include "nodes/core/node_registry.h"
+#include "nodes/modules/utility/utility_control.h"
 #include "rona/domain/audio_idle.h"
 #include "rona/domain/clip_index.h"
+#include "rona/domain/cook.h"
 #include "rona/domain/gltf_clip.h"
+#include "rona/domain/model.h"
 #include "rona/domain/instance_key.h"
 #include "rona/domain/session_controller.h"
 #include "rona/domain/timeline.h"
@@ -874,6 +879,538 @@ TEST_CASE("Projects stay format v2 until timeline/pool is used, then save/load r
     CHECK(restored.clips == v3Loaded.clips);
 
     fs::remove_all(dir, ec);
+}
+
+TEST_CASE("Clip cook metadata round-trips additively in v2 and v3 projects") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-cook-project-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    Clip live;
+    live.id = 7;
+    live.name = "Live";
+    json liveJson;
+    to_json(liveJson, live);
+    CHECK_FALSE(liveJson.contains("cook"));
+
+    Clip clip = live;
+    clip.name = "Frozen";
+    clip.cook.enabled = true;
+    clip.cook.cook_key = "0123456789abcdef";
+    clip.cook.file = "7-0123456789abcdef.mov";
+    clip.cook.width = 1920;
+    clip.cook.height = 1080;
+    clip.cook.fps = 60.0;
+    clip.cook.frames = 120;
+    clip.cook.duration_secs = 2.0;
+    clip.cook.length_ticks = 7680;
+    clip.cook.baked_bpm = 120.0;
+    clip.cook.codec = "hapq";
+    clip.cook.created_at = "2026-12-27T12:00:00Z";
+    clip.cook.loop = true;
+
+    json encoded;
+    to_json(encoded, clip);
+    REQUIRE(encoded.contains("cook"));
+    CHECK(encoded["cook"]["enabled"] == true);
+    CHECK(encoded["cook"]["cook_key"] == "0123456789abcdef");
+    CHECK(encoded["cook"]["length_ticks"] == 7680);
+    const Clip decoded = encoded.get<Clip>();
+    CHECK(decoded.cook == clip.cook);
+    CHECK(decoded == clip);
+
+    // Format v2 project (Session grid only).
+    Composition legacy = Composition::create_default();
+    legacy.layers[0].clips[0] = clip;
+    legacy.next_id = 8;
+    const fs::path v2Path = dir / "cook-v2.rona";
+    REQUIRE(saveProject(v2Path.string(), legacy).ok);
+    const json v2Manifest = json::parse(readProjectEntry(v2Path.string(), ".package/manifest.json"));
+    CHECK(v2Manifest["formatVersion"] == 2);
+    const json v2Body = json::parse(readProjectEntry(v2Path.string(), "visuals/composition.json"));
+    CHECK(v2Body["layers"][0]["clips"][0]["cook"]["enabled"] == true);
+    Composition v2Loaded;
+    REQUIRE(loadProject(v2Path.string(), v2Loaded).ok);
+    REQUIRE(v2Loaded.layers[0].clips[0].has_value());
+    CHECK(v2Loaded.layers[0].clips[0]->cook == clip.cook);
+
+    // Format v3 project (Timeline placement + clip pool).
+    Composition v3 = legacy;
+    ensureLayerIds(v3);
+    v3.timeline.placements.push_back(
+        Placement{0, 7, v3.layers[0].id, 0, 7680, 0, true, "Frozen"});
+    v3.next_id = 8;
+    const fs::path v3Path = dir / "cook-v3.rona";
+    REQUIRE(saveProject(v3Path.string(), v3).ok);
+    const json v3Manifest = json::parse(readProjectEntry(v3Path.string(), ".package/manifest.json"));
+    CHECK(v3Manifest["formatVersion"] == 3);
+    Composition v3Loaded;
+    REQUIRE(loadProject(v3Path.string(), v3Loaded).ok);
+    REQUIRE(v3Loaded.clips.count(7) == 1);
+    CHECK(v3Loaded.clips.at(7).cook == clip.cook);
+    CHECK(v3Loaded.timeline.placements.size() == 1);
+    CHECK(v3Loaded.timeline.placements[0].clipId == 7);
+
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("MIDI DAW foundation toggle filters DAW node modules while keeping audio FX") {
+    using namespace rona::core;
+    setMidiDawEnabled(true);
+    REQUIRE(midiDawEnabled());
+    bool hasInstrument = false;
+    bool hasMidi = false;
+    bool hasEffect = false;
+    for (const NodeTypeSpec& spec : nodeTypeSpecs()) {
+        if (spec.category == NodeCategory::AudioInstrument) hasInstrument = true;
+        if (spec.category == NodeCategory::Midi) hasMidi = true;
+        if (spec.category == NodeCategory::AudioEffect) hasEffect = true;
+    }
+    CHECK(hasInstrument);
+    CHECK(hasMidi);
+    CHECK(hasEffect);
+
+    setMidiDawEnabled(false);
+    REQUIRE_FALSE(midiDawEnabled());
+    hasInstrument = false;
+    hasMidi = false;
+    hasEffect = false;
+    for (const NodeTypeSpec& spec : nodeTypeSpecs()) {
+        if (spec.category == NodeCategory::AudioInstrument) hasInstrument = true;
+        if (spec.category == NodeCategory::Midi) hasMidi = true;
+        if (spec.category == NodeCategory::AudioEffect) hasEffect = true;
+    }
+    CHECK_FALSE(hasInstrument);
+    CHECK_FALSE(hasMidi);
+    CHECK(hasEffect);
+    // Legacy graph lookup still resolves hidden DAW modules so old projects compile safely.
+    CHECK(findNodeType("synth") != nullptr);
+    CHECK(findNodeType("midi_clip") != nullptr);
+
+    setMidiDawEnabled(true);
+    CHECK(midiDawEnabled());
+}
+
+TEST_CASE("Cook supports audio sidecar metadata, capabilities and cleanup") {
+    namespace fs = std::filesystem;
+    using namespace rona::core;
+    const fs::path dir = fs::temp_directory_path() / "rona-cook-audio-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    LayerInstrumentSpec inst;
+    inst.kind = "poly_synth";
+    CHECK(inst.active());
+    const std::string ctx = cookAudioContextKey(inst);
+    CHECK(!ctx.empty());
+    LayerInstrumentSpec changed = inst;
+    changed.gain = 0.5f;
+    CHECK(cookAudioContextKey(changed) != ctx);
+    CHECK(cookAudioContextKey(LayerInstrumentSpec{}).empty());
+    LayerInstrumentSpec nodeInst;
+    nodeInst.kind = "node";
+    CHECK(cookAudioContextKey(nodeInst).empty());
+
+    Clip midi;
+    midi.id = 42;
+    midi.source = makePureMidiClipSource();
+    midi.midi_clip.length_beats = 2.0f;
+    MidiClipNote note;
+    note.pitch = 60;
+    note.start = 0.0;
+    note.length = 0.5;
+    note.velocity = 0.9f;
+    midi.midi_clip.notes.push_back(note);
+    const CookCapabilities midiCaps = cookCapabilitiesForClip(midi, inst);
+    CHECK_FALSE(midiCaps.visual);
+    CHECK(midiCaps.audio);
+    CHECK(midiCaps.any());
+    const CookCapabilities noInstCaps = cookCapabilitiesForClip(midi, LayerInstrumentSpec{});
+    CHECK_FALSE(noInstCaps.any());
+
+    Clip nodeGraph;
+    nodeGraph.id = 43;
+    nodeGraph.source = json{
+        {"id", "rona_nodes"},
+        {"type", "obs"},
+        {"settings", {{"graph",
+                       {{"nodes", json::array({json{{"id", 1}, {"type", "oscillator"}},
+                                               json{{"id", 2}, {"type", "audio_output"}}})}}}}}};
+    const CookCapabilities nodeCaps = cookCapabilitiesForClip(nodeGraph, LayerInstrumentSpec{});
+    CHECK(nodeCaps.visual);
+    CHECK(nodeCaps.audio);
+
+    CookRecipe recipeA;
+    recipeA.audio_context_hash = ctx;
+    CookRecipe recipeB = recipeA;
+    recipeB.audio_context_hash = "different-context";
+    CHECK(cookKeyFor(midi, recipeA, dir.string()) != cookKeyFor(midi, recipeB, dir.string()));
+    // Empty context is omitted so legacy visual cook keys keep their old value.
+    CookRecipe visualRecipe;
+    CHECK(cookKeyFor(nodeGraph, visualRecipe, dir.string()) ==
+          cookKeyFor(nodeGraph, visualRecipe, dir.string()));
+
+    const std::string cacheRoot = (dir / "cache").string();
+    const std::string projectPath = (dir / "audio.rona").string();
+    const std::string cookDir = cookDirectory(cacheRoot, projectPath);
+    const std::string key = "0123456789abcdef";
+    CHECK(cookAudioFileName(42, key) == "42-0123456789abcdef.f32");
+    CHECK(cookAudioPathFor(cacheRoot, projectPath, 42, key) ==
+          (fs::path(cookDir) / "42-0123456789abcdef.f32").string());
+
+    CookMeta meta;
+    meta.enabled = true;
+    meta.cook_key = key;
+    meta.width = 1280;
+    meta.height = 720;
+    meta.fps = 60.0;
+    meta.baked_bpm = 120.0;
+    meta.length_ticks = 3840;
+    meta.codec = "hapq";
+    meta.has_audio = true;
+    meta.audio_file = cookAudioFileName(42, key);
+    meta.audio_frames = 48000;
+    meta.audio_sample_rate = 48000;
+    meta.audio_context_hash = ctx;
+    CHECK(evaluateCookStatus(meta, key, cookDir) == CookStatus::Missing);
+    fs::create_directories(cookDir, ec);
+    {
+        std::ofstream out(fs::path(cookDir) / meta.audio_file, std::ios::binary);
+        out << "f32-audio-bytes";
+    }
+    CHECK(evaluateCookStatus(meta, key, cookDir) == CookStatus::Cooked);
+
+    // A cook with visual + audio requires both files.
+    meta.file = cookFileName(42, key);
+    CHECK(evaluateCookStatus(meta, key, cookDir) == CookStatus::Missing);
+    {
+        std::ofstream out(fs::path(cookDir) / meta.file, std::ios::binary);
+        out << "mov";
+    }
+    CHECK(evaluateCookStatus(meta, key, cookDir) == CookStatus::Cooked);
+
+    const std::string orphan = (fs::path(cookDir) / "orphan.f32").string();
+    {
+        std::ofstream out(orphan, std::ios::binary);
+        out << "xxxx";
+    }
+    const CookCleanupResult cleaned = cleanupCookCache(cookDir, {meta});
+    CHECK(cleaned.removed_files == 1);
+    CHECK(cleaned.kept_files == 2);
+    CHECK_FALSE(fs::exists(orphan));
+    CHECK(fs::exists(fs::path(cookDir) / meta.audio_file));
+    CHECK(fs::exists(fs::path(cookDir) / meta.file));
+
+    // JSON round trip keeps the audio fields and recipe context.
+    const json j = meta;
+    CookMeta parsed;
+    from_json(j, parsed);
+    CHECK(parsed == meta);
+    CHECK(parsed.has_audio);
+    CHECK(parsed.audio_file == meta.audio_file);
+    CHECK(parsed.audio_frames == 48000);
+    CHECK(parsed.audio_sample_rate == 48000);
+    CHECK(parsed.audio_context_hash == ctx);
+    CHECK(cookRecipeFromMeta(parsed).audio_context_hash == ctx);
+
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("Cook key tracks visual definition, recipe, asset contents and ignores identity") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-cook-key-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path model = dir / "model.glb";
+    {
+        std::ofstream out(model, std::ios::binary);
+        out << "glb-v1";
+    }
+
+    Clip clip;
+    clip.id = 42;
+    clip.name = "Hero";
+    clip.source = json{
+        {"id", "rona_nodes"},
+        {"type", "rona_nodes"},
+        {"settings",
+         {{"graph",
+           {{"nodes", json::array({json{{"id", 1},
+                                        {"type", "gltf_mesh"},
+                                        {"params", {{"path", model.string()}}}}})}}}}}};
+    clip.params[0] = 0.5f;
+
+    CookRecipe recipe;
+    recipe.width = 1280;
+    recipe.height = 720;
+    recipe.fps = 60.0;
+    recipe.bpm = 120.0;
+    recipe.length_ticks = 3840;
+    recipe.codec = "hapq";
+
+    const std::string key = cookKeyFor(clip, recipe, dir.string());
+    CHECK(key.size() == 16);
+    CHECK(cookKeyFor(clip, recipe, dir.string()) == key);
+
+    // Identity/non-visual bookkeeping does not invalidate a cook.
+    Clip renamed = clip;
+    renamed.id = 99;
+    renamed.name = "Renamed";
+    renamed.color = 4;
+    renamed.playhead = 12.5;
+    CHECK(cookKeyFor(renamed, recipe, dir.string()) == key);
+
+    // Visual definition changes do.
+    Clip paramsChanged = clip;
+    paramsChanged.params[0] = 0.75f;
+    CHECK(cookKeyFor(paramsChanged, recipe, dir.string()) != key);
+
+    Clip graphChanged = clip;
+    graphChanged.source["settings"]["graph"]["nodes"][0]["params"]["scale"] = 2.0;
+    CHECK(cookKeyFor(graphChanged, recipe, dir.string()) != key);
+
+    // Clip-level effects live on top of the cooked node output and must not invalidate
+    // the node cook.
+    Clip effectChanged = clip;
+    Effect blur;
+    blur.kind = "blur";
+    effectChanged.effects.push_back(blur);
+    CHECK(cookKeyFor(effectChanged, recipe, dir.string()) == key);
+
+    Clip transformChanged = clip;
+    transformChanged.transform.params["pos_x"] = Param{12.0f, {}};
+    CHECK(cookKeyFor(transformChanged, recipe, dir.string()) != key);
+
+    // Recipe changes do.
+    CookRecipe otherRecipe = recipe;
+    otherRecipe.bpm = 130.0;
+    CHECK(cookKeyFor(clip, otherRecipe, dir.string()) != key);
+    otherRecipe = recipe;
+    otherRecipe.width = 1920;
+    CHECK(cookKeyFor(clip, otherRecipe, dir.string()) != key);
+    otherRecipe = recipe;
+    otherRecipe.fps = 30.0;
+    CHECK(cookKeyFor(clip, otherRecipe, dir.string()) != key);
+    otherRecipe = recipe;
+    otherRecipe.length_ticks = 7680;
+    CHECK(cookKeyFor(clip, otherRecipe, dir.string()) != key);
+    otherRecipe = recipe;
+    otherRecipe.codec = "hap";
+    CHECK(cookKeyFor(clip, otherRecipe, dir.string()) != key);
+
+    // Asset content changes invalidate; restoring identical content restores the key.
+    {
+        std::ofstream out(model, std::ios::binary);
+        out << "glb-v2-longer";
+    }
+    const std::string keyV2 = cookKeyFor(clip, recipe, dir.string());
+    CHECK(keyV2 != key);
+    {
+        std::ofstream out(model, std::ios::binary);
+        out << "glb-v1";
+    }
+    CHECK(cookKeyFor(clip, recipe, dir.string()) == key);
+
+    // Missing asset yields a stable missing fingerprint, distinct from an existing file.
+    fs::remove(model, ec);
+    const std::string missingKey = cookKeyFor(clip, recipe, dir.string());
+    CHECK(missingKey != key);
+    CHECK(cookKeyFor(clip, recipe, dir.string()) == missingKey);
+
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("Cook cache layout resolves status and cleans unreferenced files") {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-cook-cache-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+
+    CHECK(cookDurationSeconds(1920, 120.0) == Catch::Approx(0.5));
+    CHECK(cookDurationSeconds(7680, 120.0) == Catch::Approx(2.0));
+    CHECK(cookDurationSeconds(15360, 120.0) == Catch::Approx(4.0));
+    CHECK(cookFrameCount(7680, 120.0, 60.0) == 120);
+    CHECK(cookFrameCount(15360, 120.0, 60.0) == 240);
+    CHECK(cookDurationSeconds(0, 120.0) == 0.0);
+    CHECK(cookFrameCount(1920, 0.0, 60.0) == 0);
+
+    CHECK(std::string(cookStatusToString(CookStatus::Live)) == "live");
+    CHECK(std::string(cookStatusToString(CookStatus::Cooked)) == "cooked");
+    CHECK(std::string(cookStatusToString(CookStatus::NeedsRecook)) == "needs_recook");
+    CHECK(std::string(cookStatusToString(CookStatus::Missing)) == "missing");
+    CHECK(cookStatusFromString("cooked") == CookStatus::Cooked);
+    CHECK(cookStatusFromString("needs_recook") == CookStatus::NeedsRecook);
+    CHECK(cookStatusFromString("missing") == CookStatus::Missing);
+    CHECK(cookStatusFromString("unknown") == CookStatus::Live);
+
+    const std::string cacheRoot = (dir / "cache").string();
+    const std::string projectPath = (dir / "demo.rona").string();
+    const std::string cookDir = cookDirectory(cacheRoot, projectPath);
+    CHECK(cookDir.find("Cooked") != std::string::npos);
+    CHECK(cookProjectKey("") == "unsaved");
+    CHECK(cookProjectKey(projectPath) != "unsaved");
+    CHECK(cookDirectory(cacheRoot, projectPath) == cookDir);
+
+    const std::string key = "abcdef0123456789";
+    const std::string fileName = cookFileName(42, key);
+    CHECK(fileName == "42-abcdef0123456789.mov");
+    CHECK(cookPathFor(cacheRoot, projectPath, 42, key) ==
+          (fs::path(cookDir) / fileName).string());
+
+    CookMeta meta;
+    meta.enabled = false;
+    meta.cook_key = key;
+    meta.file = fileName;
+    CHECK(evaluateCookStatus(meta, "different-key", cookDir) == CookStatus::Live);
+
+    meta.enabled = true;
+    CHECK(evaluateCookStatus(meta, "different-key", cookDir) == CookStatus::NeedsRecook);
+    CHECK(evaluateCookStatus(meta, key, cookDir) == CookStatus::Missing);
+
+    fs::create_directories(cookDir, ec);
+    {
+        std::ofstream out(fs::path(cookDir) / fileName, std::ios::binary);
+        out << "cooked-bytes";
+    }
+    CHECK(evaluateCookStatus(meta, key, cookDir) == CookStatus::Cooked);
+
+    const fs::path orphanVideo = fs::path(cookDir) / "orpha.mov";
+    const fs::path orphanTemp = fs::path(cookDir) / "partial.tmp";
+    {
+        std::ofstream out(orphanVideo, std::ios::binary);
+        out << "12345";
+        std::ofstream tmp(orphanTemp, std::ios::binary);
+        tmp << "tmp";
+    }
+    const CookCleanupResult cleaned = cleanupCookCache(cookDir, {meta});
+    CHECK(cleaned.removed_files == 2);
+    CHECK(cleaned.kept_files == 1);
+    CHECK(cleaned.freed_bytes == 8);
+    CHECK(fs::exists(fs::path(cookDir) / fileName));
+    CHECK_FALSE(fs::exists(orphanVideo));
+    CHECK_FALSE(fs::exists(orphanTemp));
+
+    const CookCleanupResult second = cleanupCookCache(cookDir, {meta});
+    CHECK(second.removed_files == 0);
+    CHECK(second.kept_files == 1);
+    CHECK(second.freed_bytes == 0);
+
+    const CookCleanupResult missingDir = cleanupCookCache((dir / "no-such-dir").string(), {});
+    CHECK(missingDir.removed_files == 0);
+    CHECK(missingDir.kept_files == 0);
+
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE("Time Slider and FFT Audio utility nodes evaluate and expose parameter drive") {
+    using namespace rona::nodes;
+    const NodeTypeSpec* ts = findNodeType("time_slider");
+    const NodeTypeSpec* fft = findNodeType("fft_audio");
+    REQUIRE(ts != nullptr);
+    REQUIRE(fft != nullptr);
+    CHECK(ts->category == NodeCategory::Utility);
+    CHECK(fft->category == NodeCategory::Utility);
+    CHECK(ts->outputs.size() == 1);
+    CHECK(ts->outputs[0].type == NodePortType::Float);
+    CHECK(fft->outputs.size() == 1);
+    CHECK(fft->outputs[0].type == NodePortType::Float);
+    CHECK(ts->inputs.empty());
+    CHECK(fft->inputs.empty());
+
+    // Time Slider: beat/seconds cycles, curves, phase and min/max scaling.
+    json tsParams = defaultParams(*ts);
+    tsParams["sync"] = "beats";
+    tsParams["beats"] = 4.0f;
+    tsParams["wave"] = "pingpong";
+    CHECK(evaluateTimeSliderValue(0.0, 0.0, tsParams) == Catch::Approx(0.0f));
+    CHECK(evaluateTimeSliderValue(1.0, 2.0, tsParams) == Catch::Approx(1.0f));
+    CHECK(evaluateTimeSliderValue(2.0, 4.0, tsParams) == Catch::Approx(0.0f));
+    tsParams["wave"] = "ramp";
+    CHECK(evaluateTimeSliderValue(1.0, 2.0, tsParams) == Catch::Approx(0.5f));
+    tsParams["wave"] = "square";
+    CHECK(evaluateTimeSliderValue(0.5, 1.0, tsParams) == Catch::Approx(1.0f));
+    CHECK(evaluateTimeSliderValue(1.5, 3.0, tsParams) == Catch::Approx(0.0f));
+    tsParams["sync"] = "seconds";
+    tsParams["seconds"] = 4.0f;
+    tsParams["wave"] = "pingpong";
+    CHECK(evaluateTimeSliderValue(2.0, 0.0, tsParams) == Catch::Approx(1.0f));
+    tsParams["min"] = 0.2f;
+    tsParams["max"] = 0.8f;
+    CHECK(evaluateTimeSliderValue(2.0, 0.0, tsParams) == Catch::Approx(0.8f));
+    CHECK(evaluateTimeSliderValue(0.0, 0.0, tsParams) == Catch::Approx(0.2f));
+
+    // FFT Audio: band selection, direct follower, trigger pulse and gate.
+    json fftParams = defaultParams(*fft);
+    fftParams["band"] = "low";
+    fftParams["respond"] = "direct";
+    fftParams["gain"] = 1.0f;
+    fftParams["attack"] = 0.01f;
+    fftParams["decay"] = 0.1f;
+    FftAudioState state;
+    const std::array<float, 3> lowBand{0.5f, 0.1f, 0.9f};
+    const float first = evaluateFftAudioValue(lowBand, fftParams, 0.0, state);
+    const float second = evaluateFftAudioValue(lowBand, fftParams, 1.0 / 60.0, state);
+    CHECK(first > 0.0f);
+    CHECK(second > first);
+    CHECK(second <= 0.5f);
+    fftParams["band"] = "high";
+    FftAudioState highState;
+    const float high = evaluateFftAudioValue(lowBand, fftParams, 0.0, highState);
+    CHECK(high > second);
+
+    fftParams["band"] = "low";
+    fftParams["respond"] = "trigger";
+    fftParams["threshold"] = 0.5f;
+    fftParams["decay"] = 0.5f;
+    FftAudioState triggerState;
+    CHECK(evaluateFftAudioValue(std::array<float, 3>{0.1f, 0.0f, 0.0f}, fftParams, 0.0, triggerState) ==
+          Catch::Approx(0.0f));
+    CHECK(evaluateFftAudioValue(std::array<float, 3>{0.9f, 0.0f, 0.0f}, fftParams, 0.1, triggerState) ==
+          Catch::Approx(1.0f));
+    const float decayed =
+        evaluateFftAudioValue(std::array<float, 3>{0.9f, 0.0f, 0.0f}, fftParams, 0.2, triggerState);
+    CHECK(decayed > 0.5f);
+    CHECK(decayed < 1.0f);
+
+    fftParams["respond"] = "gate";
+    FftAudioState gateState;
+    CHECK(evaluateFftAudioValue(std::array<float, 3>{0.6f, 0.0f, 0.0f}, fftParams, 0.0, gateState) ==
+          Catch::Approx(1.0f));
+    CHECK(evaluateFftAudioValue(std::array<float, 3>{0.2f, 0.0f, 0.0f}, fftParams, 0.1, gateState) ==
+          Catch::Approx(0.0f));
+
+    // Both nodes are time/audio reactive and compile as Float sources wired into a visual
+    // node's auto-generated parameter port.
+    NodeGraph graph;
+    NodeGraphNode colorize;
+    colorize.id = 1;
+    colorize.type = "colorize";
+    if (const NodeTypeSpec* colorSpec = findNodeType("colorize"))
+        colorize.params = defaultParams(*colorSpec);
+    NodeGraphNode slider;
+    slider.id = 2;
+    slider.type = "time_slider";
+    slider.params = defaultParams(*ts);
+    NodeGraphNode analyzer;
+    analyzer.id = 3;
+    analyzer.type = "fft_audio";
+    analyzer.params = defaultParams(*fft);
+    graph.nodes = {colorize, slider, analyzer};
+    graph.cables.push_back(NodeGraphCable{2, "out", 1, "amount"});
+    graph.cables.push_back(NodeGraphCable{3, "out", 1, "brightness"});
+    CHECK_FALSE(nodeGraphIsStatic(graph));
+    CompiledGraph compiled;
+    std::string error;
+    REQUIRE(compileNodeGraph(graph, compiled, &error));
+    const auto inputIt = compiled.inputs.find(0);
+    REQUIRE(inputIt != compiled.inputs.end());
+    CHECK(inputIt->second.count("amount") == 1);
+    CHECK(inputIt->second.count("brightness") == 1);
 }
 
 TEST_CASE("Dropped glTF becomes a valid 3D node composition clip") {

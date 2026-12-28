@@ -3,12 +3,34 @@
 #include <QImage>
 
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
 #include "nodes/core/node_graph.h"
 
 namespace rona::render {
+
+/// Reusable offline renderer for one cooked clip. Owns a private VisualRenderPool so
+/// frame-by-frame bake jobs do not contend with the Node Editor's shared preview pool and
+/// do not thrash its cached plan. Call `render` sequentially from one worker thread.
+class NodeGraphFrameRenderer {
+public:
+    NodeGraphFrameRenderer();
+    ~NodeGraphFrameRenderer();
+    NodeGraphFrameRenderer(const NodeGraphFrameRenderer&) = delete;
+    NodeGraphFrameRenderer& operator=(const NodeGraphFrameRenderer&) = delete;
+
+    /// Renders the final graph output (same visual pipeline as `rona_nodes`, without
+    /// per-node card images) flattened over black. Returns false when no visual output
+    /// was produced.
+    bool render(const core::CompiledGraph& compiled, uint64_t graphVersion, double time,
+                double beat, int width, int height, QImage& output);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 /// Renders a compiled node graph at preview size through the same visual pipeline as the
 /// `rona_nodes` output source. Fills `output` with the final graph picture and `nodeImages`

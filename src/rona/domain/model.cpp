@@ -305,6 +305,8 @@ void to_json(json& j, const Clip& v) {
     // Additive only: legacy clips never get this key, so old project files stay byte-for-
     // byte schema compatible and older RONA builds simply ignore it on converted clips.
     if (v.clip_graph) j["clip_graph"] = *v.clip_graph;
+    // Derived cook cache metadata: omitted for live clips so legacy JSON is unchanged.
+    if (!(v.cook == CookMeta{})) j["cook"] = v.cook;
 }
 
 void from_json(const json& j, Clip& v) {
@@ -398,6 +400,8 @@ void from_json(const json& j, Clip& v) {
         v.audio_edit = it->get<ClipAudioEdit>();
     if (const auto it = j.find("clip_graph"); it != j.end() && it->is_object())
         v.clip_graph = it->get<ClipGraph>();
+    if (const auto it = j.find("cook"); it != j.end() && it->is_object())
+        v.cook = it->get<CookMeta>();
 }
 
 // --- Column / Deck --------------------------------------------------------

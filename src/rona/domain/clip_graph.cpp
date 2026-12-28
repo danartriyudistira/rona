@@ -358,6 +358,56 @@ bool graphPathExists(const NodeGraph& graph, uint32_t from, uint32_t to) {
     return graphPathExistsToPort(graph, from, to, nullptr);
 }
 
+const NodeGraphNode* findOutputNodeConst(const NodeGraph& graph) {
+    const NodeGraphNode* legacy = nullptr;
+    for (const NodeGraphNode& node : graph.nodes) {
+        if (node.type == kClipOutputType) return &node;
+        if (node.type == kLegacyOutputType && !legacy) legacy = &node;
+    }
+    return legacy;
+}
+
+bool outputPortMatches(const std::string& outputType, const char* wantedPort,
+                       const std::string& cablePort) {
+    if (!wantedPort || !wantedPort[0]) return true;
+    const std::string wanted(wantedPort);
+    if (cablePort == wanted) return true;
+    if (outputType != kLegacyOutputType) return false;
+    // Legacy single-output wrapper graphs use the `in` input (older fixtures sometimes
+    // named it `video`/`audio`); accept those spellings on the legacy output node only.
+    if (wanted == "video")
+        return cablePort == "in" || cablePort == "video" || cablePort.empty();
+    if (wanted == "audio") return cablePort == "audio" || cablePort == "in";
+    return false;
+}
+
+/// Every node with a cable path into `output`'s requested input port, traversed backwards.
+/// An intermediate node is considered active when any of its inputs is consumed by an
+/// active node, so chains like media.audio -> audio FX -> clip_output.audio stay routed.
+std::unordered_set<uint32_t> upstreamNodesForOutputPort(const NodeGraph& graph,
+                                                       const NodeGraphNode* output,
+                                                       const char* port) {
+    std::unordered_set<uint32_t> upstream;
+    if (!output) return upstream;
+    std::queue<uint32_t> queue;
+    auto add = [&](uint32_t id) {
+        if (id == 0 || !graph.findNode(id)) return;
+        if (upstream.insert(id).second) queue.push(id);
+    };
+    for (const NodeGraphCable& cable : graph.cables) {
+        if (cable.to == output->id && outputPortMatches(output->type, port, cable.to_port))
+            add(cable.from);
+    }
+    while (!queue.empty()) {
+        const uint32_t current = queue.front();
+        queue.pop();
+        for (const NodeGraphCable& cable : graph.cables) {
+            if (cable.to == current) add(cable.from);
+        }
+    }
+    return upstream;
+}
+
 bool instrumentSpecFromNode(const NodeGraphNode& node, LayerInstrumentSpec& out) {
     out = LayerInstrumentSpec{};
     std::string kind;
@@ -564,6 +614,11 @@ std::vector<std::pair<uint32_t, uint32_t>> clipGraphTimelineLinks(const Clip& cl
     std::vector<std::pair<uint32_t, uint32_t>> out;
     if (!clipHasSplitMediaGraph(clip)) return out;
     const NodeGraph& graph = clip.clip_graph->graph;
+    const NodeGraphNode* output = findOutputNodeConst(graph);
+    const std::unordered_set<uint32_t> audioRouted =
+        upstreamNodesForOutputPort(graph, output, "audio");
+    const std::unordered_set<uint32_t> videoRouted =
+        upstreamNodesForOutputPort(graph, output, "video");
     std::unordered_set<uint32_t> seenVideos;
     for (const NodeGraphCable& cable : graph.cables) {
         if (cable.from_port != "timeline" || cable.to_port != "timeline") continue;
@@ -571,6 +626,9 @@ std::vector<std::pair<uint32_t, uint32_t>> clipGraphTimelineLinks(const Clip& cl
         const NodeGraphNode* to = graph.findNode(cable.to);
         if (!from || !to || from->type != kAudioNodeType || to->type != kVideoNodeType)
             continue;
+        // A timeline cable only controls a rendered video when its audio driver is routed
+        // to Clip Output and the video node is part of the active video route.
+        if (audioRouted.count(from->id) == 0 || videoRouted.count(to->id) == 0) continue;
         if (!seenVideos.insert(to->id).second) continue; // one timeline driver per video
         out.emplace_back(from->id, to->id);
     }
@@ -583,10 +641,27 @@ uint32_t clipGraphTimelineDriverFor(const Clip& clip, uint32_t videoNodeId) {
     return 0;
 }
 
+bool clipGraphNodeRoutesToOutput(const Clip& clip, uint32_t nodeId, const char* outputPort) {
+    if (!clipHasSplitMediaGraph(clip) || nodeId == 0) return false;
+    const NodeGraph& graph = clip.clip_graph->graph;
+    const NodeGraphNode* output = findOutputNodeConst(graph);
+    if (!output) return false;
+    return upstreamNodesForOutputPort(graph, output, outputPort).count(nodeId) > 0;
+}
+
+bool clipGraphVideoRouteActive(const Clip& clip) {
+    if (!clipHasSplitMediaGraph(clip)) return false;
+    const NodeGraph& graph = clip.clip_graph->graph;
+    const NodeGraphNode* output = findOutputNodeConst(graph);
+    if (!output) return false;
+    return !upstreamNodesForOutputPort(graph, output, "video").empty();
+}
+
 bool clipGraphHasVideoLane(const Clip& clip) {
     if (!clipHasSplitMediaGraph(clip)) return false;
     const NodeGraphNode* video = clipGraphVideoNode(*clip.clip_graph);
-    return video && !nodeText(*video, "asset", {}).empty();
+    if (!video || nodeText(*video, "asset", {}).empty()) return false;
+    return clipGraphNodeRoutesToOutput(clip, video->id, "video");
 }
 
 bool clipGraphHasAudioLane(const Clip& clip) {
@@ -594,7 +669,8 @@ bool clipGraphHasAudioLane(const Clip& clip) {
     for (const NodeGraphNode& node : clip.clip_graph->graph.nodes) {
         if (node.type != kAudioNodeType) continue;
         if (nodeText(node, "asset", {}).empty()) continue;
-        if (!nodeBool(node, "muted", false)) return true;
+        if (nodeBool(node, "muted", false)) continue;
+        if (clipGraphNodeRoutesToOutput(clip, node.id, "audio")) return true;
     }
     return false;
 }
@@ -635,7 +711,8 @@ std::string clipPlaybackAudioFile(const Clip& clip) {
             if (node.type != kAudioNodeType) continue;
             const std::string asset = nodeText(node, "asset", {});
             if (asset.empty()) continue;
-            if (!nodeBool(node, "muted", false)) return asset;
+            if (nodeBool(node, "muted", false)) continue;
+            if (clipGraphNodeRoutesToOutput(clip, node.id, "audio")) return asset;
         }
         return {};
     }
@@ -691,11 +768,22 @@ bool clipGraphToLanes(const Clip& clip, float projectBpm,
         }
         out.push_back(std::move(lane));
     };
-    if (const NodeGraphNode* video = clipGraphVideoNode(*clip.clip_graph))
-        addLane(*video, syntetika::media::MediaLaneKind::Video);
-    // Every media.audio node is a separate mixer lane; node order is stable in the graph.
-    for (const NodeGraphNode& node : clip.clip_graph->graph.nodes)
-        if (node.type == kAudioNodeType) addLane(node, syntetika::media::MediaLaneKind::Audio);
+    const NodeGraph& graph = clip.clip_graph->graph;
+    const NodeGraphNode* output = findOutputNodeConst(graph);
+    const std::unordered_set<uint32_t> videoRouted =
+        upstreamNodesForOutputPort(graph, output, "video");
+    const std::unordered_set<uint32_t> audioRouted =
+        upstreamNodesForOutputPort(graph, output, "audio");
+    if (const NodeGraphNode* video = clipGraphVideoNode(*clip.clip_graph)) {
+        if (videoRouted.count(video->id) > 0)
+            addLane(*video, syntetika::media::MediaLaneKind::Video);
+    }
+    // Every routed media.audio node is a separate mixer lane; node order is stable.
+    for (const NodeGraphNode& node : graph.nodes) {
+        if (node.type != kAudioNodeType) continue;
+        if (audioRouted.count(node.id) == 0) continue;
+        addLane(node, syntetika::media::MediaLaneKind::Audio);
+    }
     (void)projectBpm;
     return !out.empty();
 }
@@ -798,10 +886,14 @@ uint64_t clipGraphAudioPlanFingerprint(const Clip& clip, float projectBpm) {
         mix(0);
     }
     if (!clipHasSplitMediaGraph(clip)) return h;
-    for (const NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+    const NodeGraph& graph = clip.clip_graph->graph;
+    const std::unordered_set<uint32_t> routedAudio = upstreamNodesForOutputPort(
+        graph, findOutputNodeConst(graph), "audio");
+    for (const NodeGraphNode& node : graph.nodes) {
         if (node.type != kAudioNodeType) continue;
         mix(0x51);
         mix(static_cast<uint64_t>(node.id));
+        mix(routedAudio.count(node.id) > 0 ? 1ULL : 0ULL);
         hashPlanValue(h, node.params);
         if (node.data.is_object()) {
             const auto edit = node.data.find("audio_edit");
@@ -926,6 +1018,15 @@ bool clipGraphUsesNodeVisuals(const Clip& clip) {
         if (spec && spec->domain == NodeDomain::Visual) return true;
     }
     return false;
+}
+
+bool clipUsesHardwareVideoPath(const Clip& clip) {
+    if (!clip.clip_graph || !clipHasSplitMediaGraph(clip)) return false;
+    if (clipGraphUsesNodeVisuals(clip)) return false;
+    const NodeGraphNode* video = clipGraphVideoNode(*clip.clip_graph);
+    if (!video || !video->data.is_object()) return false;
+    const auto it = video->data.find("rona_hw_decode");
+    return it != video->data.end() && it->is_boolean() && it->get<bool>();
 }
 
 json clipGraphNodeVisualJson(const Clip& clip) {

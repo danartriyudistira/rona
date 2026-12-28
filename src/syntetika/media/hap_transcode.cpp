@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -136,6 +137,27 @@ std::string hapPresetFormat(HapPreset preset) {
     return preset == HapPreset::HapQ ? "hap_q" : "hap";
 }
 
+int alignHapDimension(int value) {
+    const int clamped = std::clamp(value, 16, 4096);
+    return (clamped / 4) * 4;
+}
+
+namespace {
+
+std::string formatFps(double fps) {
+    double value = fps;
+    if (!(value > 0.0) || value > 240.0) value = 60.0;
+    value = std::clamp(value, 1.0, 240.0);
+    char buffer[32]{};
+    std::snprintf(buffer, sizeof(buffer), "%.3f", value);
+    std::string text(buffer);
+    while (!text.empty() && text.back() == '0') text.pop_back();
+    if (!text.empty() && text.back() == '.') text.pop_back();
+    return text.empty() ? "60" : text;
+}
+
+} // namespace
+
 std::string makeHapOutputPath(const std::string& inputPath, HapPreset preset) {
     if (inputPath.empty()) return {};
     // Split on bytes rather than std::filesystem so UTF-8 file names survive intact and
@@ -180,6 +202,49 @@ std::vector<std::string> buildHapFfmpegArgs(const HapTranscodeOptions& options,
         "-ac", "2",
         "-movflags", "+faststart",
         "-f", "mov",
+        temporaryOutputPath,
+    };
+    return args;
+}
+
+std::vector<std::string> buildRawHapFfmpegArgs(const RawHapEncodeOptions& options,
+                                               const std::string& temporaryOutputPath) {
+    const int width = alignHapDimension(options.width);
+    const int height = alignHapDimension(options.height);
+    const int threads = std::clamp(options.threads, 1, 16);
+    std::vector<std::string> args = {
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgra",
+        "-s",
+        std::to_string(width) + "x" + std::to_string(height),
+        "-r",
+        formatFps(options.fps),
+        "-i",
+        "pipe:0",
+        "-an",
+        "-vf",
+        "format=rgba",
+        "-c:v",
+        "hap",
+        "-format",
+        hapPresetFormat(options.preset),
+        "-compressor",
+        "snappy",
+        "-pix_fmt",
+        "rgba",
+        "-threads",
+        std::to_string(threads),
+        "-movflags",
+        "+faststart",
+        "-f",
+        "mov",
         temporaryOutputPath,
     };
     return args;

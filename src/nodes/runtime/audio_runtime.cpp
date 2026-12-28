@@ -54,6 +54,17 @@ float waveformKind(WaveKind kind, double phase) {
     return static_cast<float>(std::sin(wrapped * 2.0 * 3.14159265358979));
 }
 
+/// MIDI DAW foundation toggle: when disabled, instrument/MIDI node modules stay in legacy
+/// graphs but produce no events or audio. Audio FX and utility nodes keep running.
+bool dawModuleDisabled(const core::NodeGraphNode& node) {
+    if (core::midiDawEnabled()) return false;
+    if (const NodeTypeSpec* spec = core::findNodeType(node.type)) {
+        return spec->category == core::NodeCategory::AudioInstrument ||
+               spec->category == core::NodeCategory::Midi;
+    }
+    return false;
+}
+
 } // namespace
 
 struct AudioBlock {
@@ -69,6 +80,7 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
 
     plan.version = graphVersion;
     plan.hasAudioOutput = false;
+    plan.midiDawEnabled = core::midiDawEnabled();
     plan.midiNotes.assign(n, {});
     plan.routes.clear();
     plan.clockRoutes.clear();
@@ -101,6 +113,7 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
             states[index].boundType = node.type;
         }
         if (core::compiledNodeBypassed(compiled, index)) continue;
+        if (dawModuleDisabled(node)) continue;
         if (node.type == "audio_output") {
             plan.hasAudioOutput = true;
         } else if (node.type == "midi_clip" && node.data.is_object()) {
@@ -154,6 +167,7 @@ void prepareAudioPlan(const CompiledGraph& compiled, uint64_t graphVersion,
         if (index >= n) continue;
         if (core::compiledNodeBypassed(compiled, index)) continue;
         const core::NodeGraphNode& node = graph.nodes[index];
+        if (dawModuleDisabled(node)) continue;
         const NodeTypeSpec* spec = core::findNodeType(node.type);
         if (!spec || spec->domain != core::NodeDomain::Audio) continue;
         const core::json& params = node.params;
@@ -385,7 +399,9 @@ void renderAudioBlock(const CompiledGraph& compiled, uint64_t graphVersion,
     const size_t numNodes = graph.nodes.size();
     const size_t blockFrames = std::min({frames, left.size(), right.size()});
     if (blockFrames == 0) return;
-    if (plan.version != graphVersion || states.size() != numNodes) {
+    const bool dawNow = core::midiDawEnabled();
+    if (plan.version != graphVersion || states.size() != numNodes ||
+        plan.midiDawEnabled != dawNow) {
         prepareAudioPlan(compiled, graphVersion, states, plan);
     }
 

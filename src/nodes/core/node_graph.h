@@ -60,6 +60,12 @@ const NodeTypeSpec* findNodeType(const std::string& type);
 bool engine3DEnabled();
 void setEngine3DEnabled(bool enabled);
 
+/// Runtime switch for the MIDI DAW foundation (MIDI clips, internal instruments, VST
+/// instruments and DAW MIDI/instrument node modules). When disabled those palette modules
+/// are hidden and the DAW audio runtime stays silent; video, audio FX and 3D still work.
+bool midiDawEnabled();
+void setMidiDawEnabled(bool enabled);
+
 /// Short label for a category ("VIS", "VFX", "INST", "AFX", "UTIL", "MIDI"), shared by
 /// the picker and the node cards so both always agree.
 const char* nodeCategoryLabel(NodeCategory category);

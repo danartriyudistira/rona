@@ -538,6 +538,22 @@ TEST_CASE("ClipGraph compiles multiple media.audio lanes into one cached plan") 
                        {"cue_points", json::array({1.0f})},
                        {"media_secs", 3.5}};
     clip.clip_graph->graph.nodes.push_back(second);
+    // Route both audio nodes through an audio_mix into Clip Output's audio input.
+    NodeGraphNode mix;
+    mix.id = 6;
+    mix.type = "audio_mix";
+    clip.clip_graph->graph.nodes.push_back(mix);
+    const NodeGraphNode* output = clipGraphOutputNode(*clip.clip_graph);
+    REQUIRE(output != nullptr);
+    auto& cables = clip.clip_graph->graph.cables;
+    cables.erase(std::remove_if(cables.begin(), cables.end(),
+                                [&](const NodeGraphCable& c) {
+                                    return c.to == output->id && c.to_port == "audio";
+                                }),
+                 cables.end());
+    cables.push_back(NodeGraphCable{3, "out", 6, "a"});
+    cables.push_back(NodeGraphCable{5, "out", 6, "b"});
+    cables.push_back(NodeGraphCable{6, "out", output->id, "audio"});
 
     std::vector<ClipGraphAudioLane> lanes;
     REQUIRE(clipGraphAudioLanes(clip, 120.0f, lanes));
@@ -1735,6 +1751,91 @@ TEST_CASE("Transform params normalize legacy schema and migrate transform modula
     CHECK(migrated.isExposed(xformId, "pos_x"));
     CHECK(migrated.isExposed(xformId, "rotation"));
     CHECK_FALSE(ensureClipTransformNode(clip)); // idempotent
+}
+
+TEST_CASE("ClipGraph routing drops disconnected video/audio lanes and invalidates plan cache") {
+    Clip clip = makeMediaClip();
+    REQUIRE(ensureClipGraph(clip));
+    REQUIRE(clip.clip_graph.has_value());
+    NodeGraph& graph = clip.clip_graph->graph;
+    const NodeGraphNode* video = clipGraphVideoNode(*clip.clip_graph);
+    const NodeGraphNode* audio = clipGraphAudioNode(*clip.clip_graph);
+    const NodeGraphNode* output = clipGraphOutputNode(*clip.clip_graph);
+    REQUIRE(video != nullptr);
+    REQUIRE(audio != nullptr);
+    REQUIRE(output != nullptr);
+    REQUIRE(output->type == "clip_output");
+
+    const std::vector<NodeGraphCable> originalCables = graph.cables;
+    CHECK(clipGraphVideoRouteActive(clip));
+    CHECK(clipGraphHasVideoLane(clip));
+    CHECK(clipGraphHasAudioLane(clip));
+    CHECK(clipGraphNodeRoutesToOutput(clip, video->id, "video"));
+    CHECK(clipGraphNodeRoutesToOutput(clip, audio->id, "audio"));
+    CHECK_FALSE(clipGraphNodeRoutesToOutput(clip, video->id, "audio"));
+    CHECK_FALSE(clipUsesHardwareVideoPath(clip));
+    NodeGraphNode* videoNode = clip.clip_graph->graph.findNode(video->id);
+    REQUIRE(videoNode != nullptr);
+    videoNode->data["rona_hw_decode"] = true;
+    CHECK(clipUsesHardwareVideoPath(clip));
+    videoNode->data.erase("rona_hw_decode");
+    CHECK_FALSE(clipUsesHardwareVideoPath(clip));
+    CHECK(clipGraphTimelineDriverFor(clip, video->id) == audio->id);
+
+    const uint64_t fingerprintBefore = clipGraphAudioPlanFingerprint(clip, 120.0f);
+    std::vector<syntetika::media::MediaLaneConfig> lanes;
+    REQUIRE(clipGraphToLanes(clip, 120.0f, lanes));
+    const size_t lanesBefore = lanes.size();
+    REQUIRE(lanesBefore >= 2);
+
+    // Disconnecting media.audio -> clip_output.audio removes the audio lane immediately
+    // (without touching the video lane) and changes the audio plan cache fingerprint.
+    graph.cables.erase(
+        std::remove_if(graph.cables.begin(), graph.cables.end(),
+                       [&](const NodeGraphCable& c) {
+                           return c.to == output->id && c.to_port == "audio";
+                       }),
+        graph.cables.end());
+    CHECK_FALSE(clipGraphNodeRoutesToOutput(clip, audio->id, "audio"));
+    CHECK_FALSE(clipGraphHasAudioLane(clip));
+    CHECK(clipPlaybackAudioFile(clip).empty());
+    CHECK_FALSE(clipNeedsEngineAudio(clip));
+    CHECK(clipGraphHasVideoLane(clip));
+    CHECK(clipGraphTimelineDriverFor(clip, video->id) == 0);
+    CHECK(clipGraphAudioPlanFingerprint(clip, 120.0f) != fingerprintBefore);
+    lanes.clear();
+    REQUIRE(clipGraphToLanes(clip, 120.0f, lanes));
+    CHECK(lanes.size() == lanesBefore - 1);
+    bool hasAudioLane = false;
+    for (const auto& lane : lanes)
+        if (lane.kind == syntetika::media::MediaLaneKind::Audio) hasAudioLane = true;
+    CHECK_FALSE(hasAudioLane);
+
+    // Disconnecting the final video cable makes the video route inactive, so the renderer
+    // no longer creates/plays a legacy media source for the clip.
+    graph.cables.erase(
+        std::remove_if(graph.cables.begin(), graph.cables.end(),
+                       [&](const NodeGraphCable& c) {
+                           return c.to == output->id && c.to_port == "video";
+                       }),
+        graph.cables.end());
+    CHECK_FALSE(clipGraphVideoRouteActive(clip));
+    CHECK_FALSE(clipGraphNodeRoutesToOutput(clip, video->id, "video"));
+    CHECK_FALSE(clipGraphHasVideoLane(clip));
+    CHECK_FALSE(clipNeedsEngineAudio(clip));
+    lanes.clear();
+    CHECK_FALSE(clipGraphToLanes(clip, 120.0f, lanes));
+    CHECK(lanes.empty());
+
+    // Reconnecting the cables restores the exact previous route and cache fingerprint.
+    graph.cables = originalCables;
+    CHECK(clipGraphVideoRouteActive(clip));
+    CHECK(clipGraphHasVideoLane(clip));
+    CHECK(clipGraphHasAudioLane(clip));
+    CHECK(clipGraphAudioPlanFingerprint(clip, 120.0f) == fingerprintBefore);
+    lanes.clear();
+    REQUIRE(clipGraphToLanes(clip, 120.0f, lanes));
+    CHECK(lanes.size() == lanesBefore);
 }
 
 TEST_CASE("Transform sliders are pinned by default and user unpinning persists") {

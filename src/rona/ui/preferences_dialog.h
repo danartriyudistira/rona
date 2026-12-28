@@ -51,6 +51,7 @@ private:
     QLineEdit* spoutName_ = nullptr;
     QLabel* spoutStatus_ = nullptr;
     QCheckBox* enable3D_ = nullptr;
+    QCheckBox* midiDaw_ = nullptr;
 };
 
 } // namespace rona::ui

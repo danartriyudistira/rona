@@ -269,6 +269,107 @@ media tetap memakai path aslinya.
 - Project `.rona` lama yang sudah berisi media embedded tetap dibaca sebagai resource
   `Packed`; gunakan **Unpack All...** bila ingin mengubahnya menjadi referensi eksternal.
 
+## Utility node: Time Slider & FFT Audio
+
+Semua parameter `Float` pada node visual otomatis punya port input di kartu node (nama
+port = nama parameter, mis. `amount`, `size`, `rotation`, `scale`). Hubungkan output
+`Float` dari dua utility node berikut ke port tersebut:
+
+- **Utility > Time Slider** — sumber nilai 0..1 yang bergerak mengikuti waktu.
+  - `Drive Mode`: `direct` memetakan output 0..1 ke seluruh rentang parameter target
+    (gerakan penuh, base diabaikan); `modulate` memakai perilaku additive di sekitar base
+    seperti LFO/Timer lama.
+  - `Timebase`: `beats` (sinkron BPM, `Cycle (beats)`) atau `seconds` (`Cycle (s)`).
+  - `Curve`: `pingpong`, `ramp`, `sine`, `square`; `Phase`, `Min`, `Max` untuk offset dan
+    membatasi rentang output.
+- **Utility > FFT Audio** — membaca FFT live tanpa perlu kabel audio.
+  - `Source`: `master` (FFT komposisi) atau `clip` (FFT clip aktif).
+  - `Band`: `low`, `mid`, `high`, `full`.
+  - `Response`: `direct` (mengikuti level), `trigger` (pulse 1 lalu decay saat level
+    melewati `Threshold`), `gate` (1/0 di atas threshold).
+  - `Gain`, `Threshold`, `Attack (s)`, `Decay (s)`.
+  - `Drive Mode`: `direct` memetakan pulse/level 0..1 ke seluruh rentang parameter target
+    (cocok untuk "trigger slider"); `modulate` additive di sekitar base.
+
+Contoh: `Time Slider (direct) -> Transform.rotation` dengan `Curve=pingpong`, atau
+`FFT Audio (low, trigger, direct) -> Colorize.amount` untuk efek pump mengikuti kick.
+Catatan: mode `direct` hanya berlaku saat output utility terhubung langsung ke port
+parameter; bila lewat node `Math / Vector`, gunakan skala output sesuai rentang target.
+
+## Batch Optimize Media (dua jalur media)
+
+Menu **File > Batch Optimize Media...** menganalisa semua media yang direferensikan project
+(codec, resolusi, FPS, bitrate, audio, ukuran) tanpa decode frame, lalu mengonversi file
+terpilih ke preset yang dipilih. Operasi bersifat **non-destruktif**: file asli tidak
+dihapus/ditimpa; hasil ditulis ke folder output dan path project diarahkan ke hasil
+optimasi. Klik **File > Save** setelah selesai.
+
+Preset:
+- **HAP (DXT1)** / **HAP Alpha (DXT5)** / **HAP Q** — jalur native `rona_media`
+  (texture-friendly). Gunakan HAP Alpha untuk clip dengan transparansi; HAP Q paling besar.
+- **H.264 Hardware 720p/1080p 30/60fps (short GOP)** — file kecil, keyframe tiap 0,5 detik,
+  audio terpisah. Clip video ditandai `rona_hw_decode` dan memakai jalur hardware video
+  (`ffmpeg_source` + `hw_decode=true`), sementara audio tetap dimainkan `AudioEngine` dan
+  VideoSync UI menjaga posisi video mengikuti playhead audio.
+- **WAV 48 kHz stereo PCM** — untuk lane audio.
+- Tombol **Unpack / Reference...** memindahkan media packed ke folder eksternal supaya
+  project tidak mengekstrak ulang ratusan MB setiap kali dibuka.
+
+Analisa juga menandai rekomendasi: DXV (software decode, berat), bitrate tinggi, >30fps,
+downscale, audio bukan 48 kHz, atau media missing.
+
+## Freeze / Cook Clip (visual + audio)
+
+Freeze merender output berat clip sekali ke cache lalu memutarnya kembali saat live tanpa
+mengevaluasi graph/instrumen tiap frame:
+
+- **Visual**: node graph visual (glTF + 3D + SVG + text + drop shadow) dibake ke file HAP
+  (`<clipId>-<key>.mov`) di cache.
+- **Audio**: node graph audio (`audio_output`), MIDI clip + Layer Instrument (internal
+  synth/drum atau VST), dan Clip Instrument dibake ke sidecar PCM 48 kHz stereo
+  (`<clipId>-<key>.f32`). Clip bisa visual saja, audio saja, atau keduanya.
+- Clip effect chain dan Layer Audio FX tetap live di atas hasil cook.
+
+1. Pilih clip node graph (`rona_nodes` / ClipGraph dengan node visual atau audio) atau
+   MIDI clip yang sudah punya instrumen (Layer Instrument aktif atau Clip Instrument).
+2. **Klik kanan cell clip** lalu pilih **Freeze & Cook** (atau **Recook** bila clip
+   sudah pernah di-cook). Progress dialog menampilkan frame/total dan bisa dibatalkan.
+3. Setelah selesai, clip berstatus **Frozen / Cooked** dan node graph/instrumen-nya
+   terkunci: kontrol node/source di panel Clip disembunyikan dan **Edit Nodes...** ditolak
+   sampai di-unlock. **Effect chain clip tetap tampil dan bisa diedit** karena cook hanya
+   membekukan output node; efek diterapkan live di atasnya. Trigger, layer fader,
+   crossfader, dan operator live lain tetap berjalan.
+4. **Klik kanan cell clip** lalu pilih **Unlock & Edit** untuk kembali live dan
+   mengedit graph/parameter, atau **Recook** untuk bake ulang definisi terbaru lalu
+   freeze kembali.
+5. Jika file cache hilang, definisi/instrumen layer berubah, atau resep berubah, status
+   menjadi **Missing / Needs Recook** dan runtime otomatis fallback ke graph/instrumen
+   live.
+6. **File > Cleanup Cook Cache** menghapus cache cook (visual + audio) yang tidak lagi
+   dipakai project.
+
+Cache disimpan di `%LOCALAPPDATA%\Rona\Cache\Cooked\<project>/`. Project `.rona` hanya
+menyimpan metadata cook; file project tetap kecil. Project yang di-Freeze sebelum Save
+pertama akan membawa cache-nya (termasuk sidecar audio) saat Save/Save As.
+
+## Enable / Disable MIDI DAW
+
+Fondasi MIDI DAW (MIDI clip, instrumen internal, VST instrument) bisa dinonaktifkan tanpa
+mematikan video, audio FX, atau 3D Engine:
+
+- **View > MIDI DAW** (checkbox) atau **Preferences > Audio > Enable MIDI DAW**.
+- Saat **nonaktif**:
+  - Panel **MIDI Clip**, menu **MIDI Source / Add MIDI Clip**, dan item **MIDI CLIPS**
+    di panel Sources disembunyikan;
+  - kontrol **Instrument**, **MIDI Out**, dan browse VST instrument di panel Layer
+    dinonaktifkan;
+  - kategori **Audio Instrument** dan **MIDI** hilang dari palette Node Editor (termasuk
+    Recent); graph lama tetap aman dibuka;
+  - runtime tidak memproses MIDI clip, instrumen layer/clip, atau node MIDI/instrument;
+  - video, media playback, audio FX layer/composition, efek, dan 3D tetap berjalan.
+- Preferensi disimpan di `preferences.json` (`daw.enabled`) dan project `.rona` tidak
+  diubah; mengaktifkan kembali langsung memulihkan fitur.
+
 ## MIDI Clip Editor: seleksi & pindah note
 
 - **Click-drag di area kosong piano roll** untuk membuat marquee selection (bekerja di mode
@@ -322,7 +423,11 @@ media tetap memakai path aslinya.
 7. Untuk effect graph visual, sisipkan node visual (mis. `colorize`, `transform`, `blend`)
    di antara `media.video` dan `clip_output`. Graph ini dirender lewat node renderer CPU,
    jadi lebih berat dibanding clip natural; clip biasa tetap memakai jalur native cepat.
-8. Tutup Node Editor lalu trigger ulang clip untuk menerapkan perubahan.
+8. Perubahan graph di Node Editor (termasuk melepas/menyambung kabel) langsung berlaku
+   ke output: kabel video/audio yang dilepas dari `clip_output` menghentikan lane
+   tersebut, dan kabel timeline yang dilepas membuat video kembali free-running.
+   Perubahan topologi ClipGraph dikirim ke source `rona_nodes` tanpa perlu menutup
+   editor atau trigger ulang clip.
 
 ### Opsi tampilan & performa Node Editor
 

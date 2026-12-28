@@ -143,6 +143,22 @@ media.audio (asset, trim, gain, mute, ...) ??? clip_output.audio
 - `NodeVideoFeed` decoders are shared through a weak-reference registry between the live
   `NodeGraphSource` and the Node Editor preview pool; closing the editor releases preview
   feed references so preview-only decoders stop immediately.
+- **Two media playback paths (Batch Optimize Media):** plain media/HAP/HAP Alpha clips
+  keep the native `rona_media` decoder. Video nodes marked `data["rona_hw_decode"]=true`
+  (H.264 short-GOP preset) take the hardware video path instead: `clipUsesNativeMediaVideo`
+  returns false, `createClipSource` creates `ffmpeg_source` with `hw_decode=true`, the
+  source cache key includes the optimized file (`ffmpeg_source|hw|<file>`), and the UI
+  `VideoSync` seeks the OBS source to the `AudioEngine` head while the WAV audio lane stays
+  on the engine.
+- **Routing is graph-authoritative:** `clipGraphVideoRouteActive()` /
+  `clipGraphNodeRoutesToOutput()` walk cables backwards from `clip_output`'s
+  `video`/`audio`/`midi` ports. Video presence (`clipGraphHasVideoLane`), audio lanes
+  (`clipGraphToLanes`/`clipGraphAudioLanes`), engine audio (`clipNeedsEngineAudio`),
+  legacy audio file (`clipPlaybackAudioFile`), and timeline links only include nodes that
+  actually reach their output port. Disconnecting a video/audio cable therefore removes
+  the lane from rendering/playback immediately, releases any cached OBS video source, and
+  invalidates the audio plan fingerprint. ClipGraph topology edits in the Node Editor
+  also push a full derived visual graph update to `rona_nodes`.
 
 
 
@@ -165,3 +181,33 @@ media.audio (asset, trim, gain, mute, ...) ??? clip_output.audio
   auto-creates/updates the paired `media.video` + `media.audio` nodes with the timeline
   cable. Node Editor footer shows `TL linked`/`free-running`, and the properties panel
   adds Timeline controls and dims transport fields while linked.
+
+
+## MIDI DAW foundation toggle (28 Des 2026)
+
+- `Preferences::daw.enabled` (`preferences.json` -> `daw.enabled`) and the global runtime
+  flag `core::midiDawEnabled()` / `setMidiDawEnabled()` control the third RONA foundation
+  (MIDI beat/looping + internal synth/VST instruments) without touching project data.
+- Toggle UI: **View > MIDI DAW** and **Preferences > Audio > Enable MIDI DAW**.
+- Disabled behavior: `core::nodeTypeSpecs()` hides `AudioInstrument` and `Midi` modules
+  from Node Editor palettes (legacy `findNodeType()` still resolves them so old graphs
+  compile); `prepareAudioPlan()` skips DAW modules and rebuilds plans when the flag
+  changes; `MainWindow` hides/disables MIDI Clip dock, MIDI source menus/items, layer
+  Instrument/MIDI Out/VST controls, and suppresses DAW layer/clip instrument tracks.
+  Video, media audio, audio FX, utility nodes, 3D and Dashboard/VJ MIDI control stay live.
+
+## Cooked audio sidecar (28 Des 2026)
+
+- `CookJob` now bakes audio alongside visual HAP output, or audio-only when the clip has no
+  visual output: node-graph `audio_output` via `renderAudioBlock()`, and MIDI -> layer or
+  clip instrument (built-in synth/drum or VST via a private `LayerSynthEngine`).
+- Audio sidecar is raw interleaved stereo f32 @ 48 kHz (`<clipId>-<key>.f32`) described by
+  additive `CookMeta` fields `has_audio`, `audio_file`, `audio_frames`,
+  `audio_sample_rate`, `audio_context_hash`; `CookRecipe.audio_context_hash` includes the
+  layer instrument in the cook key (empty for visual-only keys for backward compatibility).
+- Runtime plays the sidecar through `AudioEngine` using `AudioClipSpec::directPcm` (maps
+  the .f32 directly as `PcmClip`, no FFmpeg decode), suppresses the live MIDI/instrument
+  track for that clip, and keeps Layer Audio FX live. Audio-only cooked clips suppress the
+  live node-graph source. Layer instrument changes invalidate the audio cook and fall back
+  live until Recook. `cleanupCookCache`, Save As migration, status and `evaluateCookStatus`
+  handle visual + audio files.

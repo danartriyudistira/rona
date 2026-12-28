@@ -45,8 +45,17 @@ std::atomic<bool>& engine3DEnabledFlag() {
     return flag;
 }
 
-const std::vector<NodeTypeSpec>& visibleNodeSpecs(bool include3D) {
-    static const std::vector<NodeTypeSpec> with3D = [] {
+std::atomic<bool>& midiDawEnabledFlag() {
+    static std::atomic<bool> flag{true};
+    return flag;
+}
+
+bool isDawCategory(NodeCategory category) {
+    return category == NodeCategory::AudioInstrument || category == NodeCategory::Midi;
+}
+
+const std::vector<NodeTypeSpec>& visibleNodeSpecs(bool include3D, bool includeDaw) {
+    static const std::vector<NodeTypeSpec> all = [] {
         std::vector<NodeTypeSpec> out;
         for (const NodeTypeSpec& spec : NodeRegistry::instance().specs()) {
             if (!spec.hidden) out.push_back(spec);
@@ -60,19 +69,43 @@ const std::vector<NodeTypeSpec>& visibleNodeSpecs(bool include3D) {
         }
         return out;
     }();
-    return include3D ? with3D : without3D;
+    static const std::vector<NodeTypeSpec> withoutDaw = [] {
+        std::vector<NodeTypeSpec> out;
+        for (const NodeTypeSpec& spec : NodeRegistry::instance().specs()) {
+            if (!spec.hidden && !isDawCategory(spec.category)) out.push_back(spec);
+        }
+        return out;
+    }();
+    static const std::vector<NodeTypeSpec> without3DAndDaw = [] {
+        std::vector<NodeTypeSpec> out;
+        for (const NodeTypeSpec& spec : NodeRegistry::instance().specs()) {
+            if (!spec.hidden && spec.category != NodeCategory::Visual3D &&
+                !isDawCategory(spec.category))
+                out.push_back(spec);
+        }
+        return out;
+    }();
+    if (include3D && includeDaw) return all;
+    if (include3D) return withoutDaw;
+    if (includeDaw) return without3D;
+    return without3DAndDaw;
 }
 
 } // namespace
 
 bool engine3DEnabled() { return engine3DEnabledFlag().load(std::memory_order_relaxed); }
+bool midiDawEnabled() { return midiDawEnabledFlag().load(std::memory_order_relaxed); }
 
 void setEngine3DEnabled(bool enabled) {
     engine3DEnabledFlag().store(enabled, std::memory_order_relaxed);
 }
 
+void setMidiDawEnabled(bool enabled) {
+    midiDawEnabledFlag().store(enabled, std::memory_order_relaxed);
+}
+
 const std::vector<NodeTypeSpec>& nodeTypeSpecs() {
-    return visibleNodeSpecs(engine3DEnabled());
+    return visibleNodeSpecs(engine3DEnabled(), midiDawEnabled());
 }
 
 const NodeTypeSpec* findNodeType(const std::string& type) {
@@ -725,6 +758,7 @@ bool nodeIsDirectlyTimeDependent(const NodeGraphNode& node) {
     if (node.type == "lfo" || node.type == "envelope" || node.type == "oscillator" ||
         node.type == "audio_noise" || node.type == "midi_in" ||
         node.type == "timer" || node.type == "math_op" ||
+        node.type == "time_slider" || node.type == "fft_audio" ||
         node.type == "bassline_generator" ||
         node.type == "points_generator" || node.type == "particle_simulate" ||
         node.type == "orbit_camera" || node.type == "particle_render" ||

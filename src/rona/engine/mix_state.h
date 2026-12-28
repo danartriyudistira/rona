@@ -175,6 +175,10 @@ struct MixState {
     /// Live source settings updates, drained by the renderer each frame.
     std::vector<SourceUpdate> sourceUpdates;
     uint64_t sourceUpdateSeq = 0;
+    /// Cooked clip playback: project cook cache directory and project folder used for
+    /// verifying cook keys. Updated by MainWindow when the project path changes.
+    std::string cookCacheDir;
+    std::string cookProjectDir;
 
     // Preview transport state, reported by the renderer each frame.
     bool previewHasClip = false;

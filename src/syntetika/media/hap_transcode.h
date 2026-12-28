@@ -37,6 +37,23 @@ std::string hapPresetName(HapPreset preset);
 /// FFmpeg `-format` value for the HAP encoder ("hap_q" / "hap").
 std::string hapPresetFormat(HapPreset preset);
 
+/// Rounds a raw-frame cook dimension into the valid HAP range (16..4096, multiple of 4).
+int alignHapDimension(int value);
+
+/// Inputs for encoding already-rendered BGRA frames piped through FFmpeg stdin.
+struct RawHapEncodeOptions {
+    int width = 1920;
+    int height = 1080;
+    double fps = 60.0;
+    HapPreset preset = HapPreset::HapQ;
+    int threads = 2;
+};
+
+/// Builds FFmpeg arguments for raw BGRA frames piped on stdin (`-f rawvideo -i pipe:0`)
+/// into MOV + HAP. No audio track is written; the caller closes stdin to end the stream.
+std::vector<std::string> buildRawHapFfmpegArgs(const RawHapEncodeOptions& options,
+                                               const std::string& temporaryOutputPath);
+
 /// Default output path next to the input: `<stem>_hapq.mov` or `<stem>_hap.mov`.
 std::string makeHapOutputPath(const std::string& inputPath, HapPreset preset);
 

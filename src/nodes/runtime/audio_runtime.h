@@ -185,6 +185,7 @@ struct ScheduledOutMidi {
 struct PreparedAudioPlan {
     uint64_t version = 0;
     bool hasAudioOutput = false;
+    bool midiDawEnabled = true; ///< plan rebuilt when the MIDI DAW foundation toggle changes
     std::vector<std::vector<MidiPreviewNote>> midiNotes;
     std::vector<PreparedMidiRoute> routes;
     std::vector<PreparedClockRoute> clockRoutes;

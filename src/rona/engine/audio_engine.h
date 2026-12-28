@@ -29,6 +29,9 @@ struct AudioClipSpec {
     /// When non-zero, audio comes from that clip's own media source (AudioCache) instead
     /// of a decoded file cache, so no FFmpeg subprocess is involved.
     uint64_t nativeClipId = 0;
+    /// True when `path` is already a raw interleaved stereo float32 48 kHz PCM file
+    /// (cooked audio sidecar): memory-map it directly instead of spawning FFmpeg.
+    bool directPcm = false;
     double position = 0.0;   ///< media seconds at `observedAt`
     double observedAt = 0.0; ///< AudioEngine::nowSeconds() when `position` was read
     /// Optional lane start delay: keep the voice silent for this many wall seconds after

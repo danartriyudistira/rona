@@ -61,6 +61,36 @@ void registerUtilityNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("rate", "Rate", 0.05f, 20.0f, 0.5f),
          floatParam("depth", "Depth", 0.0f, 1.0f, 1.0f)}));
 
+    // Animated 0..1 slider source: sweeps a target parameter across its range over time
+    // (beats or seconds). `drive=direct` maps 0..1 onto the target parameter's full
+    // [min,max] range; `modulate` keeps the additive around-base behaviour used by LFO.
+    out.push_back(audioNode(
+        "time_slider", "Time Slider", {},
+        {{"out", NodePortType::Float}},
+        {choiceParam("drive", "Drive Mode", {"direct", "modulate"}, "direct"),
+         choiceParam("sync", "Timebase", {"beats", "seconds"}, "beats"),
+         floatParam("beats", "Cycle (beats)", 0.25f, 64.0f, 4.0f),
+         floatParam("seconds", "Cycle (s)", 0.05f, 120.0f, 4.0f),
+         choiceParam("wave", "Curve", {"pingpong", "ramp", "sine", "square"}, "pingpong"),
+         floatParam("phase", "Phase", 0.0f, 1.0f, 0.0f),
+         floatParam("min", "Min", 0.0f, 1.0f, 0.0f),
+         floatParam("max", "Max", 0.0f, 1.0f, 1.0f)}));
+
+    // FFT follower/trigger reading the live audio engine's Low/Mid/High bands without
+    // requiring an audio cable. `respond=trigger` emits a decaying pulse on threshold
+    // crossings; `direct` follows the band level; `gate` is a binary threshold output.
+    out.push_back(audioNode(
+        "fft_audio", "FFT Audio", {},
+        {{"out", NodePortType::Float}},
+        {choiceParam("drive", "Drive Mode", {"direct", "modulate"}, "direct"),
+         choiceParam("source", "Source", {"master", "clip"}, "master"),
+         choiceParam("band", "Band", {"low", "mid", "high", "full"}, "low"),
+         choiceParam("respond", "Response", {"direct", "trigger", "gate"}, "direct"),
+         floatParam("gain", "Gain", 0.0f, 4.0f, 1.5f),
+         floatParam("threshold", "Threshold", 0.0f, 1.0f, 0.25f),
+         floatParam("attack", "Attack (s)", 0.001f, 1.0f, 0.02f),
+         floatParam("decay", "Decay (s)", 0.01f, 4.0f, 0.25f)}));
+
     out.push_back(audioNode("audio_output", "Audio Output", {{"in", NodePortType::Audio}},
                             {{"out", NodePortType::Audio}},
                             {floatParam("gain", "Gain", 0.0f, 1.0f, 1.0f),
@@ -114,8 +144,9 @@ void registerUtilityNodeSpecs(std::vector<NodeTypeSpec>& out) {
                    {"filter", "gain", "granulator", "stutter", "reverb", "multitap_delay",
                     "pumper", "transient_shaper"});
     assignCategory(NodeCategory::Utility,
-                   {"timer", "math_op", "envelope", "lfo", "audio_output", "audio_mix",
-                    "audio_analyze", "output", "frame", "container"});
+                   {"timer", "math_op", "envelope", "lfo", "time_slider", "fft_audio",
+                    "audio_output", "audio_mix", "audio_analyze", "output", "frame",
+                    "container"});
 
 }
 

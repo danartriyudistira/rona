@@ -39,6 +39,7 @@ void Preferences::load() {
     defaultProjectOpened = false;
     audio = {};
     video = {};
+    daw = {};
     resolume = {};
     version = kPreferencesVersion;
 
@@ -94,6 +95,12 @@ void Preferences::load() {
                 video.enable3D = enable3d->get<bool>();
         }
         rona::core::setEngine3DEnabled(video.enable3D);
+        if (const auto it = root.find("daw"); it != root.end() && it->is_object()) {
+            if (const auto enabled = it->find("enabled");
+                enabled != it->end() && enabled->is_boolean())
+                daw.enabled = enabled->get<bool>();
+        }
+        rona::core::setMidiDawEnabled(daw.enabled);
         if (const auto it = root.find("resolume"); it != root.end() && it->is_object()) {
             if (const std::string savedHost = jsonString(*it, "host"); !savedHost.empty())
                 resolume.host = savedHost;
@@ -155,6 +162,9 @@ bool Preferences::save() const {
         video.spoutSenderName.empty() ? std::string("Rona Output") : video.spoutSenderName;
     videoJson["enable3D"] = video.enable3D;
     root["video"] = std::move(videoJson);
+    nlohmann::json dawJson = nlohmann::json::object();
+    dawJson["enabled"] = daw.enabled;
+    root["daw"] = std::move(dawJson);
     nlohmann::json resolumeJson = nlohmann::json::object();
     resolumeJson["host"] = resolume.host.empty() ? std::string("127.0.0.1") : resolume.host;
     resolumeJson["oscPort"] = std::clamp(resolume.oscPort, 1, 65535);

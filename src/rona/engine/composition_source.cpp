@@ -300,8 +300,11 @@ struct CompositionStub {
     struct SourceLook {
         float opacity = -1.0f;
         uint32_t multiply = 0;
+        bool cooked = false; ///< cooked HAP source: full-canvas, ignores graph updates
     };
     std::unordered_map<obs_source_t*, SourceLook> sourceLooks;
+    /// Verified cook key cache (video thread only): clip id -> key accepted for playback.
+    std::unordered_map<uint64_t, std::string> cookVerified;
 
     /// Live-mode preview: an isolated scene with only the selected clip, rendered in canvas
     /// space so its transform reads exactly like it does in the composition.
@@ -506,7 +509,48 @@ bool isObsClip(const core::json& source) {
 /// Clip-aware variant: pure MIDI clips have no OBS media source, but once their ClipGraph
 /// contains visual nodes (e.g. the user wired a Strobe/Pattern node to Clip Output in the
 /// Node Editor) they must be rendered through the node-graph source like any visual clip.
+/// Resolves the cooked HAP file for a clip when Freeze/Cook is enabled. The path is kept
+/// inside the project's cook cache directory (file name only). Key verification is cached
+/// separately so this cheap check can run every frame without hashing assets.
+bool cookedPathForClip(const core::Clip& clip, std::string& outPath) {
+    outPath.clear();
+    if (!clip.cook.enabled || clip.cook.cook_key.empty() || clip.cook.file.empty() || !g_mix)
+        return false;
+    std::string cacheDir;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+        cacheDir = g_mix->cookCacheDir;
+    }
+    if (cacheDir.empty()) return false;
+    std::error_code ec;
+    const std::filesystem::path file =
+        std::filesystem::path(cacheDir) / std::filesystem::path(clip.cook.file).filename();
+    if (!std::filesystem::is_regular_file(file, ec)) return false;
+    outPath = file.string();
+    (void)clip;
+    return true;
+}
+
+bool verifyCookedKeyForClip(const core::Clip& clip) {
+    if (!g_mix) return true;
+    std::string projectDir;
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_mix->mutex);
+        projectDir = g_mix->cookProjectDir;
+    }
+    const core::CookRecipe recipe = core::cookRecipeFromMeta(clip.cook);
+    return core::cookKeyFor(clip, recipe, projectDir) == clip.cook.cook_key;
+}
+
+bool isCookedSource(const CompositionStub* ctx, obs_source_t* source) {
+    if (!ctx || !source) return false;
+    const auto it = ctx->sourceLooks.find(source);
+    return it != ctx->sourceLooks.end() && it->second.cooked;
+}
+
 bool isObsClip(const core::Clip& clip) {
+    std::string cookedPath;
+    if (cookedPathForClip(clip, cookedPath)) return true;
     if (isObsClip(clip.source)) return true;
     return core::clipHasSplitMediaGraph(clip) && core::clipGraphUsesNodeVisuals(clip);
 }
@@ -519,6 +563,7 @@ bool isMediaSource(const std::string& id) {
 /// playhead: warped clips plus every forward Loop clip (trimmed or untrimmed), so video and
 /// audio share the exact same loop clock and boundary.
 bool clipUsesNativeMediaVideo(const core::Clip& clip) {
+    if (core::clipUsesHardwareVideoPath(clip)) return false;
     if (clip.clip_graph) {
         const bool hasAudioNode = core::clipGraphAudioNode(*clip.clip_graph) != nullptr;
         if (hasAudioNode) {
@@ -625,6 +670,24 @@ obs_data_t* buildSourceSettings(const core::json& source) {
     return settings;
 }
 
+/// HAP cooked clip playback source: a plain looping video file with no graph evaluation.
+obs_source_t* createCookedSource(const std::string& cookedPath, const std::string& name) {
+    obs_data_t* settings = obs_data_create();
+    obs_data_set_bool(settings, "is_local_file", true);
+    obs_data_set_string(settings, "local_file", cookedPath.c_str());
+    obs_data_set_bool(settings, "looping", true);
+    obs_data_set_bool(settings, "restart_on_activate", false);
+    obs_data_set_bool(settings, "close_when_inactive", false);
+    obs_data_set_bool(settings, "clear_on_media_end", false);
+    // HAP is decoded on the CPU by FFmpeg; hardware decode probes would only add startup
+    // latency and can fail for non-H264 codecs.
+    obs_data_set_bool(settings, "hw_decode", false);
+    obs_source_t* created =
+        obs_source_create_private("ffmpeg_source", name.c_str(), settings);
+    obs_data_release(settings);
+    return created;
+}
+
 obs_source_t* createClipSource(const core::json& source, const std::string& name,
                                const std::string& proxy = {}, int speedPercent = -1,
                                const core::Clip* clip = nullptr) {
@@ -634,7 +697,9 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
     // source id is not an OBS source at all).
     const bool nodeVisuals =
         clip && core::clipHasSplitMediaGraph(*clip) && core::clipGraphUsesNodeVisuals(*clip);
+    const bool hardwarePath = clip && core::clipUsesHardwareVideoPath(*clip);
     std::string id = nodeVisuals ? std::string("rona_nodes") : sourceId(source);
+    if (hardwarePath) id = "ffmpeg_source";
     if (id.empty()) return nullptr;
     // Timeline cable: media.audio.timeline -> media.video.timeline. When wired, the video
     // lane renders through the native decoder and follows the engine transport (warp,
@@ -647,9 +712,9 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
         if (const core::NodeGraphNode* videoNode = core::clipGraphVideoNode(*clip->clip_graph))
             timelineDriverNode = core::clipGraphTimelineDriverFor(*clip, videoNode->id);
     }
-    const bool timelineLinked = timelineDriverNode != 0;
+    const bool timelineLinked = timelineDriverNode != 0 && !hardwarePath;
     const bool legacyNativeVideo =
-        clip && (!clip->clip_graph || !hasAudioNode) &&
+        clip && !hardwarePath && (!clip->clip_graph || !hasAudioNode) &&
         (core::clipVideoFollowsWarp(*clip) || core::clipUsesEngineLoopVideo(*clip));
     const bool warpVideo = clip && !nodeVisuals && (timelineLinked || legacyNativeVideo);
     if (!nodeVisuals && warpVideo) id = "rona_media";
@@ -688,6 +753,17 @@ obs_source_t* createClipSource(const core::json& source, const std::string& name
             obs_data_set_bool(settings, "is_local_file", false);
             obs_data_set_string(settings, "url", served.c_str());
         }
+    }
+    if (hardwarePath) {
+        // Batch Optimize Media H.264 short-GOP path: OBS FFmpeg source with hardware
+        // decode; the WAV audio lane remains on AudioEngine and the UI VideoSync keeps the
+        // OBS playhead following the engine head.
+        obs_data_set_bool(settings, "is_local_file", true);
+        obs_data_set_bool(settings, "looping", true);
+        obs_data_set_bool(settings, "restart_on_activate", false);
+        obs_data_set_bool(settings, "close_when_inactive", false);
+        obs_data_set_bool(settings, "clear_on_media_end", false);
+        obs_data_set_bool(settings, "hw_decode", true);
     }
     if (speedPercent > 0) obs_data_set_int(settings, "speed_percent", speedPercent);
     if (id == "rona_nodes") {
@@ -1403,9 +1479,15 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
     }
 
     // Node-graph rendered clips execute the Transform node inside the graph. The clip-level
-    // transform is not applied on top: only one transform module (the node) exists.
-    const bool nodeSource =
+    // transform is not applied on top: only one transform module (the node) exists. Cooked
+    // sources already contain the baked transform, so they also use the full-canvas item.
+    const bool ronaNodeSource =
         source && std::strcmp(obs_source_get_id(source), "rona_nodes") == 0;
+    const bool ffmpegSource =
+        source && std::strcmp(obs_source_get_id(source), "ffmpeg_source") == 0;
+    const bool cookedSource =
+        isCookedSource(ctx, source) || (ffmpegSource && clip.cook.enabled);
+    const bool nodeSource = ronaNodeSource || cookedSource;
     core::TransformRect rect;
     float anchorX = 0.0f;
     float anchorY = 0.0f;
@@ -1440,11 +1522,13 @@ void applyClipBounds(CompositionStub* ctx, obs_sceneitem_t* item, const core::Cl
     }
 
     if (nodeSource) {
-        // The Transform node inside the graph owns position/scale/rotation/anchor. Keep the
-        // OBS item full-canvas and hand the graph renderer an identity clip transform so the
-        // node is applied exactly once. Flip H/V mirrors the finished result on the item.
-        setNodeGraphClipTransform(source, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f);
-        setNodeGraphClipMidi(source, clip.midi_clip);
+        // The Transform node inside the graph (or the cooked render) owns
+        // position/scale/rotation/anchor. Keep the OBS item full-canvas. Flip H/V mirrors
+        // the finished result on the item.
+        if (ronaNodeSource) {
+            setNodeGraphClipTransform(source, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f);
+            setNodeGraphClipMidi(source, clip.midi_clip);
+        }
 
         vec2 centerPos;
         vec2_set(&centerPos, compW * 0.5f, compH * 0.5f);
@@ -2152,6 +2236,12 @@ void reorderLayers(CompositionStub* ctx) {
 /// rona_media in warp mode; toggling warp changes the key so the decoder is recreated with
 /// the right cadence wiring.
 std::string effectiveSourceKey(const core::Clip& clip) {
+    std::string cookedPath;
+    if (cookedPathForClip(clip, cookedPath)) {
+        // Cooked playback is a separate source identity; toggling Freeze or recooking
+        // changes the key and recreates the source from the new HAP file.
+        return std::string("cooked|") + cookedPath + "|" + clip.cook.cook_key;
+    }
     if (clipHasSplitMediaGraph(clip) && clipGraphUsesNodeVisuals(clip)) {
         // Source identity covers topology/types/cables/node-data only. Scalar node params,
         // layout positions and the pinned list are pushed as lightweight param patches, so
@@ -2205,6 +2295,11 @@ std::string effectiveSourceKey(const core::Clip& clip) {
         }
         return std::string("rona_nodes|graph|") + std::to_string(hash);
     }
+    if (core::clipUsesHardwareVideoPath(clip)) {
+        // Hardware-accelerated H.264 short-GOP path: key includes the optimized file so
+        // Batch Optimize / relink immediately recreates the FFmpeg source.
+        return std::string("ffmpeg_source|hw|") + core::clipEngineVideoFile(clip);
+    }
     if (clipUsesNativeMediaVideo(clip)) {
         // The native video source (warped or trimmed Loop) also depends on the media/proxy file so a proxy
         // becoming ready (or a replaced local_file) recreates the decoder with the new file.
@@ -2226,10 +2321,73 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
     const bool nodeVisuals =
         core::clipHasSplitMediaGraph(clip) && core::clipGraphUsesNodeVisuals(clip);
     const std::string declaredId = sourceId(clip.source);
-    if (declaredId.empty() && !nodeVisuals) return nullptr;
-    // Audio-only split ClipGraph: do not create a video slot for the audio file.
-    if (core::clipHasSplitMediaGraph(clip) && !core::clipEngineHasVideoLane(clip))
+    std::string cookedPath;
+    bool cookedActive = false;
+    if (cookedPathForClip(clip, cookedPath)) {
+        const auto verified = ctx->cookVerified.find(clip.id);
+        if (verified != ctx->cookVerified.end() && verified->second == clip.cook.cook_key) {
+            cookedActive = true;
+        } else if (verifyCookedKeyForClip(clip)) {
+            ctx->cookVerified[clip.id] = clip.cook.cook_key;
+            cookedActive = true;
+        } else {
+            ctx->cookVerified.erase(clip.id);
+        }
+    } else {
+        ctx->cookVerified.erase(clip.id);
+    }
+    auto dropCachedSource = [&]() {
+        obs_source_t* stale = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(ctx->videosMutex);
+            const auto found = ctx->videos.find(clip.id);
+            if (found != ctx->videos.end()) {
+                stale = found->second.src;
+                ctx->videos.erase(found);
+            }
+        }
+        if (!stale) return;
+        detachNativeFftProbe(stale);
+        if (auto filter = ctx->filters.find(stale); filter != ctx->filters.end()) {
+            obs_source_filter_remove(stale, filter->second);
+            obs_source_release(filter->second);
+            ctx->filters.erase(filter);
+        }
+        ctx->sourceLooks.erase(stale);
+        forgetClipEffects(stale);
+        obs_source_release(stale);
+    };
+    // Audio-only cook (e.g. MIDI clip or audio-only node instrument): HAP/MOV is absent,
+    // so there is no video source at all. Suppress the live node-graph source once the
+    // baked audio key is verified (the audio engine plays the baked sidecar instead).
+    if (!cookedActive && clip.cook.enabled && clip.cook.has_audio && clip.cook.file.empty() &&
+        !clip.cook.cook_key.empty()) {
+        bool audioCookActive = false;
+        const auto verified = ctx->cookVerified.find(clip.id);
+        if (verified != ctx->cookVerified.end() && verified->second == clip.cook.cook_key) {
+            audioCookActive = true;
+        } else if (verifyCookedKeyForClip(clip)) {
+            ctx->cookVerified[clip.id] = clip.cook.cook_key;
+            audioCookActive = true;
+        } else {
+            ctx->cookVerified.erase(clip.id);
+        }
+        if (audioCookActive) {
+            dropCachedSource();
+            return nullptr;
+        }
+    }
+    if (!cookedActive && declaredId.empty() && !nodeVisuals) {
+        dropCachedSource();
         return nullptr;
+    }
+    // Audio-only split ClipGraph (or a video cable disconnected from Clip Output): do not
+    // create a video slot for the clip and release any cached source for it immediately.
+    if (!cookedActive && core::clipHasSplitMediaGraph(clip) &&
+        !core::clipEngineHasVideoLane(clip)) {
+        dropCachedSource();
+        return nullptr;
+    }
     const bool nativeVideo = clipUsesNativeMediaVideo(clip);
     const std::string wantKey = effectiveSourceKey(clip);
     obs_source_t* stale = nullptr;
@@ -2274,9 +2432,17 @@ obs_source_t* sourceForClip(CompositionStub* ctx, const core::Clip& clip, double
     const float projectBpm = g_mix && g_mix->comp ? g_mix->comp->bpm : core::kBpmSyncReference;
     const int speedPercent = core::clipSpeedPercent(clip, projectBpm);
     obs_source_t* source =
-        createClipSource(clip.source, clip.name.empty() ? "Clip" : clip.name, proxy,
-                         (media || nativeMedia) ? speedPercent : -1, &clip);
+        cookedActive
+            ? createCookedSource(cookedPath, clip.name.empty() ? "Clip" : clip.name)
+            : createClipSource(clip.source, clip.name.empty() ? "Clip" : clip.name, proxy,
+                               (media || nativeMedia) ? speedPercent : -1, &clip);
     if (!source) return nullptr;
+    ctx->sourceLooks[source].cooked = cookedActive;
+    if (std::getenv("RONA_COOK_DEBUG")) {
+        std::fprintf(stderr, "rona-cook: play clip=%llu cooked=%d file=%s\n",
+                     static_cast<unsigned long long>(clip.id), cookedActive ? 1 : 0,
+                     cookedActive ? cookedPath.c_str() : "-");
+    }
     obs_source_t* existing = nullptr;
     {
         std::lock_guard<std::mutex> lock(ctx->videosMutex);
@@ -2356,6 +2522,12 @@ void applySourceUpdates(CompositionStub* ctx, std::vector<SourceUpdate> updates)
                 continue;
             }
             if (actual == "rona_nodes" && update.id != "rona_nodes") {
+                obs_source_release(source);
+                continue;
+            }
+            // Cooked HAP sources are immutable playback of the baked cycle: live graph
+            // updates/patches must not touch (or restart) their FFmpeg decoder.
+            if (isCookedSource(ctx, source)) {
                 obs_source_release(source);
                 continue;
             }
@@ -2592,6 +2764,7 @@ void releaseVideoSources(CompositionStub* ctx) {
     }
     // Pointers can be reused by the next project, so no per-source record may survive.
     ctx->sourceLooks.clear();
+    ctx->cookVerified.clear();
 }
 
 void resetContext(CompositionStub* ctx) {
@@ -2702,7 +2875,8 @@ void drawPreview(CompositionStub* ctx) {
         return;
     }
     const bool media =
-        isMediaSource(sourceId(view.clip->source)) && !clipUsesNativeMediaVideo(*view.clip);
+        isCookedSource(ctx, source) ||
+        (isMediaSource(sourceId(view.clip->source)) && !clipUsesNativeMediaVideo(*view.clip));
     const int previewPre = core::clipPreTransformCount(*view.clip);
     // Effects before the transform are OBS source filters on the shared clip source.
     syncClipEffects(source, view.clip->effects.data(), static_cast<size_t>(previewPre));
@@ -3083,8 +3257,10 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
             const char* actualSrcIdPtr = obs_source_get_id(source);
             const std::string actualSrcId =
                 actualSrcIdPtr ? actualSrcIdPtr : std::string();
+            const bool cookedSource = isCookedSource(ctx, source);
             const bool media =
-                isMediaSource(actualSrcId) && !clipUsesNativeMediaVideo(*clip);
+                cookedSource ||
+                (isMediaSource(actualSrcId) && !clipUsesNativeMediaVideo(*clip));
             const bool nodeGraph = actualSrcId == "rona_nodes";
 
             const double layerTransition =
@@ -3104,9 +3280,10 @@ gs_texture_t* renderCanvas(CompositionStub* ctx) {
                 slot.clipFx = makeClipFxSnapshot(*clip);
                 if (media) {
                     // Swap in any completed dense-keyframe proxy right on clip activation/retrigger
-                    // before playback begins, so live playback never flashes mid-clip!
+                    // before playback begins, so live playback never flashes mid-clip! Never
+                    // apply a source-media proxy to a cooked HAP source.
                     std::string readyProxy;
-                    {
+                    if (!cookedSource) {
                         std::lock_guard<std::mutex> plock(g_proxiesMutex);
                         const auto pit = g_proxies.find(clip->id);
                         if (pit != g_proxies.end()) readyProxy = pit->second;

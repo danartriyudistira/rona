@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include "rona/domain/audio_edit.h"
+#include "rona/domain/cook.h"
 #include "rona/domain/dashboard.h"
 #include "nodes/core/node_graph.h"
 #include "nodes/modules/midi/midi_clip_data.h"
@@ -197,6 +198,9 @@ struct Clip {
     /// Node composition opt-in ("Convert to Node"). Nullopt = legacy clip pipeline.
     std::optional<ClipGraph> clip_graph;
 
+    /// Derived Freeze/Cook cache metadata (baked file lives in the cache directory).
+    CookMeta cook;
+
     bool operator==(const Clip&) const = default;
 };
 
@@ -258,8 +262,20 @@ bool clipGraphAudioEdit(const Clip& clip, ClipAudioEdit& out);
 /// Video file the renderer should open. For split ClipGraphs this comes straight from the
 /// media.video node asset (legacy clips return their clip source file).
 std::string clipEngineVideoFile(const Clip& clip);
-/// False for audio-only split ClipGraphs so the renderer skips creating an empty video slot.
+/// True when the clip's media.video node is marked `data["rona_hw_decode"]=true` by Batch
+/// Optimize Media (H.264 short-GOP preset). Such clips use the hardware video path
+/// (`ffmpeg_source` with hw_decode=true) while audio stays on the engine lane; plain media
+/// and HAP/HAP Alpha clips keep the native rona_media path.
+bool clipUsesHardwareVideoPath(const Clip& clip);
+/// False for audio-only split ClipGraphs (or clips whose video cable is disconnected from
+/// Clip Output) so the renderer skips creating an empty video slot.
 bool clipEngineHasVideoLane(const Clip& clip);
+/// True when at least one node is wired upstream of Clip Output's video input.
+bool clipGraphVideoRouteActive(const Clip& clip);
+/// True when `nodeId` feeds the given Clip Output port ("video", "audio", "midi") through
+/// the graph cables. Used by runtime routing so disconnecting a cable immediately removes
+/// the corresponding lane from rendering/playback.
+bool clipGraphNodeRoutesToOutput(const Clip& clip, uint32_t nodeId, const char* outputPort);
 /// True when a split ClipGraph contains visual effect/source nodes beyond the plain
 /// media.video -> clip_output lane, so the video lane must render through the node graph
 /// renderer instead of the direct native media source.

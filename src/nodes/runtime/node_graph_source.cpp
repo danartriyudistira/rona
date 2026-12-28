@@ -626,6 +626,7 @@ struct VisualFallbackModulator {
     std::unique_ptr<core::M185SequencerEngine> m185Sequencer;
     std::unique_ptr<core::PumperEngine> pumper;
     std::unique_ptr<core::BouncingBallsEngine> bouncingBalls;
+    nodes::FftAudioState fftAudio;
 };
 
 /// CPU drop shadow for the `drop_shadow` visual node (same math as the GPU clip effect).
@@ -1305,6 +1306,28 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 pool.hasFloatOutput[index] = 1;
                 continue;
             }
+            if (node.type == "time_slider") {
+                pool.floatOutputs[index] = nodes::evaluateTimeSliderValue(time, beat, params);
+                pool.hasFloatOutput[index] = 1;
+                continue;
+            }
+            if (node.type == "fft_audio") {
+                // Read the live FFT bands directly from AudioEngine (no audio cable needed).
+                std::array<float, 3> bands{0.0f, 0.0f, 0.0f};
+                const QString sourceMode = paramString(params, "source", "master");
+                if (sourceMode == QStringLiteral("clip") && pool.clipId != 0) {
+                    bands = AudioEngine::instance().clipFft(pool.clipId);
+                } else {
+                    bands = AudioEngine::instance().compositionFft();
+                }
+                const float fftGain = std::clamp(AudioEngine::instance().fftGain(), 0.0f, 2.0f);
+                for (float& band : bands) band = std::clamp(band * fftGain, 0.0f, 1.0f);
+                VisualFallbackModulator& fm = pool.fallbackMods[index];
+                pool.floatOutputs[index] =
+                    nodes::evaluateFftAudioValue(bands, params, time, fm.fftAudio);
+                pool.hasFloatOutput[index] = 1;
+                continue;
+            }
             // Fast path: when the 48 kHz audio thread is running this graph version, read the
             // exact live DSP envelope / LFO / sequencer modulation in O(1) with zero JSON or
             // engine overhead.
@@ -1487,6 +1510,19 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             return st.valid ? &st : nullptr;
         };
 
+        auto directDriveSource = [&](size_t sourceIndex) -> bool {
+            if (sourceIndex >= numNodes) return false;
+            const core::NodeGraphNode& sourceNode = compiled.graph.nodes[sourceIndex];
+            if (sourceNode.type != "time_slider" && sourceNode.type != "fft_audio")
+                return false;
+            const auto driveIt = sourceNode.params.find("drive");
+            const std::string drive =
+                driveIt != sourceNode.params.end() && driveIt->is_string()
+                    ? driveIt->get<std::string>()
+                    : std::string("direct");
+            return drive == "direct";
+        };
+
         auto evalParam = [&](const char* key, float fallback) -> float {
             float base = paramFloat(params, key, fallback);
             if (!step.inputs) return base;
@@ -1504,6 +1540,12 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 }
             }
             const float span = high - low;
+            // Time Slider / FFT Audio in direct mode drive the whole parameter range
+            // (0..1 -> [low, high]); other utility outputs keep the additive around-base
+            // modulation so existing LFO/Timer patches still behave the same.
+            if (directDriveSource(cableIt->second)) {
+                return clamp(low + clamp(modVal, 0.0f, 1.0f) * span, low, high);
+            }
             return clamp(base + modVal * span * 0.28f, low, high);
         };
 
@@ -1528,6 +1570,9 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 }
             }
             const float span = high - low;
+            if (directDriveSource(cableIt->second)) {
+                return clamp(low + clamp(modVal, 0.0f, 1.0f) * span, low, high);
+            }
             return clamp(base + modVal * span * 0.28f, low, high);
         };
 
@@ -5332,6 +5377,64 @@ void releaseNodeGraphPreviewFeeds() {
     sharedPreviewGraphicsPool().pool.videoFeeds.clear();
 }
 
+struct NodeGraphFrameRenderer::Impl {
+    VisualRenderPool pool;
+    QImage noiseTile = makeNoiseTile(0x51ED270Bu);
+};
+
+NodeGraphFrameRenderer::NodeGraphFrameRenderer() : impl_(std::make_unique<Impl>()) {}
+
+NodeGraphFrameRenderer::~NodeGraphFrameRenderer() = default;
+
+bool NodeGraphFrameRenderer::render(const core::CompiledGraph& compiled,
+                                    uint64_t graphVersion, double time, double beat,
+                                    int width, int height, QImage& output) {
+    output = QImage();
+    if (!impl_ || width <= 0 || height <= 0 || compiled.graph.nodes.empty()) return false;
+
+    uint64_t topology = 1469598103934665603ull;
+    auto mix = [&](uint64_t value) {
+        topology ^= value + 0x9E3779B97F4A7C15ull + (topology << 6) + (topology >> 2);
+    };
+    mix(compiled.graph.nodes.size());
+    for (const core::NodeGraphNode& node : compiled.graph.nodes) {
+        mix(node.id);
+        for (unsigned char ch : node.type) mix(ch);
+    }
+    for (const core::NodeGraphCable& cable : compiled.graph.cables) {
+        mix(cable.from);
+        mix(cable.to);
+    }
+    const uint64_t planVersion = graphVersion ^ topology;
+
+    const ClipVectorTransform identity;
+    const QImage& finalRef =
+        renderVisual(compiled, planVersion, time, beat, width, height, impl_->noiseTile,
+                     impl_->pool, identity, nullptr, false, false);
+
+    bool anyVisual = false;
+    const size_t n = compiled.graph.nodes.size();
+    for (size_t idx = 0; idx < n && idx < impl_->pool.nodeOutputs.size(); ++idx) {
+        const core::NodeGraphNode& node = compiled.graph.nodes[idx];
+        const core::NodeTypeSpec* spec = core::findNodeType(node.type);
+        if (!spec || spec->domain != core::NodeDomain::Visual) continue;
+        if (node.type == "frame") continue;
+        const QImage* imagePtr = impl_->pool.nodeOutputs[idx];
+        if (!imagePtr || imagePtr->isNull()) continue;
+        anyVisual = true;
+        break;
+    }
+    if (!anyVisual || finalRef.isNull()) return false;
+
+    QImage flattened(width, height, QImage::Format_ARGB32_Premultiplied);
+    flattened.fill(Qt::black);
+    QPainter painter(&flattened);
+    painter.drawImage(0, 0, finalRef);
+    painter.end();
+    output = std::move(flattened);
+    return true;
+}
+
 bool renderNodeGraphPreview(const core::CompiledGraph& compiled, uint64_t graphVersion,
                             double time, double beat, int width, int height, QImage& output,
                             std::unordered_map<uint32_t, QImage>& nodeImages) {
@@ -5536,6 +5639,13 @@ void setNodeGraphAudioLevels(void* source, float gain, float pan, bool active) {
 #else
 namespace rona::render {
 void registerNodeGraphSource() {}
+struct NodeGraphFrameRenderer::Impl {};
+NodeGraphFrameRenderer::NodeGraphFrameRenderer() : impl_(std::make_unique<Impl>()) {}
+NodeGraphFrameRenderer::~NodeGraphFrameRenderer() = default;
+bool NodeGraphFrameRenderer::render(const core::CompiledGraph&, uint64_t, double, double, int,
+                                    int, QImage&) {
+    return false;
+}
 bool renderNodeGraphPreview(const core::CompiledGraph&, uint64_t, double, double, int, int,
                             QImage&, std::unordered_map<uint32_t, QImage>&) {
     return false;

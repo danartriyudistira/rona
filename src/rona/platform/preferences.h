@@ -35,6 +35,12 @@ struct VideoPreferences {
     bool enable3D = true;
 };
 
+/// MIDI DAW foundation toggle: when off, MIDI clips, layer instruments (internal synth/VST)
+/// and DAW MIDI/instrument node modules are deactivated. Video, audio FX and 3D keep working.
+struct DawPreferences {
+    bool enabled = true;
+};
+
 /// RONA-as-master Resolume Link settings (machine-local, not stored in the project).
 struct ResolumePreferences {
     std::string host = "127.0.0.1";
@@ -65,6 +71,7 @@ public:
     bool defaultProjectOpened = false;
     AudioPreferences audio;
     VideoPreferences video;
+    DawPreferences daw;
     ResolumePreferences resolume;
 
     static std::string filePath();

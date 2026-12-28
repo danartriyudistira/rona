@@ -420,21 +420,40 @@ public:
 
     void setScene(std::vector<AudioClipSpec> clips, float master) {
         std::vector<std::string> paths;
+        std::vector<std::string> directPaths;
         auto scene = std::make_shared<Scene>();
         scene->clips = std::move(clips);
         scene->master = master;
         paths.reserve(scene->clips.size());
+        directPaths.reserve(scene->clips.size());
         std::unordered_set<uint64_t> wanted;
         std::vector<const AudioClipSpec*> warpClips;
         for (const AudioClipSpec& clip : scene->clips) {
             if (clip.path.empty()) continue;
-            paths.push_back(clip.path);
+            if (clip.directPcm) directPaths.push_back(clip.path);
+            else paths.push_back(clip.path);
             if (warpActiveFor(clip)) {
                 wanted.insert(warpKeyOf(clip));
                 warpClips.push_back(&clip);
             }
         }
         publishScene(scene);
+        // Cooked audio sidecars are raw f32 PCM: map them directly on the caller thread
+        // instead of queueing an FFmpeg decode.
+        if (!directPaths.empty()) {
+            std::lock_guard<std::mutex> lock(decodeMutex_);
+            for (const std::string& path : directPaths) {
+                if (decoded_.count(path)) continue;
+                std::shared_ptr<const media::PcmClip> pcm = media::PcmClip::open(path);
+                if (pcm) {
+                    decoded_[path] = std::move(pcm);
+                    failed_.erase(path);
+                    empty_.erase(path);
+                } else {
+                    ++failed_[path];
+                }
+            }
+        }
         // Update the wanted warp set and prune derived caches / stale requests before
         // queueing new builds, so a marker drag never accumulates old caches.
         {
@@ -1428,7 +1447,7 @@ private:
         if (!spec.path.empty()) {
             pcm = lookupPcm(spec.path);
             if (!pcm) {
-                requestDecode(spec.path);
+                if (!spec.directPcm) requestDecode(spec.path);
                 return nullptr;
             }
         } else if (spec.nativeClipId != 0) {

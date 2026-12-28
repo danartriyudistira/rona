@@ -398,6 +398,7 @@ private:
     /// Double-click on a clip: open whatever editor that clip has.
     void openClipEditor(int layer, int column);
     void openPreferences();
+    void applyMidiDawEnabled(bool enabled, bool persist, bool showNotice = false);
     void applyAppTheme(const QString& themeId);
     void closeNodeEditor();
     void rebuildInspector();
@@ -466,6 +467,21 @@ private:
     std::vector<core::MediaResourceInfo> snapshotProjectMedia();
     core::ProjectMediaInfo projectMedia_;
     bool projectAutoPack_ = false;
+    /// Freeze / Cook clip cache (offline HAP bake + locked playback).
+    void freezeClipAt(int layer, int column);
+    void unlockClipAt(int layer, int column);
+    void recookClipAt(int layer, int column);
+    void startClipCook(int layer, int column, const core::CookRecipe& recipe, uint64_t clipId);
+    void cleanupCookCacheNow();
+    void showBatchOptimizeDialog();
+    void syncCookRuntimePaths();
+    core::CookRecipe defaultCookRecipeForClip(const core::Clip& clip) const;
+    std::string cookProjectDir() const;
+    /// True when the clip has a valid baked audio file in the cook cache. Fills `audioPath`
+    /// and caches key verification per clip so the audio tick never re-hashes assets.
+    bool cookedAudioReadyForClip(const core::Clip& clip,
+                                 const core::LayerInstrumentSpec& layerInstrument,
+                                 std::string& audioPath);
     /// Periodic crash-recovery snapshot in the cache dir while a project has unsaved edits.
     void autosaveTick();
     void recoverAutosave();
@@ -583,6 +599,10 @@ private:
     QComboBox* layerMidiOutCombo_ = nullptr;
     QComboBox* layerMidiOutChanCombo_ = nullptr;
     QSpinBox* layerMidiOutOffsetSpin_ = nullptr;
+    QAction* midiDawAction_ = nullptr;
+    bool midiDawUiInitialized_ = false;
+    bool midiDawLastEnabled_ = true;
+    std::unordered_map<uint64_t, std::string> cookedAudioVerifiedKey_;
     QPushButton* layerVstBrowseBtn_ = nullptr;
     QPushButton* layerVstGuiBtn_ = nullptr;
     QComboBox* layerAudioFxCombo_ = nullptr;

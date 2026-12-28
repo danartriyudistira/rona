@@ -7,6 +7,7 @@
 #include "syntetika/media/media_deck.h"
 #include "syntetika/media/playback_policy.h"
 #include "syntetika/media/hap_transcode.h"
+#include "syntetika/media/media_optimize.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -562,6 +563,134 @@ TEST_CASE("HAP transcode command builder produces valid MOV HAP presets") {
     options.preset = HapPreset::Hap;
     const auto hapArgs = buildHapFfmpegArgs(options, "C:/media/clip_hap.part.mov");
     REQUIRE(std::find(hapArgs.begin(), hapArgs.end(), "hap_q") == hapArgs.end());
+}
+
+TEST_CASE("Batch optimize presets build HAP, H.264 short-GOP and WAV 48k commands") {
+    using namespace syntetika::media;
+    auto has = [](const std::vector<std::string>& args, const std::string& value) {
+        return std::find(args.begin(), args.end(), value) != args.end();
+    };
+    auto after = [](const std::vector<std::string>& args, const std::string& flag) {
+        const auto it = std::find(args.begin(), args.end(), flag);
+        if (it == args.end() || std::next(it) == args.end()) return std::string();
+        return *std::next(it);
+    };
+
+    CHECK(std::string(optimizePresetId(OptimizePreset::Hap)) == "hap");
+    CHECK(std::string(optimizePresetId(OptimizePreset::HapAlpha)) == "hap_alpha");
+    CHECK(std::string(optimizePresetId(OptimizePreset::HapQ)) == "hap_q");
+    CHECK(std::string(optimizePresetId(OptimizePreset::H264_720p30)) == "h264_720p30");
+    CHECK(std::string(optimizePresetId(OptimizePreset::Wav48k)) == "wav48k");
+    CHECK(optimizePresetIsVideo(OptimizePreset::Hap));
+    CHECK_FALSE(optimizePresetIsVideo(OptimizePreset::Wav48k));
+    CHECK(optimizePresetUsesHardwareDecode(OptimizePreset::H264_1080p60));
+    CHECK_FALSE(optimizePresetUsesHardwareDecode(OptimizePreset::Hap));
+    CHECK(optimizeOutputExtension(OptimizePreset::Hap) == ".mov");
+    CHECK(optimizeOutputExtension(OptimizePreset::HapAlpha) == ".mov");
+    CHECK(optimizeOutputExtension(OptimizePreset::H264_720p30) == ".mp4");
+    CHECK(optimizeOutputExtension(OptimizePreset::Wav48k) == ".wav");
+
+    OptimizeOptions options;
+    options.inputPath = "C:/in/Beat 001.mov";
+    options.outputPath = "C:/out/Beat 001_hap.mov";
+    options.preset = OptimizePreset::Hap;
+    auto args = buildOptimizeFfmpegArgs(options, "C:/out/part.mov");
+    CHECK(has(args, "-an"));
+    CHECK(after(args, "-c:v") == "hap");
+    CHECK(after(args, "-format") == "hap");
+    CHECK(after(args, "-compressor") == "snappy");
+    CHECK(after(args, "-progress") == "pipe:1");
+    CHECK(args.back() == "C:/out/part.mov");
+
+    options.preset = OptimizePreset::HapAlpha;
+    args = buildOptimizeFfmpegArgs(options, "C:/out/part.mov");
+    CHECK(after(args, "-format") == "hap_alpha");
+    options.preset = OptimizePreset::HapQ;
+    args = buildOptimizeFfmpegArgs(options, "C:/out/part.mov");
+    CHECK(after(args, "-format") == "hap_q");
+
+    options.preset = OptimizePreset::H264_720p30;
+    args = buildOptimizeFfmpegArgs(options, "C:/out/part.mp4");
+    CHECK(has(args, "-an"));
+    CHECK(after(args, "-c:v") == "libx264");
+    CHECK(after(args, "-pix_fmt") == "yuv420p");
+    CHECK(after(args, "-g") == "15");
+    CHECK(after(args, "-keyint_min") == "15");
+    CHECK(after(args, "-sc_threshold") == "0");
+    CHECK(after(args, "-f") == "mp4");
+    const std::string filter = after(args, "-vf");
+    CHECK(filter.find("min(1280,iw)") != std::string::npos);
+    CHECK(filter.find("min(720,ih)") != std::string::npos);
+    CHECK(filter.find("fps=30") != std::string::npos);
+    CHECK(filter.find("yuv420p") != std::string::npos);
+    CHECK(args.back() == "C:/out/part.mp4");
+
+    options.preset = OptimizePreset::H264_1080p60;
+    args = buildOptimizeFfmpegArgs(options, "C:/out/part.mp4");
+    CHECK(after(args, "-g") == "30");
+    CHECK(after(args, "-vf").find("fps=60") != std::string::npos);
+    CHECK(after(args, "-vf").find("min(1920,iw)") != std::string::npos);
+
+    options.preset = OptimizePreset::Wav48k;
+    args = buildOptimizeFfmpegArgs(options, "C:/out/part.wav");
+    CHECK(has(args, "-vn"));
+    CHECK(after(args, "-ac") == "2");
+    CHECK(after(args, "-ar") == "48000");
+    CHECK(after(args, "-c:a") == "pcm_s16le");
+    CHECK(after(args, "-f") == "wav");
+    CHECK(args.back() == "C:/out/part.wav");
+}
+
+TEST_CASE("Raw-frame HAP encode builder pipes BGRA frames into MOV HAP") {
+    REQUIRE(alignHapDimension(1920) == 1920);
+    REQUIRE(alignHapDimension(1080) == 1080);
+    REQUIRE(alignHapDimension(1921) == 1920);
+    REQUIRE(alignHapDimension(1082) == 1080);
+    REQUIRE(alignHapDimension(1) == 16);
+    REQUIRE(alignHapDimension(99999) == 4096);
+
+    RawHapEncodeOptions options;
+    options.width = 1281;
+    options.height = 721;
+    options.fps = 59.94;
+    options.preset = HapPreset::Hap;
+    options.threads = 4;
+    const auto args = buildRawHapFfmpegArgs(options, "C:/cache/clip.part.mov");
+    auto have = [&](const std::string& value) {
+        return std::find(args.begin(), args.end(), value) != args.end();
+    };
+    auto valueAfter = [&](const std::string& flag) -> std::string {
+        const auto it = std::find(args.begin(), args.end(), flag);
+        if (it == args.end() || std::next(it) == args.end()) return {};
+        return *std::next(it);
+    };
+    REQUIRE(valueAfter("-f") == "rawvideo");
+    REQUIRE(have("bgra"));
+    REQUIRE(valueAfter("-s") == "1280x720");
+    REQUIRE(valueAfter("-r") == "59.94");
+    REQUIRE(valueAfter("-i") == "pipe:0");
+    REQUIRE(have("-an"));
+    REQUIRE(valueAfter("-c:v") == "hap");
+    REQUIRE(valueAfter("-format") == "hap");
+    REQUIRE(valueAfter("-compressor") == "snappy");
+    const auto outPix = std::find(args.rbegin(), args.rend(), "-pix_fmt");
+    REQUIRE(outPix != args.rend());
+    REQUIRE(*std::prev(outPix) == "rgba");
+    REQUIRE(valueAfter("-threads") == "4");
+    REQUIRE(valueAfter("-vf") == "format=rgba");
+    REQUIRE(args.back() == "C:/cache/clip.part.mov");
+
+    options.preset = HapPreset::HapQ;
+    options.fps = 60.0;
+    const auto hapQ = buildRawHapFfmpegArgs(options, "C:/cache/clip.part.mov");
+    const auto formatIt = std::find(hapQ.begin(), hapQ.end(), "-format");
+    REQUIRE(formatIt != hapQ.end());
+    REQUIRE(std::next(formatIt) != hapQ.end());
+    REQUIRE(*std::next(formatIt) == "hap_q");
+    const auto fpsIt = std::find(hapQ.begin(), hapQ.end(), "-r");
+    REQUIRE(fpsIt != hapQ.end());
+    REQUIRE(std::next(fpsIt) != hapQ.end());
+    REQUIRE(*std::next(fpsIt) == "60");
 }
 
 TEST_CASE("HAP movie detection reads stsd sample entries, including moov at the end") {

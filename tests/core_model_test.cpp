@@ -3140,7 +3140,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
     REQUIRE(visual3D == 8);
     REQUIRE(audioInstruments == 12);
     REQUIRE(audioEffects == 8);
-    REQUIRE(utilities == 11);
+    REQUIRE(utilities == 13); // + Time Slider and FFT Audio utility modules
     REQUIRE(midi == 13);
 
     REQUIRE(std::string(nodeCategoryLabel(NodeCategory::VisualSource)) == "VIS");

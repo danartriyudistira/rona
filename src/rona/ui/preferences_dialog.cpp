@@ -191,6 +191,16 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
                        "selected output device."));
     audioLayout->addWidget(monitorInputs_);
 
+    midiDaw_ = new QCheckBox(
+        QStringLiteral("Enable MIDI DAW (MIDI clips, internal instruments, VST instruments)"),
+        audioPage);
+    midiDaw_->setToolTip(QStringLiteral(
+        "Off = MIDI clips and instrument/VST tracks are deactivated, the MIDI Clip panel is "
+        "hidden and DAW MIDI/instrument node modules are removed from the palette. Video, "
+        "audio FX and 3D keep working; existing projects are unchanged."));
+    midiDaw_->setChecked(Preferences::instance().daw.enabled);
+    audioLayout->addWidget(midiDaw_);
+
     auto* buttons = new QHBoxLayout();
     buttons->setSpacing(6);
     auto* refresh = new QPushButton(QStringLiteral("Refresh"), audioPage);
@@ -598,6 +608,10 @@ void PreferencesDialog::refreshSpoutStatus() {
 
 bool PreferencesDialog::apply() {
     Preferences& preferences = Preferences::instance();
+    if (midiDaw_) {
+        preferences.daw.enabled = midiDaw_->isChecked();
+        rona::core::setMidiDawEnabled(preferences.daw.enabled);
+    }
     if (spoutEnabled_) {
         if (enable3D_) {
             preferences.video.enable3D = enable3D_->isChecked();

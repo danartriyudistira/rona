@@ -34,6 +34,7 @@
 #include <QFormLayout>
 #include <QFrame>
 #include <QProgressDialog>
+#include <QProgressBar>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QKeyEvent>
@@ -113,7 +114,11 @@
 #include "rona/domain/transform.h"
 #include "media/proxy.h"
 #include "media/hap_convert.h"
+#include "media/media_probe.h"
+#include "media/optimize_job.h"
+#include "media/cook_job.h"
 #include "syntetika/media/hap_transcode.h"
+#include "syntetika/media/media_optimize.h"
 #include "rona/platform/external_control.h"
 #include "rona/platform/midi_input.h"
 #include "rona/platform/dashboard_server.h"
@@ -2517,6 +2522,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             autosaveTimer_->start(std::max(100, interval));
         }
     }
+    syncCookRuntimePaths();
+    applyMidiDawEnabled(Preferences::instance().daw.enabled, false);
     qApp->installEventFilter(this);
     ExternalControlHub::instance().start();
 }
@@ -2582,6 +2589,12 @@ void MainWindow::buildUi() {
     auto* cleanupMediaAction = fileMenu->addAction(QStringLiteral("Cleanup Unused Media"));
     connect(cleanupMediaAction, &QAction::triggered, this,
             [this] { cleanupUnusedProjectMedia(); });
+    auto* cleanupCookAction = fileMenu->addAction(QStringLiteral("Cleanup Cook Cache"));
+    connect(cleanupCookAction, &QAction::triggered, this,
+            [this] { cleanupCookCacheNow(); });
+    auto* batchOptimizeAction = fileMenu->addAction(QStringLiteral("Batch Optimize Media..."));
+    connect(batchOptimizeAction, &QAction::triggered, this,
+            [this] { showBatchOptimizeDialog(); });
     fileMenu->addSeparator();
     recoverAutosaveAction_ = fileMenu->addAction(QStringLiteral("Recover Autosave"));
     recoverAutosaveAction_->setObjectName(QStringLiteral("recoverAutosaveAction"));
@@ -4999,6 +5012,15 @@ void MainWindow::buildUi() {
         themeGroup->addAction(act);
         connect(act, &QAction::triggered, this, [this, id] { applyAppTheme(id); });
     }
+    midiDawAction_ = viewMenu->addAction(QStringLiteral("MIDI DAW"));
+    midiDawAction_->setObjectName(QStringLiteral("midiDawAction"));
+    midiDawAction_->setCheckable(true);
+    midiDawAction_->setChecked(core::midiDawEnabled());
+    midiDawAction_->setToolTip(QStringLiteral(
+        "Enable/disable the MIDI DAW foundation: MIDI clips, internal instruments, VST "
+        "instruments and DAW MIDI/instrument node modules."));
+    connect(midiDawAction_, &QAction::toggled, this,
+            [this](bool on) { applyMidiDawEnabled(on, true, true); });
     studioAction_ = viewMenu->addAction(QStringLiteral("Studio mode"));
     studioAction_->setCheckable(true);
     studioAction_->setChecked(studioMode_);
@@ -5163,6 +5185,7 @@ void MainWindow::applyDefaultDockLayout() {
 
 void MainWindow::showPanelDock(QDockWidget* dock) {
     if (!dock) return;
+    if (dock == midiClipDock_ && !core::midiDawEnabled()) return;
     dock->show();
     dock->raise();
     if (dock == midiClipDock_ && midiClipPanel_) refreshMidiClipPanel();
@@ -5217,23 +5240,25 @@ void MainWindow::refreshSourceList() {
     };
 
     // 0. DAW MIDI Clips (work directly on Layer / VST Track without opening Node Editor).
-    QTreeWidgetItem* midiSection = makeSection(QStringLiteral("MIDI CLIPS (DAW TRACK)"));
-    makeRow(midiSection, QStringLiteral("Empty MIDI Clip"), QStringLiteral("source"),
-            QStringLiteral("midi_clip:empty"),
-            QStringLiteral("Create an empty Piano Roll / Drum MIDI Clip on the Layer Track"));
-    makeRow(midiSection, QStringLiteral("Random Drum Groove"), QStringLiteral("source"),
-            QStringLiteral("midi_clip:drum"),
-            QStringLiteral("Generate a multi-role 16th drum MIDI Clip for the Layer Track"));
-    makeRow(midiSection, QStringLiteral("Random Bassline Clip"), QStringLiteral("source"),
-            QStringLiteral("midi_clip:bassline"),
-            QStringLiteral("Generate a scale-locked Bassline MIDI Clip for the Layer Track"));
-    makeRow(midiSection, QStringLiteral("Random Pad Chords"), QStringLiteral("source"),
-            QStringLiteral("midi_clip:pad"),
-            QStringLiteral("Generate voice-led diatonic Pad Chords for the Layer Track"));
-    makeRow(midiSection, QStringLiteral("Random Melody Motif"), QStringLiteral("source"),
-            QStringLiteral("midi_clip:melody"),
-            QStringLiteral("Generate a melodic motif MIDI Clip for the Layer Track"));
-    midiSection->setExpanded(true);
+    if (core::midiDawEnabled()) {
+        QTreeWidgetItem* midiSection = makeSection(QStringLiteral("MIDI CLIPS (DAW TRACK)"));
+        makeRow(midiSection, QStringLiteral("Empty MIDI Clip"), QStringLiteral("source"),
+                QStringLiteral("midi_clip:empty"),
+                QStringLiteral("Create an empty Piano Roll / Drum MIDI Clip on the Layer Track"));
+        makeRow(midiSection, QStringLiteral("Random Drum Groove"), QStringLiteral("source"),
+                QStringLiteral("midi_clip:drum"),
+                QStringLiteral("Generate a multi-role 16th drum MIDI Clip for the Layer Track"));
+        makeRow(midiSection, QStringLiteral("Random Bassline Clip"), QStringLiteral("source"),
+                QStringLiteral("midi_clip:bassline"),
+                QStringLiteral("Generate a scale-locked Bassline MIDI Clip for the Layer Track"));
+        makeRow(midiSection, QStringLiteral("Random Pad Chords"), QStringLiteral("source"),
+                QStringLiteral("midi_clip:pad"),
+                QStringLiteral("Generate voice-led diatonic Pad Chords for the Layer Track"));
+        makeRow(midiSection, QStringLiteral("Random Melody Motif"), QStringLiteral("source"),
+                QStringLiteral("midi_clip:melody"),
+                QStringLiteral("Generate a melodic motif MIDI Clip for the Layer Track"));
+        midiSection->setExpanded(true);
+    }
 
     // Audio Visual sources are temporarily hidden from the Sources browser while the
     // basic workflow is being simplified.
@@ -7867,7 +7892,8 @@ void MainWindow::tick() {
         std::array<render::RecordedLayerMidiEvent, 64> recBuf{};
         const size_t recCount =
             render::AudioEngine::instance().drainRecordedLayerMidi(recBuf.data(), recBuf.size());
-        if (recCount > 0 && midiClipPanel_ && midiClipPanel_->isRecordArmed()) {
+        if (recCount > 0 && core::midiDawEnabled() && midiClipPanel_ &&
+            midiClipPanel_->isRecordArmed()) {
             for (size_t ri = 0; ri < recCount; ++ri) {
                 const auto& ev = recBuf[ri];
                 midiClipPanel_->ingestRecordedMidi(static_cast<int>(ev.layerIndex), ev.pitch,
@@ -7876,7 +7902,8 @@ void MainWindow::tick() {
             }
         }
     }
-    if (midiClipPanel_ && midiClipDock_ && midiClipDock_->isVisible()) {
+    if (core::midiDawEnabled() && midiClipPanel_ && midiClipDock_ &&
+        midiClipDock_->isVisible()) {
         int edLay = lastCell_ ? lastCell_->first : selectedLayer_;
         int edCol = lastCell_ ? lastCell_->second : selectedColumn_;
         bool editedClipPlaying = false;
@@ -7991,6 +8018,9 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     bool supportsNodeGraph = false;
     bool canConvertHap = false;
     bool isPureMidiClip = false;
+    bool cookEnabled = false;
+    bool cookHasMeta = false;
+    bool cookSupported = false;
 
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -8027,6 +8057,11 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
             canConvertHap = mediaSource && !videoFile.empty() &&
                             syntetika::media::isHapVideoPath(videoFile) &&
                             !core::isAudioOnlyMediaFile(videoFile);
+            const core::Clip& clipRef = *clips[column];
+            cookEnabled = clipRef.cook.enabled;
+            cookHasMeta = !clipRef.cook.cook_key.empty();
+            cookSupported =
+                core::cookCapabilitiesForClip(clipRef, comp_.layers[layer].instrument).any();
         }
     }
 
@@ -8056,18 +8091,20 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
         newNode->setData(QStringLiteral("rona_nodes"));
         menu.addSeparator();
 
-        QMenu* midiMenu = menu.addMenu(QStringLiteral("MIDI Source"));
-        midiMenu->addAction(QStringLiteral("Empty MIDI Clip"))
-            ->setData(QStringLiteral("midi_clip:empty"));
-        midiMenu->addSeparator();
-        midiMenu->addAction(QStringLiteral("Random Drum Groove"))
-            ->setData(QStringLiteral("midi_clip:drum"));
-        midiMenu->addAction(QStringLiteral("Random Bassline"))
-            ->setData(QStringLiteral("midi_clip:bassline"));
-        midiMenu->addAction(QStringLiteral("Random Pad Chords"))
-            ->setData(QStringLiteral("midi_clip:pad"));
-        midiMenu->addAction(QStringLiteral("Random Melody Motif"))
-            ->setData(QStringLiteral("midi_clip:melody"));
+        if (core::midiDawEnabled()) {
+            QMenu* midiMenu = menu.addMenu(QStringLiteral("MIDI Source"));
+            midiMenu->addAction(QStringLiteral("Empty MIDI Clip"))
+                ->setData(QStringLiteral("midi_clip:empty"));
+            midiMenu->addSeparator();
+            midiMenu->addAction(QStringLiteral("Random Drum Groove"))
+                ->setData(QStringLiteral("midi_clip:drum"));
+            midiMenu->addAction(QStringLiteral("Random Bassline"))
+                ->setData(QStringLiteral("midi_clip:bassline"));
+            midiMenu->addAction(QStringLiteral("Random Pad Chords"))
+                ->setData(QStringLiteral("midi_clip:pad"));
+            midiMenu->addAction(QStringLiteral("Random Melody Motif"))
+                ->setData(QStringLiteral("midi_clip:melody"));
+        }
 
         // Empty slot: capture devices and other non-Video-Source entries. New Node lives
         // under Video Source; Audio Visual is temporarily hidden.
@@ -8096,27 +8133,29 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
     menu.addAction(QStringLiteral("Preview clip"))
         ->setObjectName(QStringLiteral("preview"));
     menu.addAction(QStringLiteral("Trigger now"))->setObjectName(QStringLiteral("trigger"));
-    QAction* editMidiAct = menu.addAction(QStringLiteral("Edit MIDI Clip"));
-    connect(editMidiAct, &QAction::triggered, this, [this, layer, column] {
-        selectCell(layer, column);
-        showPanelDock(midiClipDock_);
-    });
-    if (!isPureMidiClip) {
-        // Reverse workflow: attach/add a MIDI Clip to a clip that already has visuals.
-        QMenu* addMidiMenu = menu.addMenu(QStringLiteral("Add MIDI Clip"));
-        struct MidiChoice { const char* label; const char* token; };
-        static constexpr MidiChoice kMidiChoices[] = {
-            {"Empty MIDI Clip", "midi_clip:empty"},
-            {"Random Drum Groove", "midi_clip:drum"},
-            {"Random Bassline", "midi_clip:bassline"},
-            {"Random Pad Chords", "midi_clip:pad"},
-            {"Random Melody Motif", "midi_clip:melody"}};
-        for (const MidiChoice& choice : kMidiChoices) {
-            QAction* act = addMidiMenu->addAction(QString::fromLatin1(choice.label));
-            const QString token = QString::fromLatin1(choice.token);
-            connect(act, &QAction::triggered, this, [this, layer, column, token] {
-                addCuratedSourceAt(token, layer, column);
-            });
+    if (core::midiDawEnabled()) {
+        QAction* editMidiAct = menu.addAction(QStringLiteral("Edit MIDI Clip"));
+        connect(editMidiAct, &QAction::triggered, this, [this, layer, column] {
+            selectCell(layer, column);
+            showPanelDock(midiClipDock_);
+        });
+        if (!isPureMidiClip) {
+            // Reverse workflow: attach/add a MIDI Clip to a clip that already has visuals.
+            QMenu* addMidiMenu = menu.addMenu(QStringLiteral("Add MIDI Clip"));
+            struct MidiChoice { const char* label; const char* token; };
+            static constexpr MidiChoice kMidiChoices[] = {
+                {"Empty MIDI Clip", "midi_clip:empty"},
+                {"Random Drum Groove", "midi_clip:drum"},
+                {"Random Bassline", "midi_clip:bassline"},
+                {"Random Pad Chords", "midi_clip:pad"},
+                {"Random Melody Motif", "midi_clip:melody"}};
+            for (const MidiChoice& choice : kMidiChoices) {
+                QAction* act = addMidiMenu->addAction(QString::fromLatin1(choice.label));
+                const QString token = QString::fromLatin1(choice.token);
+                connect(act, &QAction::triggered, this, [this, layer, column, token] {
+                    addCuratedSourceAt(token, layer, column);
+                });
+            }
         }
     }
     if (!localFile.empty() && isMediaFile(QString::fromStdString(localFile))) {
@@ -8164,6 +8203,33 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
             "Original file is kept."));
         connect(hapAct, &QAction::triggered, this,
                 [this, layer, column] { convertClipToHap(layer, column); });
+    }
+    if (cookEnabled) {
+        menu.addSeparator();
+        QAction* unlockAct = menu.addAction(QStringLiteral("Unlock & Edit (Cooked)"));
+        unlockAct->setToolTip(QStringLiteral(
+            "Buka kunci clip cooked dan kembali ke graph live; cache HAP tetap disimpan."));
+        connect(unlockAct, &QAction::triggered, this,
+                [this, layer, column] { unlockClipAt(layer, column); });
+        QAction* recookAct = menu.addAction(QStringLiteral("Recook"));
+        recookAct->setToolTip(QStringLiteral(
+            "Bake ulang graph visual clip dengan resep cook yang sama lalu freeze kembali."));
+        connect(recookAct, &QAction::triggered, this,
+                [this, layer, column] { recookClipAt(layer, column); });
+    } else if (cookSupported) {
+        menu.addSeparator();
+        QAction* freezeAct = menu.addAction(QStringLiteral("Freeze & Cook"));
+        freezeAct->setToolTip(QStringLiteral(
+            "Render graph visual ke cache HAP offline lalu kunci clip untuk live."));
+        connect(freezeAct, &QAction::triggered, this,
+                [this, layer, column] { freezeClipAt(layer, column); });
+        if (cookHasMeta) {
+            QAction* recookAct = menu.addAction(QStringLiteral("Recook"));
+            recookAct->setToolTip(QStringLiteral(
+                "Bake ulang graph visual clip dengan resep cook yang ada lalu freeze."));
+            connect(recookAct, &QAction::triggered, this,
+                    [this, layer, column] { recookClipAt(layer, column); });
+        }
     }
     QAction* attachVisAct = menu.addAction(QStringLiteral("Attach / Change Visual..."));
     connect(attachVisAct, &QAction::triggered, this, [this, layer, column, globalPos] {
@@ -10263,6 +10329,7 @@ void MainWindow::syncAudioEngine() {
         return;
     }
     engine.setMasterOutputPair(comp_.master_output_pair);
+    const bool midiDawOn = core::midiDawEnabled();
 
     struct Pending {
         // The clip lives in comp_ or the program snapshot and stays put while this function
@@ -10277,6 +10344,7 @@ void MainWindow::syncAudioEngine() {
         int directOutputPair = -1;
         /// Compiled media.audio lanes for split ClipGraphs (cached per clip content).
         bool hasGraphAudio = false;
+        std::string cookedAudioPath; ///< baked audio sidecar (raw f32) when active
         const std::vector<core::ClipGraphAudioLane>* graphAudioLanes = nullptr;
         float layerGainAudio = 1.0f;
         float layerGainPan = 0.0f;
@@ -10364,6 +10432,25 @@ void MainWindow::syncAudioEngine() {
             }
             const auto& graphAudioLanes = cachedClipAudioLanesLocked(*slot);
             const bool hasGraphAudio = !graphAudioLanes.empty();
+            std::string cookedAudioPath;
+            const core::LayerInstrumentSpec& liveLayerInstrument =
+                l < comp_.layers.size() ? comp_.layers[l].instrument : audioComp->layers[l].instrument;
+            const bool cookedAudioActive =
+                cookedAudioReadyForClip(*slot, liveLayerInstrument, cookedAudioPath);
+            if (cookedAudioActive) {
+                // Frozen/cooked audio clip: play the baked sidecar through the engine,
+                // bypassing the live MIDI/instrument graph that produced it.
+                Pending entry;
+                entry.clip = &*slot;
+                entry.generation = generation;
+                entry.volume = gain.audio;
+                entry.pan = gain.pan;
+                entry.layerIndex = static_cast<int>(l);
+                entry.routeToLayerFx = layerHasActiveFx;
+                entry.directOutputPair = directPair;
+                entry.cookedAudioPath = cookedAudioPath;
+                pending.push_back(std::move(entry));
+            }
             if (!core::isPureMidiClipSource(slot->source) &&
                  !slot->midi_clip.mute_media_audio &&
                  (nativeMedia || engineAudio || directPair >= 0 || forceStretch ||
@@ -10557,6 +10644,7 @@ void MainWindow::syncAudioEngine() {
             hashFloat(syncHash, static_cast<float>(trackBpm));
             hashMix(syncHash, transportPaused_ ? 1ULL : 0ULL);
             hashMix(syncHash, audioComp->layers.size());
+            hashMix(syncHash, midiDawOn ? 1ULL : 0ULL);
             hashMix(syncHash, audioComp->audio_effects.size());
             for (const auto& fx : audioComp->audio_effects) {
                 hashStr(syncHash, fx.kind);
@@ -10581,24 +10669,39 @@ void MainWindow::syncAudioEngine() {
                 }
                 const CachedClipInstrumentPlan* clipPlan =
                     activeClip ? &clipInstrumentPlanFor(*activeClip) : nullptr;
-                const bool hasClipInstrument = clipPlan && clipPlan->hasInstrument;
-                const bool hasLayerParts = lay.instrument.active() ||
-                                           lay.instrument.midi_out_enabled ||
+                const core::LayerInstrumentSpec& liveLayerInstrument =
+                    l < comp_.layers.size() ? comp_.layers[l].instrument : lay.instrument;
+                std::string cookedAudioPath;
+                const bool cookedAudioActive =
+                    activeClip && cookedAudioReadyForClip(*activeClip, liveLayerInstrument,
+                                                          cookedAudioPath);
+                const bool layerInstrumentActive =
+                    midiDawOn && !cookedAudioActive && lay.instrument.active();
+                const bool layerMidiOutActive =
+                    midiDawOn && !cookedAudioActive && lay.instrument.midi_out_enabled;
+                const bool hasClipInstrument =
+                    midiDawOn && !cookedAudioActive && clipPlan && clipPlan->hasInstrument;
+                const bool hasLayerParts = layerInstrumentActive || layerMidiOutActive ||
                                            !lay.audio_effects.empty();
                 if (!hasLayerParts && !hasClipInstrument) continue;
 
                 hashMix(syncHash, l);
-                hashStr(syncHash, lay.instrument.kind);
-                hashStr(syncHash, lay.instrument.plugin_path);
-                hashMix(syncHash, lay.instrument.bypass ? 1 : 0);
-                hashFloat(syncHash, lay.instrument.gain);
-                hashMix(syncHash, static_cast<uint64_t>(lay.instrument.midi_channel));
-                hashMix(syncHash, lay.instrument.midi_out_enabled ? 1ULL : 0ULL);
-                hashStr(syncHash, lay.instrument.midi_out_device);
-                hashMix(syncHash, static_cast<uint64_t>(lay.instrument.midi_out_channel));
-                hashFloat(syncHash, lay.instrument.midi_out_offset_ms);
-                if (!lay.instrument.params.is_null() && !lay.instrument.params.empty())
-                    hashJson(hashJson, syncHash, lay.instrument.params);
+                hashMix(syncHash, cookedAudioActive ? 1ULL : 0ULL);
+                hashMix(syncHash, layerInstrumentActive ? 1ULL : 0ULL);
+                hashMix(syncHash, layerMidiOutActive ? 1ULL : 0ULL);
+                if (layerInstrumentActive || layerMidiOutActive) {
+                    hashStr(syncHash, lay.instrument.kind);
+                    hashStr(syncHash, lay.instrument.plugin_path);
+                    hashMix(syncHash, lay.instrument.bypass ? 1 : 0);
+                    hashFloat(syncHash, lay.instrument.gain);
+                    hashMix(syncHash, static_cast<uint64_t>(lay.instrument.midi_channel));
+                    hashMix(syncHash, lay.instrument.midi_out_enabled ? 1ULL : 0ULL);
+                    hashStr(syncHash, lay.instrument.midi_out_device);
+                    hashMix(syncHash, static_cast<uint64_t>(lay.instrument.midi_out_channel));
+                    hashFloat(syncHash, lay.instrument.midi_out_offset_ms);
+                    if (!lay.instrument.params.is_null() && !lay.instrument.params.empty())
+                        hashJson(hashJson, syncHash, lay.instrument.params);
+                }
 
                 hashMix(syncHash, lay.audio_effects.size());
                 for (const auto& fx : lay.audio_effects) {
@@ -10613,16 +10716,19 @@ void MainWindow::syncAudioEngine() {
                 if (activeClip) {
                     hashMix(syncHash, activeClip->id);
                     if (activeRt) hashMix(syncHash, activeRt->generation);
-                    hashMix(syncHash,
-                            (activeClip->direction != 2 && !transportPaused_) ? 1 : 0);
-                    const core::MidiClipData* midiSrc = &activeClip->midi_clip;
-                    if (liveMidiPreviewData_ && liveMidiPreviewClipId_ == activeClip->id) {
-                        midiSrc = &*liveMidiPreviewData_;
+                    if (midiDawOn && !cookedAudioActive) {
+                        hashMix(syncHash,
+                                (activeClip->direction != 2 && !transportPaused_) ? 1 : 0);
+                        const core::MidiClipData* midiSrc = &activeClip->midi_clip;
+                        if (liveMidiPreviewData_ && liveMidiPreviewClipId_ == activeClip->id) {
+                            midiSrc = &*liveMidiPreviewData_;
+                        }
+                        const uint64_t mHash = hashMidiData(*midiSrc);
+                        perLayerMidiHashes[l] = mHash;
+                        hashMix(syncHash, mHash);
+                        hashMix(syncHash,
+                                (clipPlan && clipPlan->midiRoutesToLayer) ? 1ULL : 0ULL);
                     }
-                    const uint64_t mHash = hashMidiData(*midiSrc);
-                    perLayerMidiHashes[l] = mHash;
-                    hashMix(syncHash, mHash);
-                    hashMix(syncHash, (clipPlan && clipPlan->midiRoutesToLayer) ? 1ULL : 0ULL);
                 }
                 hashMix(syncHash, hasClipInstrument ? 1ULL : 0ULL);
                 if (hasClipInstrument && clipPlan) {
@@ -10669,11 +10775,21 @@ void MainWindow::syncAudioEngine() {
                     static const core::LayerInstrumentSpec kNoClipInstrument;
                     const CachedClipInstrumentPlan* clipPlan =
                         activeClip ? &clipInstrumentPlanFor(*activeClip) : nullptr;
-                    const bool hasClipInstrument = clipPlan && clipPlan->hasInstrument;
+                    const core::LayerInstrumentSpec& liveLayerInstrument =
+                        l < comp_.layers.size() ? comp_.layers[l].instrument : lay.instrument;
+                    std::string cookedAudioPath;
+                    const bool cookedAudioActive =
+                        activeClip && cookedAudioReadyForClip(*activeClip, liveLayerInstrument,
+                                                              cookedAudioPath);
+                    const bool layerInstrumentActive =
+                        midiDawOn && !cookedAudioActive && lay.instrument.active();
+                    const bool layerMidiOutActive =
+                        midiDawOn && !cookedAudioActive && lay.instrument.midi_out_enabled;
+                    const bool hasClipInstrument =
+                        midiDawOn && !cookedAudioActive && clipPlan && clipPlan->hasInstrument;
                     const core::LayerInstrumentSpec& clipInstrument =
                         hasClipInstrument ? clipPlan->spec : kNoClipInstrument;
-                    const bool hasLayerParts = lay.instrument.active() ||
-                                               lay.instrument.midi_out_enabled ||
+                    const bool hasLayerParts = layerInstrumentActive || layerMidiOutActive ||
                                                !lay.audio_effects.empty();
                     const core::Layer& perf =
                         l < comp_.layers.size() ? comp_.layers[l] : audioComp->layers[l];
@@ -10689,8 +10805,21 @@ void MainWindow::syncAudioEngine() {
                     if (hasLayerParts) {
                         render::LayerTrackSpec tr;
                         tr.layerIndex = l;
-                        tr.instrument = lay.instrument;
-                        if (tr.instrument.kind == "vst" && !tr.instrument.plugin_path.empty()) {
+                        core::LayerInstrumentSpec trackInstrument = lay.instrument;
+                        if (!layerInstrumentActive) {
+                            trackInstrument.kind = "none";
+                            trackInstrument.plugin_path.clear();
+                            trackInstrument.plugin_name.clear();
+                            trackInstrument.plugin_uid.clear();
+                            trackInstrument.params = core::json::object();
+                            trackInstrument.state_b64.clear();
+                            trackInstrument.bypass = false;
+                            trackInstrument.gain = 1.0f;
+                        }
+                        if (!layerMidiOutActive) trackInstrument.midi_out_enabled = false;
+                        tr.instrument = trackInstrument;
+                        if (layerInstrumentActive && tr.instrument.kind == "vst" &&
+                            !tr.instrument.plugin_path.empty()) {
                             tr.vstInstrument = engine.acquireUiVstPlugin(
                                 "layer_inst_" + std::to_string(l), tr.instrument.plugin_path,
                                 tr.instrument.state_b64);
@@ -10707,7 +10836,7 @@ void MainWindow::syncAudioEngine() {
                             }
                         }
 
-                        if (activeClip && activeRt) {
+                        if (activeClip && activeRt && midiDawOn && !cookedAudioActive) {
                             tr.activeClipId = activeClip->id;
                             tr.clipGeneration = activeRt->generation;
                             tr.playing = !transportPaused_ && activeClip->direction != 2;
@@ -10736,7 +10865,9 @@ void MainWindow::syncAudioEngine() {
                         tr.volume = routedGain.audio;
                         tr.pan = routedGain.pan;
                         tr.directOutputPair = directPair;
-                        tr.receiveHardwareMidi = (static_cast<int>(l) == selectedLayer_);
+                        tr.receiveHardwareMidi =
+                            midiDawOn && !cookedAudioActive &&
+                            (static_cast<int>(l) == selectedLayer_);
                         layerTracks.push_back(std::move(tr));
                     }
 
@@ -10909,6 +11040,28 @@ void MainWindow::syncAudioEngine() {
     };
 
     for (const Pending& item : pending) {
+        if (!item.cookedAudioPath.empty()) {
+            render::AudioClipSpec spec;
+            spec.clipId = item.clip->id;
+            spec.voiceId = (item.clip->id << 32) | 0xFFFF0001ULL;
+            spec.generation = item.generation;
+            spec.path = item.cookedAudioPath;
+            spec.directPcm = true;
+            spec.position = 0.0;
+            spec.in = 0.0;
+            spec.out = 0.0;
+            spec.rate = 1.0f;
+            spec.direction = 1;
+            spec.pitch = 1.0f;
+            spec.volume = item.volume;
+            spec.pan = item.pan;
+            spec.avOffsetMs = 0;
+            spec.clockMode = static_cast<int>(syntetika::core::ClockMode::Loop);
+            spec.layerIndex = item.layerIndex;
+            spec.routeToLayerFx = item.routeToLayerFx;
+            spec.directOutputPair = item.directOutputPair;
+            specs.push_back(std::move(spec));
+        }
         if (item.hasGraphAudio && item.graphAudioLanes) {
             for (const core::ClipGraphAudioLane& lane : *item.graphAudioLanes)
                 buildGraphLaneSpec(item, lane);
@@ -11048,6 +11201,7 @@ void MainWindow::syncAudioEngine() {
         hashAdd(spec.generation);
         hashAdd(static_cast<uint64_t>(std::hash<std::string>{}(spec.path)));
         hashAdd(static_cast<uint64_t>(spec.nativeClipId));
+        hashAdd(spec.directPcm ? 1ULL : 0ULL);
         hashAdd(quantize(spec.volume, 10000.0));
         hashAdd(quantize(spec.pan, 10000.0));
         hashAdd(quantize(spec.rate, 10000.0));
@@ -11512,7 +11666,12 @@ void MainWindow::enforceUiTransport() {
         // throttled probes.
         const auto head = render::AudioEngine::instance().playhead(clip.id);
         bool warpVideo = false;
-        if (clip.clip_graph) {
+        if (core::clipUsesHardwareVideoPath(clip)) {
+            // Hardware video path: OBS ffmpeg_source plays H.264 with hw_decode=true and the
+            // UI VideoSync below seeks it to the AudioEngine head; do not treat it as the
+            // native engine-clocked rona_media source.
+            warpVideo = false;
+        } else if (clip.clip_graph) {
             const core::NodeGraphNode* videoNode =
                 core::clipGraphVideoNode(*clip.clip_graph);
             const bool hasAudioNode =
@@ -12385,7 +12544,8 @@ void MainWindow::resetProject() {
         selectedLayer_ = -1;
         selectedColumn_ = -1;
         projectPath_.clear();
-    projectMedia_ = core::ProjectMediaInfo{};
+        projectMedia_ = core::ProjectMediaInfo{};
+        syncCookRuntimePaths();
         ++proxyToken_;
         transportRuntime_.clear();
         clipboard_.reset();
@@ -12522,6 +12682,7 @@ void MainWindow::recoverAutosave() {
     recoveringAutosave_ = false;
     // The recovered file lives in the cache; force a Save As so the user picks a real path.
     projectPath_.clear();
+    syncCookRuntimePaths();
     setWindowTitle(QStringLiteral("Rona - Recovered Autosave"));
     setStatusNotice(QStringLiteral("Autosave dipulihkan. Gunakan Save As... untuk menyimpan."),
                     6.0);
@@ -12675,6 +12836,7 @@ bool MainWindow::openProjectPath(const QString& path) {
                 render::clearExternalPlayheads();
     projectPath_ = path.toStdString();
     projectMedia_ = std::move(loadedMedia);
+    syncCookRuntimePaths();
     {
         int missingCount = 0;
         int packedCount = 0;
@@ -12772,6 +12934,31 @@ bool MainWindow::openProjectPath(const QString& path) {
             // A grid trigger lands in the preview in studio mode; take it so the hook shows a
             // live program like a performance would.
             if (!qEnvironmentVariableIsSet("RONA_TAKE_OFF")) render::takeProgram(mix_);
+        });
+    }
+
+    // Test hook: freeze/cook the first visual node clip through the real Clip panel path.
+    if (qEnvironmentVariableIsSet("RONA_TEST_FREEZE")) {
+        QTimer::singleShot(1800, this, [this] {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (size_t l = 0; l < comp_.layers.size(); ++l) {
+                const auto& clips = comp_.layers[l].clips;
+                for (size_t c = 0; c < clips.size(); ++c) {
+                    if (!clips[c]) continue;
+                    const core::Clip& clip = *clips[c];
+                    const bool visual =
+                        clip.source.value("id", std::string()) == "rona_nodes" ||
+                        (clip.clip_graph && core::clipHasSplitMediaGraph(clip) &&
+                         core::clipGraphUsesNodeVisuals(clip));
+                    if (!visual) continue;
+                    const int layer = static_cast<int>(l);
+                    const int column = static_cast<int>(c);
+                    QTimer::singleShot(0, this, [this, layer, column] {
+                        freezeClipAt(layer, column);
+                    });
+                    return;
+                }
+            }
         });
     }
 
@@ -13389,7 +13576,47 @@ void MainWindow::saveProject(bool saveAs) {
         return;
     }
     projectMedia_ = std::move(newMedia);
-    projectPath_ = path.toStdString();
+    const std::string oldProjectPath = projectPath_;
+    const std::string newProjectPath = path.toStdString();
+    if (oldProjectPath != newProjectPath) {
+        // A project cooked before its first Save / Save As keeps its HAP files: carry the
+        // cooked cache into the new project cache directory so frozen clips stay playable.
+        const std::string cacheRoot = Paths::cacheDir().toStdString();
+        const std::string oldDir = core::cookDirectory(cacheRoot, oldProjectPath);
+        const std::string newDir = core::cookDirectory(cacheRoot, newProjectPath);
+        std::vector<std::string> cookedFiles;
+        auto collectCooked = [&](const std::optional<core::Clip>& slot) {
+            if (!slot) return;
+            if (!slot->cook.file.empty())
+                cookedFiles.push_back(fs::path(slot->cook.file).filename().string());
+            if (!slot->cook.audio_file.empty())
+                cookedFiles.push_back(fs::path(slot->cook.audio_file).filename().string());
+        };
+        for (const core::Layer& lay : snapshot.layers)
+            for (const auto& slot : lay.clips) collectCooked(slot);
+        for (const core::Deck& deck : snapshot.decks)
+            for (const auto& column : deck.clips)
+                for (const auto& slot : column) collectCooked(slot);
+        for (const auto& [id, clip] : snapshot.clips) {
+            (void)id;
+            if (!clip.cook.file.empty())
+                cookedFiles.push_back(fs::path(clip.cook.file).filename().string());
+            if (!clip.cook.audio_file.empty())
+                cookedFiles.push_back(fs::path(clip.cook.audio_file).filename().string());
+        }
+        if (!cookedFiles.empty()) {
+            std::error_code ec;
+            fs::create_directories(newDir, ec);
+            for (const std::string& name : cookedFiles) {
+                const fs::path src = fs::path(oldDir) / name;
+                const fs::path dst = fs::path(newDir) / name;
+                if (!fs::is_regular_file(src, ec) || fs::exists(dst, ec)) continue;
+                fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+            }
+        }
+    }
+    projectPath_ = newProjectPath;
+    syncCookRuntimePaths();
     setWindowTitle(QStringLiteral("Rona  -  %1").arg(QFileInfo(path).fileName()));
     {
         int packed = 0, external = 0, missing = 0;
@@ -13910,9 +14137,859 @@ void MainWindow::showProjectMediaDialog() {
     dialog->show();
 }
 
+std::string MainWindow::cookProjectDir() const {
+    if (projectPath_.empty()) return QDir::currentPath().toStdString();
+    return QFileInfo(QString::fromStdString(projectPath_)).absolutePath().toStdString();
+}
+
+void MainWindow::syncCookRuntimePaths() {
+    const std::string cacheDir =
+        core::cookDirectory(Paths::cacheDir().toStdString(), projectPath_);
+    const std::string projectDir = cookProjectDir();
+    cookedAudioVerifiedKey_.clear();
+    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+    mix_.cookCacheDir = cacheDir;
+    mix_.cookProjectDir = projectDir;
+}
+
+bool MainWindow::cookedAudioReadyForClip(const core::Clip& clip,
+                                         const core::LayerInstrumentSpec& layerInstrument,
+                                         std::string& audioPath) {
+    audioPath.clear();
+    if (!clip.cook.enabled || !clip.cook.has_audio || clip.cook.audio_file.empty() ||
+        clip.cook.cook_key.empty()) {
+        return false;
+    }
+    const std::string cacheDir =
+        core::cookDirectory(Paths::cacheDir().toStdString(), projectPath_);
+    std::error_code ec;
+    const fs::path file =
+        fs::path(cacheDir) / fs::path(clip.cook.audio_file).filename();
+    if (!fs::is_regular_file(file, ec)) {
+        cookedAudioVerifiedKey_.erase(clip.id);
+        return false;
+    }
+    // Layer instrument changes invalidate a baked audio sidecar even though the clip
+    // definition itself is unchanged.
+    std::string currentContext;
+    if (core::clipGraphMidiRoutesToLayer(clip) && layerInstrument.active() &&
+        layerInstrument.kind != "node" && layerInstrument.kind != "midi_out" &&
+        !clip.midi_clip.notes.empty()) {
+        currentContext = core::cookAudioContextKey(layerInstrument);
+    }
+    if (currentContext != clip.cook.audio_context_hash) return false;
+    auto it = cookedAudioVerifiedKey_.find(clip.id);
+    if (it == cookedAudioVerifiedKey_.end() || it->second != clip.cook.cook_key) {
+        const core::CookRecipe recipe = core::cookRecipeFromMeta(clip.cook);
+        if (core::cookKeyFor(clip, recipe, cookProjectDir()) != clip.cook.cook_key) {
+            cookedAudioVerifiedKey_.erase(clip.id);
+            return false;
+        }
+        cookedAudioVerifiedKey_[clip.id] = clip.cook.cook_key;
+    }
+    audioPath = file.string();
+    return true;
+}
+
+core::CookRecipe MainWindow::defaultCookRecipeForClip(const core::Clip& clip) const {
+    core::CookRecipe recipe;
+    auto align4 = [](int value) {
+        const int clamped = std::clamp(value, 16, 4096);
+        return (clamped / 4) * 4;
+    };
+    const int compW = std::max<int>(16, static_cast<int>(comp_.width));
+    const int compH = std::max<int>(16, static_cast<int>(comp_.height));
+    const int width = std::min(compW, 1920);
+    const int height = std::max<int>(
+        16, static_cast<int>(std::lround(static_cast<double>(compH) * width / compW)));
+    recipe.width = align4(width);
+    recipe.height = align4(height);
+    recipe.fps = 60.0;
+    recipe.bpm = comp_.bpm > 1.0f ? static_cast<double>(comp_.bpm) : 120.0;
+    double beats = 8.0; // default cycle: 2 bars
+    if (clip.midi_clip.length_beats > 0.0f) {
+        beats = static_cast<double>(clip.midi_clip.length_beats);
+    } else if (clip.sync_beats && *clip.sync_beats > 0.0f) {
+        beats = static_cast<double>(*clip.sync_beats);
+    } else if (clip.sync_secs && *clip.sync_secs > 0.0f) {
+        beats = static_cast<double>(*clip.sync_secs) * recipe.bpm / 60.0;
+    }
+    beats = std::clamp(beats, 1.0, 64.0);
+    recipe.length_ticks = static_cast<int64_t>(std::llround(beats * core::kTimelinePpq));
+    recipe.codec = "hapq";
+    return recipe;
+}
+
+void MainWindow::freezeClipAt(int layer, int column) {
+    core::Clip clip;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clip = *clips[column];
+    }
+    if (clip.cook.enabled) return;
+    startClipCook(layer, column, defaultCookRecipeForClip(clip), clip.id);
+}
+
+void MainWindow::recookClipAt(int layer, int column) {
+    core::Clip clip;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        clip = *clips[column];
+    }
+    const core::CookRecipe recipe =
+        clip.cook.cook_key.empty() ? defaultCookRecipeForClip(clip)
+                                   : core::cookRecipeFromMeta(clip.cook);
+    startClipCook(layer, column, recipe, clip.id);
+}
+
+void MainWindow::startClipCook(int layer, int column, const core::CookRecipe& recipe,
+                               uint64_t clipId) {
+    (void)layer;
+    (void)column;
+    core::Clip clip;
+    core::LayerInstrumentSpec layerInstrument;
+    bool unlockedForCook = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        bool found = false;
+        for (core::Layer& lay : comp_.layers) {
+            for (auto& slot : lay.clips) {
+                if (!slot || slot->id != clipId) continue;
+                // Recooking while frozen: drop back to live first so the decoder releases
+                // the old cooked HAP file before FFmpeg replaces it (Windows file locks).
+                if (slot->cook.enabled) {
+                    slot->cook.enabled = false;
+                    unlockedForCook = true;
+                }
+                clip = *slot;
+                layerInstrument = lay.instrument;
+                if (mix_.preview.clip && mix_.preview.clip->id == clipId)
+                    mix_.preview.clip = *slot;
+                found = true;
+                break;
+            }
+            if (found) break;
+        }
+        if (!found) {
+            setStatusNotice(QStringLiteral("Clip tidak ditemukan untuk cook"), 3.0);
+            return;
+        }
+    }
+    if (unlockedForCook) {
+        refreshGrid();
+        applyPreviewSource();
+    }
+
+    media::CookJobRequest request;
+    request.clip = clip;
+    request.recipe = recipe;
+    // Layer instrument is part of the audio bake and its key context. Recompute from the
+    // current layer so Recook picks up synth/VST edits; omit for clip-internal audio.
+    request.recipe.audio_context_hash.clear();
+    const core::CookCapabilities caps =
+        core::cookCapabilitiesForClip(clip, layerInstrument);
+    if (caps.audio && core::clipGraphMidiRoutesToLayer(clip) &&
+        layerInstrument.active() && layerInstrument.kind != "node" &&
+        layerInstrument.kind != "midi_out" && !clip.midi_clip.notes.empty()) {
+        request.recipe.audio_context_hash =
+            core::cookAudioContextKey(layerInstrument);
+    }
+    request.layerInstrument = layerInstrument;
+    request.cacheRoot = Paths::cacheDir().toStdString();
+    request.projectPath = projectPath_;
+    request.projectDir = cookProjectDir();
+
+    auto* job = new media::CookJob(std::move(request), this);
+    auto* progress = new QProgressDialog(QStringLiteral("Menyiapkan offline cook..."),
+                                         QStringLiteral("Cancel"), 0, 100, this);
+    progress->setWindowTitle(QStringLiteral("Freeze & Cook"));
+    progress->setWindowModality(Qt::WindowModal);
+    progress->setMinimumDuration(0);
+    progress->setAutoClose(false);
+    progress->setAutoReset(false);
+    progress->setValue(0);
+    connect(progress, &QProgressDialog::canceled, job, [job] { job->cancel(); });
+    job->onProgress = [progress](int frame, int total, double fraction) {
+        if (!progress) return;
+        const int percent =
+            static_cast<int>(std::lround(std::clamp(fraction, 0.0, 1.0) * 100.0));
+        progress->setValue(percent);
+        progress->setLabelText(QStringLiteral("Cooking %1 / %2 (%3%)")
+                                   .arg(frame)
+                                   .arg(total)
+                                   .arg(percent));
+    };
+    job->onFinished = [this, job, progress, clipId](bool ok, const std::string& error,
+                                                    const std::string& outputPath,
+                                                    const core::CookMeta& meta) {
+        if (progress) {
+            progress->close();
+            progress->deleteLater();
+        }
+        if (job) job->deleteLater();
+        if (!ok) {
+            if (error == "Dibatalkan") {
+                setStatusNotice(QStringLiteral("Cook dibatalkan"), 3.0);
+            } else {
+                QMessageBox::warning(this, QStringLiteral("Freeze & Cook"),
+                                     QString::fromStdString(error));
+            }
+            return;
+        }
+        bool found = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (core::Layer& lay : comp_.layers) {
+                for (auto& slot : lay.clips) {
+                    if (!slot || slot->id != clipId) continue;
+                    slot->cook = meta;
+                    slot->cook.enabled = true;
+                    if (mix_.preview.clip && mix_.preview.clip->id == clipId)
+                        mix_.preview.clip = *slot;
+                    found = true;
+                    break;
+                }
+                if (found) break;
+            }
+        }
+        if (!found) {
+            setStatusNotice(QStringLiteral("Clip tidak ditemukan setelah cook selesai"), 4.0);
+            return;
+        }
+        commitUndo(true);
+        refreshGrid();
+        rebuildInspector();
+        applyPreviewSource();
+        QString detail;
+        if (!meta.file.empty()) {
+            detail = QStringLiteral("Frozen: %1 (%2 frame, %3)")
+                         .arg(QFileInfo(QString::fromStdString(meta.file)).fileName())
+                         .arg(meta.frames)
+                         .arg(QString::fromStdString(meta.codec));
+        }
+        if (meta.has_audio) {
+            if (detail.isEmpty()) {
+                detail = QStringLiteral("Frozen audio: %1 (%2 frame @ 48 kHz)")
+                             .arg(QFileInfo(QString::fromStdString(meta.audio_file))
+                                      .fileName())
+                             .arg(meta.audio_frames);
+            } else {
+                detail += QStringLiteral(" + audio");
+            }
+        }
+        if (detail.isEmpty()) {
+            detail = QStringLiteral("Frozen: %1")
+                         .arg(QFileInfo(QString::fromStdString(outputPath)).fileName());
+        }
+        setStatusNotice(detail, 6.0);
+    };
+    job->start();
+}
+
+void MainWindow::unlockClipAt(int layer, int column) {
+    bool changed = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        auto& clips = comp_.layers[layer].clips;
+        if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
+        core::Clip& clip = *clips[column];
+        if (!clip.cook.enabled) return;
+        clip.cook.enabled = false;
+        if (mix_.preview.clip && mix_.preview.clip->id == clip.id)
+            mix_.preview.clip = clip;
+        changed = true;
+    }
+    if (!changed) return;
+    commitUndo(true);
+    refreshGrid();
+    rebuildInspector();
+    applyPreviewSource();
+    setStatusNotice(
+        QStringLiteral("Clip unlocked \u2014 edit lalu Recook untuk freeze kembali"), 4.0);
+}
+
+void MainWindow::cleanupCookCacheNow() {
+    std::vector<core::CookMeta> keep;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        auto collect = [&](const std::optional<core::Clip>& slot) {
+            if (!slot || slot->cook.file.empty()) return;
+            keep.push_back(slot->cook);
+        };
+        for (const core::Layer& lay : comp_.layers)
+            for (const auto& slot : lay.clips) collect(slot);
+        for (const core::Deck& deck : comp_.decks)
+            for (const auto& column : deck.clips)
+                for (const auto& slot : column) collect(slot);
+        for (const auto& [id, clip] : comp_.clips) {
+            (void)id;
+            if (!clip.cook.file.empty()) keep.push_back(clip.cook);
+        }
+    }
+    const std::string cacheDir =
+        core::cookDirectory(Paths::cacheDir().toStdString(), projectPath_);
+    const core::CookCleanupResult result = core::cleanupCookCache(cacheDir, keep);
+    setStatusNotice(QStringLiteral("Cook cache: %1 file dihapus, %2 disimpan, %3 MB dibebaskan")
+                        .arg(result.removed_files)
+                        .arg(result.kept_files)
+                        .arg(static_cast<double>(result.freed_bytes) / (1024.0 * 1024.0),
+                             0, 'f', 1),
+                    5.0);
+}
+
+void MainWindow::showBatchOptimizeDialog() {
+    struct AssetRow {
+        std::string rawPath;
+        std::string resolvedPath;
+        media::FootageInfo info;
+        bool exists = false;
+    };
+    std::map<std::string, AssetRow> assetMap;
+    const std::string projectDir = cookProjectDir();
+    auto addAsset = [&](const std::string& raw) {
+        if (raw.empty()) return;
+        const std::string key = fs::path(raw).lexically_normal().string();
+        if (assetMap.count(key)) return;
+        AssetRow row;
+        row.rawPath = raw;
+        fs::path resolved(raw);
+        if (resolved.is_relative()) resolved = fs::path(projectDir) / resolved;
+        std::error_code ec;
+        if (!fs::is_regular_file(resolved, ec)) resolved = fs::path(raw);
+        row.exists = fs::is_regular_file(resolved, ec);
+        row.resolvedPath = resolved.lexically_normal().string();
+        if (row.exists) row.info = media::probeFootage(row.resolvedPath);
+        assetMap.emplace(key, std::move(row));
+    };
+    auto visitClip = [&](const core::Clip& clip) {
+        if (clip.clip_graph) {
+            for (const core::NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+                if (node.type != "media.video" && node.type != "media.audio" &&
+                    node.type != "media_clip")
+                    continue;
+                if (!node.params.is_object()) continue;
+                const auto assetIt = node.params.find("asset");
+                if (assetIt != node.params.end() && assetIt->is_string())
+                    addAsset(assetIt->get<std::string>());
+            }
+        }
+        const std::string legacy = core::clipSourceMediaFile(clip);
+        if (!legacy.empty()) addAsset(legacy);
+    };
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (const core::Layer& lay : comp_.layers)
+            for (const auto& slot : lay.clips)
+                if (slot) visitClip(*slot);
+        for (const core::Deck& deck : comp_.decks)
+            for (const auto& column : deck.clips)
+                for (const auto& slot : column)
+                    if (slot) visitClip(*slot);
+        for (const auto& [id, clip] : comp_.clips) {
+            (void)id;
+            visitClip(clip);
+        }
+    }
+
+    auto* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose, true);
+    dialog->setWindowTitle(QStringLiteral("Batch Optimize Media"));
+    dialog->resize(1080, 620);
+    auto* root = new QVBoxLayout(dialog);
+    root->setContentsMargins(10, 10, 10, 10);
+    root->setSpacing(7);
+    int packedCount = 0;
+    for (const core::MediaResourceInfo& res : projectMedia_.resources)
+        if (res.packed) ++packedCount;
+    auto* summary = new QLabel(
+        QStringLiteral("%1 media file(s) referenced; project %2. Analyzer memeriksa codec, "
+                       "resolusi, FPS, bitrate, dan audio tanpa decode frame.\n"
+                       "HAP/HAP Alpha memakai jalur native rona_media; H.264 short-GOP "
+                       "menandai clip sebagai hardware decode path; WAV 48k memperbaiki audio.")
+            .arg(assetMap.size())
+            .arg(packedCount > 0
+                     ? QStringLiteral("masih memiliki %1 media packed \u2014 gunakan Unpack / "
+                                      "Reference agar buka project tidak mengekstrak ulang")
+                           .arg(packedCount)
+                     : QStringLiteral("memakai media reference/external")),
+        dialog);
+    summary->setWordWrap(true);
+    ui::applyStoredStyle(summary, QStringLiteral("color:#9A9DA1;font-size:10px;"));
+    root->addWidget(summary);
+
+    auto* tree = new QTreeWidget(dialog);
+    tree->setObjectName(QStringLiteral("batchOptimizeTree"));
+    tree->setColumnCount(7);
+    tree->setHeaderLabels({QStringLiteral("File"), QStringLiteral("Kind"),
+                           QStringLiteral("Codec"), QStringLiteral("Detail"),
+                           QStringLiteral("Bitrate"), QStringLiteral("Size"),
+                           QStringLiteral("Rekomendasi")});
+    tree->setRootIsDecorated(false);
+    tree->setAlternatingRowColors(true);
+    tree->setColumnWidth(0, 210);
+    tree->setColumnWidth(1, 55);
+    tree->setColumnWidth(2, 90);
+    tree->setColumnWidth(3, 155);
+    tree->setColumnWidth(4, 85);
+    tree->setColumnWidth(5, 75);
+    tree->setColumnWidth(6, 290);
+    root->addWidget(tree, 1);
+
+    auto formatSize = [](uint64_t bytes) {
+        if (bytes >= 1024ull * 1024ull * 1024ull)
+            return QStringLiteral("%1 GB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
+        if (bytes >= 1024ull * 1024ull)
+            return QStringLiteral("%1 MB").arg(static_cast<double>(bytes) / (1024.0 * 1024.0), 0, 'f', 1);
+        if (bytes >= 1024ull)
+            return QStringLiteral("%1 KB").arg(static_cast<double>(bytes) / 1024.0, 0, 'f', 1);
+        return QStringLiteral("%1 B").arg(bytes);
+    };
+
+    for (const auto& [key, row] : assetMap) {
+        (void)key;
+        auto* item = new QTreeWidgetItem(tree);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(0, Qt::Checked);
+        item->setText(0, QFileInfo(QString::fromStdString(row.rawPath)).fileName());
+        item->setToolTip(0, QString::fromStdString(row.rawPath));
+        const media::FootageInfo& info = row.info;
+        if (!row.exists) {
+            item->setText(1, QStringLiteral("-"));
+            item->setText(6, QStringLiteral("Missing / tidak ditemukan"));
+            item->setCheckState(0, Qt::Unchecked);
+        } else if (info.ok) {
+            const QString codec = QString::fromStdString(info.codec).toLower();
+            if (info.hasVideo && info.hasAudio) item->setText(1, QStringLiteral("AV"));
+            else if (info.hasVideo) item->setText(1, QStringLiteral("Video"));
+            else item->setText(1, QStringLiteral("Audio"));
+            item->setText(2, QString::fromStdString(info.codec));
+            if (info.hasVideo) {
+                item->setText(3, QStringLiteral("%1\u00d7%2 @ %3 fps%4")
+                                     .arg(info.width).arg(info.height)
+                                     .arg(info.fps, 0, 'f', 2)
+                                     .arg(info.hasAlpha ? QStringLiteral(" alpha") : QString()));
+            } else {
+                item->setText(3, QStringLiteral("%1 Hz \u00b7 %2 ch")
+                                     .arg(info.sampleRate).arg(info.channels));
+            }
+            item->setText(4, info.bitrate > 0
+                                 ? QStringLiteral("%1 Mbps").arg(info.bitrate / 1000000.0, 0, 'f', 1)
+                                 : QStringLiteral("-"));
+            item->setText(5, formatSize(info.sizeBytes));
+            QStringList rec;
+            if (info.hasVideo) {
+                if (codec == QStringLiteral("dxv"))
+                    rec << QStringLiteral("DXV software decode (berat) \u2192 HAP / H.264 HW");
+                else if (codec == QStringLiteral("hap"))
+                    rec << QStringLiteral("HAP native path");
+                else if (codec == QStringLiteral("hap_q"))
+                    rec << QStringLiteral("HAP Q (besar)");
+                else if (codec == QStringLiteral("h264") || codec == QStringLiteral("hevc"))
+                    rec << QStringLiteral("H.264/HEVC \u2014 kandidat hardware path");
+                else
+                    rec << QString::fromStdString(info.codec);
+                if (info.fps > 30.5) rec << QStringLiteral(">30fps");
+                if (info.bitrate > 20000000) rec << QStringLiteral("bitrate tinggi");
+                if (info.width > 1920 || info.height > 1080)
+                    rec << QStringLiteral("downscale");
+            }
+            if (info.hasAudio) {
+                if (info.sampleRate != 48000)
+                    rec << QStringLiteral("audio %1 Hz \u2192 WAV 48k").arg(info.sampleRate);
+                else
+                    rec << QStringLiteral("audio %1 Hz").arg(info.sampleRate);
+            }
+            item->setText(6, rec.join(QStringLiteral(" \u00b7 ")));
+        } else {
+            item->setText(6, QStringLiteral("Probe gagal: %1")
+                                 .arg(QString::fromStdString(info.error)));
+        }
+        item->setData(0, Qt::UserRole, QString::fromStdString(row.rawPath));
+        item->setData(0, Qt::UserRole + 1, QString::fromStdString(row.resolvedPath));
+        item->setData(0, Qt::UserRole + 2, info.hasVideo);
+        item->setData(0, Qt::UserRole + 3, info.hasAudio);
+        item->setData(0, Qt::UserRole + 4, info.durationSecs);
+        item->setData(0, Qt::UserRole + 5, row.exists);
+    }
+
+    auto* presetRow = new QHBoxLayout();
+    presetRow->addWidget(new QLabel(QStringLiteral("Preset:"), dialog));
+    auto* presetCombo = new QComboBox(dialog);
+    const std::array<syntetika::media::OptimizePreset, 8> presets = {
+        syntetika::media::OptimizePreset::Hap,
+        syntetika::media::OptimizePreset::HapAlpha,
+        syntetika::media::OptimizePreset::HapQ,
+        syntetika::media::OptimizePreset::H264_720p30,
+        syntetika::media::OptimizePreset::H264_1080p30,
+        syntetika::media::OptimizePreset::H264_720p60,
+        syntetika::media::OptimizePreset::H264_1080p60,
+        syntetika::media::OptimizePreset::Wav48k};
+    for (const auto p : presets)
+        presetCombo->addItem(QString::fromUtf8(syntetika::media::optimizePresetLabel(p)),
+                             static_cast<int>(p));
+    presetCombo->setCurrentIndex(3); // H.264 Hardware 720p 30fps
+    presetRow->addWidget(presetCombo, 1);
+    root->addLayout(presetRow);
+
+    auto* outRow = new QHBoxLayout();
+    outRow->addWidget(new QLabel(QStringLiteral("Output folder:"), dialog));
+    auto* outEdit = new QLineEdit(
+        QDir(QString::fromStdString(projectDir)).filePath(QStringLiteral("Optimized Media")),
+        dialog);
+    outRow->addWidget(outEdit, 1);
+    auto* browseOut = new QPushButton(QStringLiteral("Browse..."), dialog);
+    connect(browseOut, &QPushButton::clicked, dialog, [dialog, outEdit] {
+        const QString dir = QFileDialog::getExistingDirectory(
+            dialog, QStringLiteral("Folder output Optimized Media"),
+            outEdit->text().isEmpty() ? QDir::currentPath() : outEdit->text());
+        if (!dir.isEmpty()) outEdit->setText(dir);
+    });
+    outRow->addWidget(browseOut);
+    root->addLayout(outRow);
+
+    auto* note = new QLabel(
+        QStringLiteral("Non-destruktif: file asli dan file project tidak ditimpa otomatis; "
+                       "hasil ditulis ke folder output lalu path project diarahkan ke hasil "
+                       "optimasi. Klik File > Save setelah selesai untuk menyimpan referensi."),
+        dialog);
+    note->setWordWrap(true);
+    ui::applyStoredStyle(note, QStringLiteral("color:#6E6E73;font-size:10px;"));
+    root->addWidget(note);
+
+    auto* progress = new QProgressBar(dialog);
+    progress->setRange(0, 100);
+    progress->setValue(0);
+    progress->setTextVisible(true);
+    root->addWidget(progress);
+    auto* statusLabel = new QLabel(QStringLiteral("Siap."), dialog);
+    ui::applyStoredStyle(statusLabel, QStringLiteral("color:#B8BCC0;font-size:10px;"));
+    root->addWidget(statusLabel);
+
+    auto* buttonRow = new QHBoxLayout();
+    buttonRow->setSpacing(6);
+    auto* unpack = new QPushButton(QStringLiteral("Unpack / Reference..."), dialog);
+    auto* selectAll = new QPushButton(QStringLiteral("Select All"), dialog);
+    auto* selectNone = new QPushButton(QStringLiteral("Select None"), dialog);
+    auto* optimize = new QPushButton(QStringLiteral("Optimize Selected"), dialog);
+    auto* cancel = new QPushButton(QStringLiteral("Cancel"), dialog);
+    auto* close = new QPushButton(QStringLiteral("Close"), dialog);
+    cancel->setEnabled(false);
+    buttonRow->addWidget(unpack);
+    buttonRow->addWidget(selectAll);
+    buttonRow->addWidget(selectNone);
+    buttonRow->addStretch(1);
+    buttonRow->addWidget(optimize);
+    buttonRow->addWidget(cancel);
+    buttonRow->addWidget(close);
+    root->addLayout(buttonRow);
+
+    connect(selectAll, &QPushButton::clicked, dialog, [tree] {
+        for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+            QTreeWidgetItem* item = tree->topLevelItem(i);
+            if (item->data(0, Qt::UserRole + 5).toBool()) item->setCheckState(0, Qt::Checked);
+        }
+    });
+    connect(selectNone, &QPushButton::clicked, dialog, [tree] {
+        for (int i = 0; i < tree->topLevelItemCount(); ++i)
+            tree->topLevelItem(i)->setCheckState(0, Qt::Unchecked);
+    });
+    connect(unpack, &QPushButton::clicked, dialog, [this, dialog, outEdit] {
+        const QString dir = QFileDialog::getExistingDirectory(
+            dialog, QStringLiteral("Unpack media ke folder"),
+            outEdit->text().isEmpty() ? QDir::currentPath() : outEdit->text());
+        if (dir.isEmpty()) return;
+        unpackProjectMedia({}, true, false, dir);
+        dialog->close();
+    });
+    connect(close, &QPushButton::clicked, dialog, &QDialog::close);
+
+    struct BatchTask {
+        std::string rawPath;
+        std::string inputPath;
+        std::string outputPath;
+        double durationSecs = 0.0;
+        syntetika::media::OptimizePreset preset = syntetika::media::OptimizePreset::Hap;
+    };
+    struct BatchState {
+        std::vector<BatchTask> tasks;
+        size_t index = 0;
+        int succeeded = 0;
+        std::vector<std::string> failures;
+        std::map<std::string, std::string> mapping;
+        std::map<std::string, bool> hardwareByNewPath;
+        bool cancelled = false;
+        media::OptimizeJob* job = nullptr;
+        std::function<void()> runNext;
+    };
+    auto state = std::make_shared<BatchState>();
+    auto setBusy = [optimize, cancel, close, unpack, selectAll, selectNone, presetCombo,
+                    outEdit, browseOut](bool busy) {
+        optimize->setEnabled(!busy);
+        cancel->setEnabled(busy);
+        close->setEnabled(!busy);
+        unpack->setEnabled(!busy);
+        selectAll->setEnabled(!busy);
+        selectNone->setEnabled(!busy);
+        presetCombo->setEnabled(!busy);
+        outEdit->setEnabled(!busy);
+        browseOut->setEnabled(!busy);
+    };
+    connect(cancel, &QPushButton::clicked, dialog, [state, statusLabel] {
+        state->cancelled = true;
+        if (state->job) state->job->cancel();
+        statusLabel->setText(QStringLiteral("Membatalkan..."));
+    });
+
+    state->runNext = [this, dialog, state, progress, statusLabel, setBusy]() {
+        if (state->cancelled || state->index >= state->tasks.size()) {
+            setBusy(false);
+            progress->setValue(100);
+            const int succeeded = state->succeeded;
+            const auto failures = state->failures;
+            const bool cancelled = state->cancelled;
+            if (!state->mapping.empty()) {
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    core::rewriteCompositionMediaPaths(comp_, state->mapping);
+                    auto updateClip = [&](core::Clip& clip) {
+                        if (!clip.clip_graph) return;
+                        for (core::NodeGraphNode& node : clip.clip_graph->graph.nodes) {
+                            if (node.type != "media.video" || !node.params.is_object()) continue;
+                            const auto assetIt = node.params.find("asset");
+                            if (assetIt == node.params.end() || !assetIt->is_string()) continue;
+                            const auto hwIt = state->hardwareByNewPath.find(assetIt->get<std::string>());
+                            if (hwIt == state->hardwareByNewPath.end()) continue;
+                            if (!node.data.is_object()) node.data = core::json::object();
+                            if (hwIt->second)
+                                node.data["rona_hw_decode"] = true;
+                            else
+                                node.data.erase("rona_hw_decode");
+                        }
+                    };
+                    for (core::Layer& lay : comp_.layers)
+                        for (auto& slot : lay.clips)
+                            if (slot) updateClip(*slot);
+                    for (core::Deck& deck : comp_.decks)
+                        for (auto& column : deck.clips)
+                            for (auto& slot : column)
+                                if (slot) updateClip(*slot);
+                    for (auto& [id, clip] : comp_.clips) {
+                        (void)id;
+                        updateClip(clip);
+                    }
+                    if (mix_.preview.clip) updateClip(*mix_.preview.clip);
+                    projectMedia_.resources = core::scanCompositionMedia(comp_, &projectMedia_);
+                    mix_.resetGeneration++;
+                    mix_.preview.generation++;
+                }
+                commitUndo(true);
+                refreshGrid();
+                rebuildInspector();
+                applyPreviewSource();
+            }
+            QString text = QStringLiteral("Optimasi selesai: %1 berhasil").arg(succeeded);
+            if (!state->mapping.empty())
+                text += QStringLiteral(" \u2014 Save project (Ctrl+S) untuk menyimpan referensi baru.");
+            if (cancelled) text += QStringLiteral(" (dibatalkan)");
+            if (!failures.empty()) {
+                text += QStringLiteral(", %1 gagal").arg(static_cast<int>(failures.size()));
+                QString detail = text + QStringLiteral("\n\nGagal:");
+                int shown = 0;
+                for (const std::string& f : failures) {
+                    if (shown++ >= 6) {
+                        detail += QStringLiteral("\n...");
+                        break;
+                    }
+                    detail += QStringLiteral("\n- ") + QString::fromStdString(f);
+                }
+                QMessageBox::warning(this, QStringLiteral("Batch Optimize Media"), detail);
+            } else {
+                QMessageBox::information(this, QStringLiteral("Batch Optimize Media"), text);
+            }
+            statusLabel->setText(text);
+            // Refresh the table so paths/statuses reflect the new project media.
+            if (dialog->isVisible()) dialog->close();
+            return;
+        }
+        const BatchTask& task = state->tasks[state->index];
+        progress->setValue(0);
+        statusLabel->setText(QStringLiteral("Mengonversi %1 / %2: %3")
+                                 .arg(state->index + 1)
+                                 .arg(state->tasks.size())
+                                 .arg(QFileInfo(QString::fromStdString(task.inputPath)).fileName()));
+        const std::string rawPath = task.rawPath;
+        media::OptimizeJobRequest request;
+        request.inputPath = task.inputPath;
+        request.outputPath = task.outputPath;
+        request.preset = task.preset;
+        request.durationSecs = task.durationSecs;
+        auto* job = new media::OptimizeJob(std::move(request), dialog);
+        state->job = job;
+        job->onProgress = [progress, statusLabel](double fraction, bool known) {
+            if (!progress) return;
+            if (!known) {
+                progress->setRange(0, 0);
+                return;
+            }
+            if (progress->maximum() == 0) progress->setRange(0, 100);
+            progress->setValue(static_cast<int>(std::lround(fraction * 100.0)));
+        };
+        job->onFinished = [state, progress, statusLabel, job, rawPath](
+                              bool ok, const std::string& error, const std::string& inputPath,
+                              const std::string& outputPath) {
+            (void)inputPath;
+            if (state->job == job) state->job = nullptr;
+            job->deleteLater();
+            const syntetika::media::OptimizePreset preset =
+                state->index < state->tasks.size()
+                    ? state->tasks[state->index].preset
+                    : syntetika::media::OptimizePreset::Hap;
+            if (ok) {
+                ++state->succeeded;
+                state->mapping[rawPath] = outputPath;
+                state->hardwareByNewPath[outputPath] =
+                    syntetika::media::optimizePresetUsesHardwareDecode(preset);
+            } else if (!state->cancelled) {
+                state->failures.push_back(
+                    QFileInfo(QString::fromStdString(inputPath)).fileName().toStdString() +
+                    ": " + error);
+            }
+            ++state->index;
+            state->runNext();
+        };
+        job->start();
+    };
+
+    connect(optimize, &QPushButton::clicked, dialog,
+            [this, dialog, tree, presetCombo, outEdit, statusLabel, progress, state, setBusy] {
+                if (state->job || !state->tasks.empty()) return;
+                const auto preset = static_cast<syntetika::media::OptimizePreset>(
+                    presetCombo->currentData().toInt());
+                const bool wantVideo = syntetika::media::optimizePresetIsVideo(preset);
+                const QString outDir = outEdit->text().trimmed();
+                if (outDir.isEmpty()) {
+                    QMessageBox::information(dialog, QStringLiteral("Batch Optimize Media"),
+                                             QStringLiteral("Pilih folder output dulu."));
+                    return;
+                }
+                if (!QDir().mkpath(outDir)) {
+                    QMessageBox::warning(dialog, QStringLiteral("Batch Optimize Media"),
+                                         QStringLiteral("Folder output tidak dapat dibuat:\n%1")
+                                             .arg(outDir));
+                    return;
+                }
+                const std::string ext = syntetika::media::optimizeOutputExtension(preset);
+                const std::string presetId = syntetika::media::optimizePresetId(preset);
+                std::set<std::string> usedOutputs;
+                for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+                    QTreeWidgetItem* item = tree->topLevelItem(i);
+                    if (item->checkState(0) != Qt::Checked) continue;
+                    if (!item->data(0, Qt::UserRole + 5).toBool()) continue;
+                    const bool hasVideo = item->data(0, Qt::UserRole + 2).toBool();
+                    const bool hasAudio = item->data(0, Qt::UserRole + 3).toBool();
+                    if (wantVideo && !hasVideo) continue;
+                    if (!wantVideo && !hasAudio) continue;
+                    BatchTask task;
+                    task.rawPath = item->data(0, Qt::UserRole).toString().toStdString();
+                    task.inputPath = item->data(0, Qt::UserRole + 1).toString().toStdString();
+                    task.durationSecs = item->data(0, Qt::UserRole + 4).toDouble();
+                    task.preset = preset;
+                    std::string stem = fs::path(task.rawPath).stem().string();
+                    if (stem.empty()) stem = "media";
+                    std::string name = stem + "_" + presetId;
+                    std::string candidate = (fs::path(outDir.toStdString()) / (name + ext)).string();
+                    int suffix = 2;
+                    while (usedOutputs.count(candidate) > 0) {
+                        candidate = (fs::path(outDir.toStdString()) /
+                                     (name + "-" + std::to_string(suffix++) + ext))
+                                        .string();
+                    }
+                    usedOutputs.insert(candidate);
+                    task.outputPath = candidate;
+                    state->tasks.push_back(std::move(task));
+                }
+                if (state->tasks.empty()) {
+                    QMessageBox::information(
+                        dialog, QStringLiteral("Batch Optimize Media"),
+                        wantVideo ? QStringLiteral("Tidak ada file video yang dipilih.")
+                                  : QStringLiteral("Tidak ada file audio yang dipilih."));
+                    return;
+                }
+                state->index = 0;
+                state->succeeded = 0;
+                state->failures.clear();
+                state->mapping.clear();
+                state->hardwareByNewPath.clear();
+                state->cancelled = false;
+                statusLabel->setText(QStringLiteral("Memulai %1 job...").arg(state->tasks.size()));
+                progress->setRange(0, 100);
+                progress->setValue(0);
+                setBusy(true);
+                state->runNext();
+            });
+
+    dialog->show();
+}
+
 void MainWindow::openPreferences() {
+    const bool before = core::midiDawEnabled();
     PreferencesDialog dialog(this, [this](const QString& themeId) { applyAppTheme(themeId); });
     dialog.exec();
+    const bool after = Preferences::instance().daw.enabled;
+    applyMidiDawEnabled(after, false, after != before);
+}
+
+void MainWindow::applyMidiDawEnabled(bool enabled, bool persist, bool showNotice) {
+    core::setMidiDawEnabled(enabled);
+    Preferences& prefs = Preferences::instance();
+    const bool changed = prefs.daw.enabled != enabled;
+    prefs.daw.enabled = enabled;
+    if (persist || changed) prefs.save();
+    const bool firstApply = !midiDawUiInitialized_;
+    const bool wasEnabled = midiDawLastEnabled_;
+    midiDawUiInitialized_ = true;
+    midiDawLastEnabled_ = enabled;
+    if (midiDawAction_) {
+        const QSignalBlocker blocker(midiDawAction_);
+        midiDawAction_->setChecked(enabled);
+    }
+    if (midiClipDock_) {
+        midiClipDock_->toggleViewAction()->setEnabled(enabled);
+        if (!enabled) {
+            midiClipDock_->hide();
+        } else if (!firstApply && !wasEnabled) {
+            if (clipDock_ && !midiClipDock_->isFloating() &&
+                dockWidgetArea(midiClipDock_) == Qt::NoDockWidgetArea) {
+                tabifyDockWidget(clipDock_, midiClipDock_);
+            }
+            midiClipDock_->show();
+        }
+    }
+    if (!enabled && liveMidiPreviewClipId_ != 0) {
+        liveMidiPreviewClipId_ = 0;
+        liveMidiPreviewData_.reset();
+    }
+    // Force the DAW track plan and node-graph audio plans to republish immediately.
+    lastLayerTracksSyncHash_ = 0;
+    audioSceneHashValid_ = false;
+    lastLivePreviewNodeMidiHash_ = 0;
+    refreshSourceList();
+    refreshLayerPanel();
+    if (enabled && midiClipPanel_) refreshMidiClipPanel();
+    if (showNotice) {
+        setStatusNotice(
+            enabled ? QStringLiteral("MIDI DAW aktif: MIDI clip & instrumen diaktifkan")
+                    : QStringLiteral("MIDI DAW nonaktif: MIDI clip & instrumen dimatikan "
+                                     "(video, audio FX, 3D tetap jalan)"),
+            3.5);
+    }
 }
 
 void MainWindow::applyAppTheme(const QString& themeId) {
@@ -14528,6 +15605,7 @@ void MainWindow::openNodeEditor(int layer, int column) {
     int outputHeight = 720;
     QString outputFormat;
     bool clipGraphMode = false;
+    bool cookLocked = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
@@ -14535,6 +15613,9 @@ void MainWindow::openNodeEditor(int layer, int column) {
         if (column < 0 || column >= static_cast<int>(clips.size()) || !clips[column]) return;
         core::Clip& clip = *clips[column];
         clipId = clip.id;
+        if (clip.cook.enabled) {
+            cookLocked = true;
+        } else {
         if (clip.clip_graph && clip.source.value("id", std::string()) == "rona_nodes" &&
             clip.source.contains("settings") && clip.source["settings"].is_object() &&
             clip.source["settings"].contains("graph") &&
@@ -14582,6 +15663,13 @@ void MainWindow::openNodeEditor(int layer, int column) {
                 }
             }
         }
+        } // !cookLocked
+    }
+    if (cookLocked) {
+        setStatusNotice(
+            QStringLiteral("Clip terkunci (Frozen/Cooked). Klik Unlock & Edit di panel Clip dulu."),
+            5.0);
+        return;
     }
     if (clipId == 0) return;
     if (graph.nodes.empty()) {
@@ -14695,7 +15783,9 @@ void MainWindow::openNodeEditor(int layer, int column) {
             bool pushMediaRange = false;
             bool pushSourceUpdate = false;
             bool pushParamPatch = false;
+            bool pushNodeVisualUpdate = false;
             std::string paramPatchText;
+            core::json nodeVisualSettings = core::json::object();
             int patchWidth = comp_.width;
             int patchHeight = comp_.height;
             int patchSpeed = 100;
@@ -14747,6 +15837,19 @@ void MainWindow::openNodeEditor(int layer, int column) {
                                 }
                                 patchSpeed = core::clipSpeedPercent(*slot, comp_.bpm);
                                 patchBpm = comp_.bpm;
+                            } else if (previousGraph.nodes != slot->clip_graph->graph.nodes ||
+                                       previousGraph.cables != slot->clip_graph->graph.cables) {
+                                // Topology / non-scalar change (including cable disconnect):
+                                // push the full derived visual graph immediately instead of
+                                // waiting for the next source re-create or dropping the edit.
+                                nodeVisualSettings = core::json::object();
+                                nodeVisualSettings["graph"] = core::clipGraphNodeVisualJson(*slot);
+                                nodeVisualSettings["width"] = comp_.width;
+                                nodeVisualSettings["height"] = comp_.height;
+                                nodeVisualSettings["bpm"] = comp_.bpm;
+                                nodeVisualSettings["speed_percent"] =
+                                    core::clipSpeedPercent(*slot, comp_.bpm);
+                                pushNodeVisualUpdate = true;
                             }
                         }
                         if (previewCell_ && mix_.preview.clip &&
@@ -14817,6 +15920,12 @@ void MainWindow::openNodeEditor(int layer, int column) {
                 update.clip_id = clipId;
                 update.id = "rona_nodes";
                 update.settings = std::move(settings);
+                render::sendSourceUpdate(mix_, std::move(update));
+            } else if (pushNodeVisualUpdate) {
+                render::SourceUpdate update;
+                update.clip_id = clipId;
+                update.id = "rona_nodes";
+                update.settings = std::move(nodeVisualSettings);
                 render::sendSourceUpdate(mix_, std::move(update));
             }
             const std::string exposedSig = graphExposedSignature(changed);
@@ -15837,6 +16946,40 @@ void MainWindow::refreshLayerPanel() {
     // Disable the controls, not the section header: the green panel must stay collapsible
     // even when no layer is selected.
     if (layerBody_) layerBody_->setEnabled(have);
+    const bool dawOn = core::midiDawEnabled();
+    const QString dawOffTip = QStringLiteral("MIDI DAW nonaktif (View > MIDI DAW / Preferences)");
+    if (layerInstrumentCombo_) {
+        layerInstrumentCombo_->setEnabled(dawOn);
+        layerInstrumentCombo_->setToolTip(
+            dawOn ? QStringLiteral("Layer instrument (internal synth/drum or VST)")
+                  : dawOffTip);
+    }
+    if (layerVstBrowseBtn_) {
+        layerVstBrowseBtn_->setEnabled(dawOn);
+        layerVstBrowseBtn_->setToolTip(
+            dawOn ? QStringLiteral("Browse .vst3 / .vst / .dll Instrument plugin") : dawOffTip);
+    }
+    if (layerMidiOutCombo_) {
+        layerMidiOutCombo_->setEnabled(dawOn);
+        layerMidiOutCombo_->setToolTip(
+            dawOn ? QStringLiteral("Parallel external MIDI output: sends Layer MIDI Clip "
+                                   "notes to hardware / loopback")
+                  : dawOffTip);
+    }
+    if (layerMidiOutChanCombo_) {
+        layerMidiOutChanCombo_->setEnabled(dawOn && have && layer.instrument.midi_out_enabled);
+        layerMidiOutChanCombo_->setToolTip(
+            dawOn ? QStringLiteral("External MIDI Out channel (Auto = Ch 1, or Ch 10 on "
+                                   "Drum Grid)")
+                  : dawOffTip);
+    }
+    if (layerMidiOutOffsetSpin_) {
+        layerMidiOutOffsetSpin_->setEnabled(dawOn && have && layer.instrument.midi_out_enabled);
+        layerMidiOutOffsetSpin_->setToolTip(
+            dawOn ? QStringLiteral("MIDI Out timing offset: positive delays external MIDI to "
+                                   "match RONA audio output; negative sends earlier")
+                  : dawOffTip);
+    }
     layerNameLabel_->setText(have ? QString::fromStdString(layer.name)
                                   : QStringLiteral("No layer selected"));
     const QSignalBlocker blockOpacity(layerOpacitySlider_);
@@ -15904,8 +17047,10 @@ void MainWindow::refreshLayerPanel() {
         }
     }
     if (layerVstGuiBtn_) {
-        layerVstGuiBtn_->setVisible(layer.instrument.kind == "vst" &&
-                                    !layer.instrument.plugin_path.empty());
+        const bool vst = layer.instrument.kind == "vst" &&
+                         !layer.instrument.plugin_path.empty();
+        layerVstGuiBtn_->setVisible(dawOn && vst);
+        layerVstGuiBtn_->setEnabled(dawOn && vst);
     }
     if (layerMidiOutCombo_) {
         const QSignalBlocker blockOut(layerMidiOutCombo_);
@@ -15929,13 +17074,13 @@ void MainWindow::refreshLayerPanel() {
         const int chIdx = layerMidiOutChanCombo_->findData(
             std::clamp(layer.instrument.midi_out_channel, 0, 16));
         layerMidiOutChanCombo_->setCurrentIndex(chIdx >= 0 ? chIdx : 0);
-        layerMidiOutChanCombo_->setEnabled(layer.instrument.midi_out_enabled);
+        layerMidiOutChanCombo_->setEnabled(dawOn && layer.instrument.midi_out_enabled);
     }
     if (layerMidiOutOffsetSpin_) {
         const QSignalBlocker blockOffset(layerMidiOutOffsetSpin_);
         layerMidiOutOffsetSpin_->setValue(std::clamp(
             static_cast<int>(std::lround(layer.instrument.midi_out_offset_ms)), -200, 200));
-        layerMidiOutOffsetSpin_->setEnabled(layer.instrument.midi_out_enabled);
+        layerMidiOutOffsetSpin_->setEnabled(dawOn && layer.instrument.midi_out_enabled);
     }
     if (layerAudioFxCombo_) {
         const QSignalBlocker blockFx(layerAudioFxCombo_);
@@ -18185,6 +19330,17 @@ void MainWindow::rebuildInspector() {
         target->addWidget(note);
     };
 
+    // Cooked clips lock the node graph/source controls, but the Clip effects chain stays
+    // live on top of the cooked node output and remains editable here.
+    if (clip.cook.enabled) {
+        auto* lockedSection = addSection(QStringLiteral("Status"), true);
+        addNote(lockedSection->body(),
+                QStringLiteral("Clip terkunci (Frozen / Cooked). Node graph dikunci; Effect "
+                               "chain di bawah tetap live dan bisa diedit. Klik kanan cell "
+                               "untuk Unlock & Edit atau Recook."));
+    }
+
+
     /// Writes one or more source settings in a single update. A browser source destroys and
     /// recreates its page whenever `url` or `css` changes, so two updates in a row would
     /// load the page twice and flash the old one in between.
@@ -18690,7 +19846,7 @@ void MainWindow::rebuildInspector() {
 
     // Media clips get the Resolume panel: transport, cue points, transition and the
     // Audio/Video source cards. Everything else keeps the generic source inspector.
-    if (mediaClip) {
+    if (mediaClip && !clip.cook.enabled) {
         buildMediaClipPanel(layer, column, clip, settings, audioOnly, updateClipProps);
         // Pinned Node Editor parameters (incl. the Transform node's sliders) surface in the
         // Clip panel, like rona_nodes source clips.
@@ -19702,6 +20858,12 @@ void MainWindow::rebuildInspector() {
         addRow(pb, QStringLiteral("Transition"), transition);
     }
 
+    if (clip.cook.enabled) {
+        // Freeze/Cook only bakes the node graph; hide node/source parameter editors while
+        // leaving the Effects section (clip-level effects) interactive.
+        sourceSection->setVisible(false);
+        paramSection->setVisible(false);
+    }
     clipForm_->addStretch();
     // Wheel must scroll the inspector, never change controls (combo boxes, spin boxes,
     // sliders). Filter every freshly built widget in the panel.
@@ -20429,6 +21591,12 @@ void MainWindow::addCuratedSource(const QString& id) { addCuratedSourceAt(id, -1
 
 void MainWindow::addCuratedSourceAt(const QString& id, int layer, int column) {
     if (id.startsWith(QStringLiteral("midi_clip:"))) {
+        if (!core::midiDawEnabled()) {
+            setStatusNotice(QStringLiteral("MIDI DAW nonaktif. Aktifkan lewat View > MIDI DAW "
+                                           "atau Preferences > Audio."),
+                            4.0);
+            return;
+        }
         const QString sub = id.mid(10);
         int targetLayer = layer >= 0 ? layer : (selectedLayer_ >= 0 ? selectedLayer_ : firstLayerWithEmptySlot());
         if (targetLayer < 0) targetLayer = 0;
@@ -21515,6 +22683,10 @@ void MainWindow::flushPendingNodeMidiGraphUpdate() {
 
 void MainWindow::refreshMidiClipPanel() {
     if (!midiClipPanel_) return;
+    if (!core::midiDawEnabled()) {
+        midiClipPanel_->setContext(MidiClipPanel::Context{});
+        return;
+    }
     MidiClipPanel::Context pctx;
     auto cachedDrumVoices = [&](const std::string& key, const core::json& params,
                                 const core::json& data) {
@@ -21698,6 +22870,12 @@ void MainWindow::createMidiClipAt(int layer, int column, const core::MidiClipDat
                                   const std::string& suggestedInstrument,
                                   const QString& clipTitle) {
     if (layer < 0 || column < 0) return;
+    if (!core::midiDawEnabled()) {
+        setStatusNotice(QStringLiteral("MIDI DAW nonaktif. Aktifkan lewat View > MIDI DAW "
+                                       "atau Preferences > Audio."),
+                        4.0);
+        return;
+    }
     bool nodeInstrument = false;
     bool attachedToVisual = false;
     uint64_t attachedId = 0;

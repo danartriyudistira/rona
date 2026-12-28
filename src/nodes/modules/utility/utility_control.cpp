@@ -71,4 +71,91 @@ float evaluateMathOp(const nlohmann::json& params, bool hasA, float a, bool hasB
     return r * jsonNumber(params, "scale", 1.0f) + jsonNumber(params, "bias", 0.0f);
 }
 
+float evaluateTimeSliderValue(double time, double beat, const nlohmann::json& params) {
+    const std::string sync = jsonText(params, "sync", "beats");
+    const std::string wave = jsonText(params, "wave", "pingpong");
+    double period = 4.0;
+    double clock = beat;
+    if (sync == "seconds") {
+        period = std::max(0.05, static_cast<double>(jsonNumber(params, "seconds", 4.0f)));
+        clock = time;
+    } else {
+        period = std::max(0.25, static_cast<double>(jsonNumber(params, "beats", 4.0f)));
+        clock = beat;
+    }
+    double phase = clock / period + static_cast<double>(jsonNumber(params, "phase", 0.0f));
+    phase -= std::floor(phase);
+    double w = 0.0;
+    if (wave == "ramp") {
+        w = phase;
+    } else if (wave == "sine") {
+        w = 0.5 + 0.5 * std::sin(phase * 2.0 * 3.14159265358979323846);
+    } else if (wave == "square") {
+        w = phase < 0.5 ? 1.0 : 0.0;
+    } else { // pingpong
+        w = phase < 0.5 ? phase * 2.0 : (1.0 - phase) * 2.0;
+    }
+    double lo = std::clamp(static_cast<double>(jsonNumber(params, "min", 0.0f)), 0.0, 1.0);
+    double hi = std::clamp(static_cast<double>(jsonNumber(params, "max", 1.0f)), 0.0, 1.0);
+    if (hi < lo) std::swap(lo, hi);
+    return static_cast<float>(std::clamp(lo + (hi - lo) * std::clamp(w, 0.0, 1.0), 0.0, 1.0));
+}
+
+float evaluateFftAudioValue(const std::array<float, 3>& bands, const nlohmann::json& params,
+                            double time, FftAudioState& state) {
+    double dt = state.lastTime >= 0.0 ? time - state.lastTime : (1.0 / 60.0);
+    if (!std::isfinite(dt) || dt <= 0.0) dt = 1.0 / 60.0;
+    dt = std::clamp(dt, 1.0 / 240.0, 0.25);
+    state.lastTime = time;
+
+    const std::string bandName = jsonText(params, "band", "low");
+    float raw = 0.0f;
+    if (bandName == "mid") {
+        raw = bands[1];
+    } else if (bandName == "high") {
+        raw = bands[2];
+    } else if (bandName == "full") {
+        raw = std::max({bands[0], bands[1], bands[2]});
+    } else {
+        raw = bands[0];
+    }
+    const float gain = std::clamp(jsonNumber(params, "gain", 1.5f), 0.0f, 4.0f);
+    raw = std::clamp(raw * gain, 0.0f, 1.0f);
+
+    const std::string respond = jsonText(params, "respond", "direct");
+    const double attack =
+        std::max(0.001, static_cast<double>(jsonNumber(params, "attack", 0.02f)));
+    const double decay =
+        std::max(0.01, static_cast<double>(jsonNumber(params, "decay", 0.25f)));
+    const float threshold =
+        std::clamp(jsonNumber(params, "threshold", 0.25f), 0.0f, 1.0f);
+
+    if (respond == "trigger") {
+        const bool rising =
+            raw >= threshold && (state.prev < threshold || raw > state.prev + 0.08f);
+        if (rising) {
+            state.pulse = 1.0f;
+        } else {
+            state.pulse *= static_cast<float>(std::exp(-dt / decay));
+        }
+        state.prev = raw;
+        state.smoothed = raw;
+        return std::clamp(state.pulse, 0.0f, 1.0f);
+    }
+    if (respond == "gate") {
+        state.prev = raw;
+        state.smoothed = raw;
+        state.pulse = raw >= threshold ? 1.0f : 0.0f;
+        return state.pulse;
+    }
+    // Direct follow: fast attack, configurable release/decay so the value is smooth but
+    // visibly tracks the FFT band.
+    const double coeff =
+        raw > state.smoothed ? 1.0 - std::exp(-dt / attack) : 1.0 - std::exp(-dt / decay);
+    state.smoothed += (raw - state.smoothed) * static_cast<float>(coeff);
+    state.prev = raw;
+    state.pulse = state.smoothed;
+    return std::clamp(state.smoothed, 0.0f, 1.0f);
+}
+
 } // namespace rona::nodes
