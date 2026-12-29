@@ -8101,8 +8101,6 @@ void MainWindow::tick() {
     if (timelinePanel_) {
         if (timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty())
             timelinePlayheadTick_ = timelinePlayback_.tick();
-        else
-            timelinePlayheadTick_ = core::timelineBeatToTicks(clock_.beat());
         timelinePanel_->setPlayheadTick(timelinePlayheadTick_);
     }
 

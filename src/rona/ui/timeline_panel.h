@@ -5,6 +5,7 @@
 class QKeyEvent;
 class QLabel;
 class QPushButton;
+class QScrollBar;
 
 #include <cstdint>
 #include <functional>
@@ -65,6 +66,9 @@ public:
     void setZoom(double pxPerTick);
     double zoom() const { return pxPerTick_; }
     void fitToWidth();
+    void updateScrollRange();
+    void setScrollPx(double px);
+    void setZoomAt(double pxPerTick, int64_t anchorTick, double anchorX);
     bool snapEnabled() const { return snapEnabled_; }
     bool razorMode() const { return razorMode_; }
     /// Selects a placement and its row (used after duplicate/split).
@@ -105,6 +109,7 @@ private:
         int64_t startTick = 0;
         int64_t lengthTicks = 0;
     };
+    enum class ClipKind { Generator, Video, Audio, Midi };
 
     void beginScrubFromCanvas(int64_t tick);
     void continueScrubFromCanvas(int64_t tick);
@@ -140,6 +145,7 @@ private:
     std::vector<core::Placement> placements_;
     std::vector<core::TimelineMarker> markers_;
     std::map<uint64_t, std::string> clipNames_;
+    std::map<uint64_t, ClipKind> clipKinds_;
     core::TimelineLoop loop_;
     float bpm_ = 120.0f;
     int64_t playheadTick_ = 0;
@@ -147,6 +153,7 @@ private:
     uint64_t primarySelection_ = 0;
     int selectedRow_ = 0;
     double pxPerTick_ = 0.03;
+    double scrollPx_ = 0.0;
     bool playing_ = false;
     bool draggingPlayhead_ = false;
     bool snapEnabled_ = true;
@@ -154,8 +161,11 @@ private:
     bool dragActive_ = false;
     std::vector<PreviewBlock> previewBlocks_;
     TimelineCanvas* canvas_ = nullptr;
+    QScrollBar* hScroll_ = nullptr;
+    QLabel* timecodeLabel_ = nullptr;
     QLabel* caption_ = nullptr;
     QPushButton* playButton_ = nullptr;
+    QPushButton* selectButton_ = nullptr;
     QPushButton* snapButton_ = nullptr;
     QPushButton* razorButton_ = nullptr;
     QPushButton* loopButton_ = nullptr;

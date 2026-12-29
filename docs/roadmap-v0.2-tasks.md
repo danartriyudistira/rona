@@ -723,9 +723,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `onTimelineEdit()` di MainWindow dengan satu gestur = satu undo step + refresh setelah
   undo/redo. `kTimelineFeatureEnabled=true` (dock di-raise saat startup; `RONA_TIMELINE_UI=0`
   menyembunyikan) agar langsung bisa dicoba; versi tetap 0.2.10 beku. Suite **9198
-  assertions / 217 test cases**, `ctest` 2/2, release/theme/update smoke lulus. Belum:
-  command registry UI+MCP, Add scene to timeline, waveform/filmstrip blok, voice audio-block
-  sync, rilis v0.3.0.
+  assertions / 217 test cases**, `ctest` 2/2, release/theme/update smoke lulus. Polish UI
+  Timeline bergaya NLE/FilmCraft: timecode besar, tool Select/Razor/Snap/Loop/Marker, track
+  header + badge AV, ruler dual + pin marker, clip berpita label dengan motif filmstrip/
+  waveform/MIDI/generator, context menu, snap guide, zoom di cursor + scrollbar horizontal;
+  playhead diam saat Timeline stop. Belum: command registry UI+MCP, Add scene to timeline,
+  voice audio-block sync, rilis v0.3.0.
 
 - **Freeze/Cook HAP Alpha (setelah v0.2.10, tanpa bump versi):** perbaikan cook tidak
   memiliki alpha/berlatar hitam. `NodeGraphFrameRenderer::render()` mempertahankan alpha;

@@ -635,7 +635,17 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   scrub, move/trim/split/duplicate/delete/nudge, marker, loop region, undo/redo, simpan/buka
   `.rona` (format v3). Jalankan `run-rona.cmd` dari repo (bukan aplikasi v0.2.10 yang
   terinstal) agar memakai `build-release\bin\64bit\rona.exe` terbaru.
+- **Polish gaya NLE (referensi FilmCraft):** header panel menampilkan timecode besar
+  (`HH:MM:SS:FF`, mono, accent) + status bar/beat/tool; tool row dipisah Select (`V`) / Razor
+  (`C`) / Snap (`S`) / Loop (`L`) / Marker (`M`) / Split / Dup / Del / zoom / Add; track header
+  berwarna + badge `AV`; ruler dual bar+detik dengan pin marker berwarna, loop bar, playhead
+  pentagon accent; blok clip punya label strip + motif isi (filmstrip sel video, waveform
+  deterministik audio, blok note MIDI, garis diagonal generator), badge `LOOP`, border putih
+  + grip trim saat selected, snap-guide vertikal saat drag, context menu klik kanan (Split at
+  Playhead / Duplicate / Delete / Add Marker), horizontal scrollbar + zoom di cursor
+  (`Ctrl`/wheel) dan `Shift+wheel` scroll. Playhead Timeline tidak lagi mengikuti master beat
+  saat Timeline berhenti (tick `MainWindow` hanya update playhead saat Timeline aktif).
 - **Belum (M4/M5 polish):** command registry internal UI+MCP, Add scene/column to timeline,
-  waveform/filmstrip di blok, sinkronisasi voice audio-block, autosave/recovery Timeline
-  khusus (sudah ikut autosave snapshot global), dan finalisasi rilis v0.3.0.
+  sinkronisasi voice audio-block, autosave/recovery Timeline khusus (sudah ikut autosave
+  snapshot global), dan finalisasi rilis v0.3.0.
 

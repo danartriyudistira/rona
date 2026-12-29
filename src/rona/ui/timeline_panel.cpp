@@ -1,23 +1,30 @@
 #include "rona/ui/timeline_panel.h"
 
+#include <QAction>
+#include <QContextMenuEvent>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QFontDatabase>
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QResizeEvent>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 #include "rona/domain/clip_index.h"
@@ -29,19 +36,31 @@ namespace rona::ui {
 
 namespace {
 constexpr int kRulerHeight = 30;
-constexpr int kGutterWidth = 150;
-constexpr int kRowHeight = 46;
+constexpr int kGutterWidth = 176;
+constexpr int kRowHeight = 50;
+constexpr int kLabelStripHeight = 18;
 constexpr int64_t kBeatTicks = 1920;
 constexpr int64_t kBarTicks = kBeatTicks * 4;
 constexpr double kEdgeGrabPx = 7.0;
 
-QColor rowColor(int color, int index) {
-    static const QColor palette[] = {
-        QColor("#4FB79E"), QColor("#5B8DEF"), QColor("#C084FC"), QColor("#F59E0B"),
-        QColor("#F472B6"), QColor("#34D399"), QColor("#FB7185"), QColor("#60A5FA"),
+QColor layerColor(int color, int index) {
+    static const char* palette[] = {
+        "#4FB79E", "#5B8DEF", "#C084FC", "#F59E0B",
+        "#F472B6", "#34D399", "#FB7185", "#60A5FA",
     };
     const int slot = (color > 0 ? color - 1 + index : index) & 7;
-    return palette[slot];
+    return ui::themedColor(palette[slot]);
+}
+
+QColor mixColor(const QColor& a, const QColor& b, double t) {
+    t = std::clamp(t, 0.0, 1.0);
+    return QColor(static_cast<int>(std::lround(a.red() * (1.0 - t) + b.red() * t)),
+                  static_cast<int>(std::lround(a.green() * (1.0 - t) + b.green() * t)),
+                  static_cast<int>(std::lround(a.blue() * (1.0 - t) + b.blue() * t)), 255);
+}
+
+QColor inkFor(const QColor& fill) {
+    return fill.lightnessF() > 0.58 ? ui::token("line.black") : ui::token("text.primary");
 }
 
 QString secondsLabel(double seconds) {
@@ -49,6 +68,44 @@ QString secondsLabel(double seconds) {
     return QStringLiteral("%1:%2")
         .arg(total / 60)
         .arg(total % 60, 2, 10, QLatin1Char('0'));
+}
+
+QString timecodeLabelText(int64_t ticks, double bpm) {
+    const double seconds = core::timelineTicksToSeconds(ticks, bpm);
+    const int whole = std::max(0, static_cast<int>(std::floor(seconds + 1e-4)));
+    const int frames =
+        std::clamp(static_cast<int>(std::floor((seconds - whole) * 30.0 + 1e-3)), 0, 29);
+    return QStringLiteral("%1:%2:%3:%4")
+        .arg(whole / 3600, 2, 10, QLatin1Char('0'))
+        .arg((whole / 60) % 60, 2, 10, QLatin1Char('0'))
+        .arg(whole % 60, 2, 10, QLatin1Char('0'))
+        .arg(frames, 2, 10, QLatin1Char('0'));
+}
+
+std::string lowerExtension(const std::string& path) {
+    const auto dot = path.find_last_of('.');
+    if (dot == std::string::npos) return {};
+    std::string ext = path.substr(dot + 1);
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext;
+}
+
+QString compactButtonStyle() {
+    return QStringLiteral(
+        "QPushButton{background:#15181C;border:1px solid #2C3138;color:#9AA5B3;"
+        "border-radius:3px;padding:0 7px;font-size:10px;font-weight:500;}"
+        "QPushButton:hover{color:#D8DEE8;border-color:#4A5563;background:#1B1F24;}"
+        "QPushButton:pressed{background:#101317;}"
+        "QPushButton:checked{background:#1A2628;border-color:#80FFD2;color:#80FFD2;"
+        "font-weight:600;}");
+}
+
+QString primaryButtonStyle() {
+    return QStringLiteral(
+        "QPushButton{background:#132320;border:1px solid #80FFD2;color:#80FFD2;"
+        "border-radius:3px;padding:0 11px;font-size:10px;font-weight:700;}"
+        "QPushButton:hover{background:#17302B;}"
+        "QPushButton:pressed{background:#0E1B19;}");
 }
 } // namespace
 
@@ -58,13 +115,13 @@ public:
         setAcceptDrops(true);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
-        setMinimumHeight(170);
+        setMinimumHeight(150);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         setCursor(Qt::PointingHandCursor);
         setToolTip(QStringLiteral(
             "Timeline: drag ruler untuk scrub, drag blok untuk move, tarik tepi untuk trim/loop, "
-            "C razor, Del hapus, Ctrl+K split, Ctrl+D duplicate, panah nudge, S snap, M marker, "
-            "L loop, Space play/stop, wheel zoom."));
+            "V select, C razor, Del hapus, Ctrl+K split, Ctrl+D duplicate, panah nudge, S snap, "
+            "M marker, L loop, Space play/stop, wheel zoom, Shift+wheel scroll."));
     }
 
 protected:
@@ -73,11 +130,13 @@ protected:
     int rowCount() const { return std::max(1, static_cast<int>(owner_->rows_.size())); }
     int contentHeight() const { return kRulerHeight + rowCount() * kRowHeight; }
     int64_t xToTick(double x) const {
-        return std::max<int64_t>(0, static_cast<int64_t>(
-                                       std::llround((x - kGutterWidth) / owner_->pxPerTick_)));
+        return std::max<int64_t>(
+            0, static_cast<int64_t>(std::llround(
+                   (x - kGutterWidth + owner_->scrollPx_) / owner_->pxPerTick_)));
     }
     double tickToX(int64_t tick) const {
-        return kGutterWidth + static_cast<double>(tick) * owner_->pxPerTick_;
+        return kGutterWidth + static_cast<double>(tick) * owner_->pxPerTick_ -
+               owner_->scrollPx_;
     }
     int yToRow(double y) const {
         if (y < kRulerHeight || owner_->rows_.empty()) return -1;
@@ -98,7 +157,11 @@ protected:
         return nullptr;
     }
 
-    /// Hit-tests a placement under `pos`. `edge`: -1 = left trim, +1 = right trim, 0 = body.
+    TimelinePanel::ClipKind kindFor(uint64_t clipId) const {
+        const auto it = owner_->clipKinds_.find(clipId);
+        return it != owner_->clipKinds_.end() ? it->second : TimelinePanel::ClipKind::Generator;
+    }
+
     uint64_t placementAt(const QPointF& pos, int* edge) const {
         if (edge) *edge = 0;
         const int row = yToRow(pos.y());
@@ -118,39 +181,172 @@ protected:
         return 0;
     }
 
+    void paintClipContent(QPainter& p, const QRectF& rect, const QRectF& content, QColor layer,
+                          QColor body, TimelinePanel::ClipKind kind, uint64_t seed) {
+        if (content.width() < 6.0 || content.height() < 4.0) return;
+        const QColor pale = mixColor(layer, ui::token("text.primary"), 0.45);
+        switch (kind) {
+            case TimelinePanel::ClipKind::Video: {
+                // Filmstrip cells with sprocket hints (NLE-style video clip).
+                const QColor cell = mixColor(body, ui::token("bg.window"), 0.32);
+                const double cellW = 62.0;
+                const int cells = std::max(1, static_cast<int>(std::ceil(content.width() / cellW)));
+                const double w = content.width() / cells;
+                for (int i = 0; i < cells; ++i) {
+                    const QRectF frame(content.left() + i * w + 2.0, content.top() + 3.0,
+                                       std::max(2.0, w - 4.0), content.height() - 6.0);
+                    p.setPen(QPen(mixColor(layer, ui::token("bg.window"), 0.45), 1.0));
+                    p.setBrush(cell);
+                    p.drawRoundedRect(frame, 2.0, 2.0);
+                }
+                p.setPen(Qt::NoPen);
+                p.setBrush(mixColor(layer, ui::token("text.primary"), 0.25));
+                for (double x = content.left() + 6.0; x < content.right() - 4.0; x += 10.0) {
+                    p.drawRect(QRectF(x, content.top() + 1.0, 4.0, 2.0));
+                    p.drawRect(QRectF(x, content.bottom() - 3.0, 4.0, 2.0));
+                }
+                break;
+            }
+            case TimelinePanel::ClipKind::Audio: {
+                // Deterministic waveform silhouette.
+                const double mid = content.center().y();
+                const double maxAmp = content.height() * 0.42;
+                const double step = 3.0;
+                const double phase = static_cast<double>(seed % 997) * 0.013;
+                QPolygonF envelope;
+                envelope << QPointF(content.left(), mid);
+                for (double x = content.left(); x <= content.right() + step; x += step) {
+                    const double u = (x - content.left()) * 0.085 + phase;
+                    const double a = 0.16 + 0.84 * std::fabs(std::sin(u) * std::sin(u * 0.37 + 1.7));
+                    envelope << QPointF(x, mid - a * maxAmp);
+                }
+                for (double x = content.right(); x >= content.left() - step; x -= step) {
+                    const double u = (x - content.left()) * 0.085 + phase + 0.4;
+                    const double a = 0.16 + 0.84 * std::fabs(std::sin(u) * std::sin(u * 0.37 + 1.7));
+                    envelope << QPointF(x, mid + a * maxAmp);
+                }
+                QColor wave = pale;
+                wave.setAlpha(165);
+                p.setPen(Qt::NoPen);
+                p.setBrush(wave);
+                p.drawPolygon(envelope);
+                QColor midLine = ui::token("text.primary");
+                midLine.setAlpha(45);
+                p.setPen(QPen(midLine, 1.0));
+                p.drawLine(QPointF(content.left(), mid), QPointF(content.right(), mid));
+                break;
+            }
+            case TimelinePanel::ClipKind::Midi: {
+                // MIDI note blocks.
+                QColor note = pale;
+                note.setAlpha(195);
+                p.setPen(Qt::NoPen);
+                p.setBrush(note);
+                const double rowH = content.height() / 4.0;
+                int stepIdx = 0;
+                for (double x = content.left() + 4.0; x < content.right() - 8.0;
+                     x += 15.0, ++stepIdx) {
+                    const uint64_t h = (seed * 1315423911ULL) ^ (static_cast<uint64_t>(stepIdx) * 2654435761ULL);
+                    const int pitch = static_cast<int>((h >> 8) % 4);
+                    const double len = 7.0 + static_cast<double>((h >> 16) % 3) * 4.0;
+                    p.drawRoundedRect(QRectF(x, content.top() + 2.0 + pitch * rowH,
+                                             std::min(len, content.right() - x - 2.0),
+                                             std::max(2.5, rowH - 3.0)),
+                                      1.0, 1.0);
+                }
+                break;
+            }
+            case TimelinePanel::ClipKind::Generator:
+            default: {
+                // Soft diagonal bands for generators / stills.
+                QColor stripe = pale;
+                stripe.setAlpha(38);
+                p.setPen(QPen(stripe, 2.0));
+                for (double x = content.left() - content.height(); x < content.right();
+                     x += 14.0) {
+                    p.drawLine(QPointF(x, content.bottom()), QPointF(x + content.height(), content.top()));
+                }
+                break;
+            }
+        }
+    }
+
     void paintBlock(QPainter& p, const QFontMetrics& metrics, const QRectF& rawRect, int row,
-                    bool selected, bool loopBadge, const QString& label, bool ghost) {
+                    uint64_t clipId, bool selected, bool loopBadge, const QString& label,
+                    bool ghost) {
         const int w = width();
         if (rawRect.right() < kGutterWidth || rawRect.left() > w) return;
         QRectF rect = rawRect;
+        const bool clippedLeft = rect.left() < kGutterWidth;
         rect.setLeft(std::max(rect.left(), static_cast<double>(kGutterWidth)));
-        QColor fill = rowColor(owner_->rows_[static_cast<size_t>(row)].color, row);
-        QColor body = fill;
-        body.setAlpha(ghost ? 110 : selected ? 230 : 175);
-        p.setBrush(body);
-        QPen pen(selected ? QColor("#F5F5F5") : fill.darker(150), selected ? 2.0 : 1.0);
-        if (ghost) pen = QPen(ui::token("accent"), 1.8, Qt::DashLine);
-        p.setPen(pen);
-        p.drawRoundedRect(rect, 4.0, 4.0);
-        if (label.isEmpty() || rect.width() < 22.0) return;
-        double textRight = rect.width() - 8.0;
-        if (loopBadge && rect.width() > 78.0) {
-            const QRectF badge(rect.right() - 38.0, rect.center().y() - 8.0, 32.0, 16.0);
-            QColor badgeFill = QColor("#0B0F0E");
-            badgeFill.setAlpha(70);
+        const QColor layer = layerColor(owner_->rows_[static_cast<size_t>(row)].color, row);
+        const QColor body = mixColor(ui::token("bg.panel"), layer, ghost ? 0.22 : 0.30);
+        const QColor strip = mixColor(ui::token("bg.panelHeader"), layer, 0.44);
+        QPainterPath path;
+        path.addRoundedRect(rect, 3.0, 3.0);
+        if (ghost) {
+            QColor wash = ui::token("accent");
+            wash.setAlpha(55);
+            p.fillPath(path, wash);
+        } else {
+            p.fillPath(path, body);
+        }
+        // Content motif clipped to the block below the label strip.
+        const QRectF content(rect.left(), rect.top() + kLabelStripHeight, rect.width(),
+                             std::max(0.0, rect.height() - kLabelStripHeight));
+        if (!ghost && content.height() > 2.0) {
+            p.save();
+            p.setClipPath(path);
+            paintClipContent(p, rect, content, layer, body, kindFor(clipId), clipId);
+            p.restore();
+        }
+        // Label strip.
+        p.save();
+        p.setClipPath(path);
+        if (!ghost) p.fillRect(QRectF(rect.left(), rect.top(), rect.width(), kLabelStripHeight), strip);
+        p.restore();
+        p.setBrush(Qt::NoBrush);
+        if (ghost) {
+            p.setPen(QPen(ui::token("accent"), 1.7, Qt::DashLine));
+        } else if (selected) {
+            p.setPen(QPen(ui::token("text.primary"), 2.0));
+        } else {
+            p.setPen(QPen(mixColor(ui::token("border"), layer, 0.45), 1.0));
+        }
+        p.drawPath(path);
+        const QColor stripInk = inkFor(strip);
+        if (selected && !ghost && rect.width() > 36.0) {
+            // Trim / loop-extend grips like an NLE clip selection.
             p.setPen(Qt::NoPen);
-            p.setBrush(badgeFill);
-            p.drawRoundedRect(badge, 3.0, 3.0);
-            p.setPen(QColor("#DDF7EE"));
+            p.setBrush(ui::token("text.primary"));
+            if (!clippedLeft)
+                p.drawRoundedRect(QRectF(rect.left() + 2.0, rect.center().y() - 7.0, 3.0, 14.0),
+                                  1.0, 1.0);
+            if (rect.right() < w)
+                p.drawRoundedRect(QRectF(rect.right() - 5.0, rect.center().y() - 7.0, 3.0, 14.0),
+                                  1.0, 1.0);
+        }
+        if (label.isEmpty() || rect.width() < 18.0) return;
+        double textRight = rect.width() - 6.0;
+        if (loopBadge && rect.width() > 86.0) {
+            const QRectF badge(rect.right() - 38.0, rect.top() + 2.0, 32.0, 14.0);
+            p.setPen(Qt::NoPen);
+            p.setBrush(mixColor(ui::token("bg.window"), layer, 0.2));
+            p.drawRoundedRect(badge, 2.0, 2.0);
+            p.setPen(ui::token("text.primary"));
             p.setFont(QFont(font().family(), 7, QFont::DemiBold));
             p.drawText(badge, Qt::AlignCenter, QStringLiteral("LOOP"));
             p.setFont(font());
             textRight = badge.left() - rect.left() - 4.0;
         }
-        p.setPen(QColor("#0B0F0E"));
+        p.setPen(stripInk);
+        p.setFont(QFont(font().family(), 8));
         const QString elided =
             metrics.elidedText(label, Qt::ElideRight, std::max(8, static_cast<int>(textRight - 4.0)));
-        p.drawText(rect.adjusted(6, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft, elided);
+        const QRectF labelRect(rect.left() + 7.0, rect.top(),
+                               std::max(4.0, rect.width() - 11.0), kLabelStripHeight);
+        p.drawText(labelRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
+        p.setFont(font());
     }
 
     void paintEvent(QPaintEvent*) override {
@@ -158,100 +354,127 @@ protected:
         p.setRenderHint(QPainter::Antialiasing, true);
         const int w = width();
         const int h = height();
-        p.fillRect(rect(), ui::themedColor("#0F1012"));
-        p.fillRect(QRect(0, 0, kGutterWidth, h), ui::themedColor("#16181A"));
-        p.fillRect(QRect(0, 0, w, kRulerHeight), ui::themedColor("#1B1D20"));
+        if (w <= 0 || h <= 0) return;
 
-        // Loop region tint and ruler brace.
+        p.fillRect(rect(), ui::token("bg.panel"));
+        p.fillRect(QRect(0, 0, w, kRulerHeight), ui::token("bg.panelHeader"));
+        p.fillRect(QRect(0, kRulerHeight, kGutterWidth, h - kRulerHeight),
+                   ui::token("bg.panelHeader"));
+
+        // Alternating track bands.
+        for (int r = 0; r < rowCount(); ++r) {
+            if (r >= static_cast<int>(owner_->rows_.size())) break;
+            const int y = kRulerHeight + r * kRowHeight;
+            p.fillRect(QRect(kGutterWidth, y, w - kGutterWidth, kRowHeight),
+                       r % 2 == 0 ? ui::token("bg.row") : ui::token("bg.rowAlt"));
+        }
+
+        // Loop region bar under the ruler plus subtle full-height tint.
         if (owner_->loop_.enabled && owner_->loop_.endTick > owner_->loop_.startTick) {
-            const double x0 = std::max<double>(kGutterWidth, tickToX(owner_->loop_.startTick));
+            const double x0 = tickToX(owner_->loop_.startTick);
             const double x1 = tickToX(owner_->loop_.endTick);
-            if (x1 > x0) {
-                QColor tint = ui::token("accent");
-                tint.setAlpha(26);
-                p.fillRect(QRectF(x0, kRulerHeight, x1 - x0, h - kRulerHeight), tint);
-                p.setPen(QPen(ui::token("accent"), 1.0, Qt::DashLine));
-                p.drawLine(QPointF(x0, kRulerHeight), QPointF(x0, h));
-                p.drawLine(QPointF(x1, kRulerHeight), QPointF(x1, h));
-                p.setPen(QPen(ui::token("accent"), 3.0));
-                p.drawLine(QPointF(x0, 3.0), QPointF(x1, 3.0));
-                p.setBrush(ui::token("accent"));
-                p.setPen(Qt::NoPen);
-                p.drawRoundedRect(QRectF(x0 - 3.0, 0.0, 6.0, 7.0), 1.5, 1.5);
-                p.drawRoundedRect(QRectF(x1 - 3.0, 0.0, 6.0, 7.0), 1.5, 1.5);
+            QColor tint = ui::token("accent");
+            tint.setAlpha(16);
+            const double cx0 = std::max<double>(kGutterWidth, x0);
+            const double cx1 = std::min<double>(w, x1);
+            if (cx1 > cx0)
+                p.fillRect(QRectF(cx0, kRulerHeight, cx1 - cx0, h - kRulerHeight), tint);
+            p.setPen(Qt::NoPen);
+            p.setBrush(ui::token("accent"));
+            if (x1 > x0 && x1 > kGutterWidth && x0 < w) {
+                const double bx0 = std::max<double>(kGutterWidth, x0);
+                const double bx1 = std::min<double>(w, x1);
+                p.drawRoundedRect(QRectF(bx0, kRulerHeight - 5.0, std::max(2.0, bx1 - bx0), 3.0),
+                                  1.5, 1.5);
+                if (x0 >= kGutterWidth - 4.0 && x0 <= w + 4.0)
+                    p.drawRoundedRect(QRectF(x0 - 3.0, kRulerHeight - 7.0, 6.0, 7.0), 1.5, 1.5);
+                if (x1 >= kGutterWidth - 4.0 && x1 <= w + 4.0)
+                    p.drawRoundedRect(QRectF(x1 - 3.0, kRulerHeight - 7.0, 6.0, 7.0), 1.5, 1.5);
             }
         }
 
-        // Ruler: bar/beat lines + labels, and a secondary seconds row.
+        // Ruler (bar + seconds, FilmCraft-style tick rhythm).
         int64_t step = kBarTicks;
-        while (static_cast<double>(step) * owner_->pxPerTick_ < 64.0 && step < kBarTicks * 64)
+        while (static_cast<double>(step) * owner_->pxPerTick_ < 72.0 && step < kBarTicks * 64)
             step *= 2;
-        p.setFont(QFont(font().family(), 8));
         const int64_t maxTick = std::max<int64_t>(
             xToTick(w) + step, owner_->durationTicks() + kBarTicks);
+        p.setFont(QFont(font().family(), 8));
         for (int64_t t = 0; t <= maxTick; t += step) {
             const double x = tickToX(t);
             if (x < kGutterWidth - 1.0) continue;
             if (x > w + 1.0) break;
-            p.setPen(QPen(ui::themedColor("#3A3E44"), 1.0));
-            p.drawLine(QPointF(x, kRulerHeight - 7), QPointF(x, kRulerHeight));
+            p.setPen(QPen(ui::token("border"), 1.0));
+            p.drawLine(QPointF(x, kRulerHeight - 9.0), QPointF(x, kRulerHeight));
+            QColor grid = ui::token("border");
+            grid.setAlpha(85);
+            p.setPen(QPen(grid, 1.0));
             p.drawLine(QPointF(x, kRulerHeight), QPointF(x, h));
-            p.setPen(ui::themedColor("#8A9097"));
-            const int bars = static_cast<int>(t / kBarTicks);
-            p.drawText(QPointF(x + 4.0, 13.0), QString::number(bars + 1));
+            p.setPen(ui::token("text.dim"));
+            p.drawText(QPointF(x + 5.0, 12.0), QString::number(static_cast<int>(t / kBarTicks) + 1));
         }
         const double bpm = owner_->bpm_ > 1.0f ? static_cast<double>(owner_->bpm_) : 120.0;
         const double ticksPerSecond = bpm / 60.0 * static_cast<double>(core::kTimelinePpq);
         double secStep = 1.0;
-        while (secStep * ticksPerSecond * owner_->pxPerTick_ < 52.0 && secStep < 3600.0)
+        while (secStep * ticksPerSecond * owner_->pxPerTick_ < 58.0 && secStep < 3600.0)
             secStep *= 2.0;
-        const int64_t secTick = std::max<int64_t>(1, static_cast<int64_t>(std::llround(secStep * ticksPerSecond)));
+        const int64_t secTick =
+            std::max<int64_t>(1, static_cast<int64_t>(std::llround(secStep * ticksPerSecond)));
         p.setFont(QFont(font().family(), 7));
         for (int64_t t = 0; t <= maxTick; t += secTick) {
             const double x = tickToX(t);
             if (x < kGutterWidth - 1.0) continue;
             if (x > w + 1.0) break;
             if (t % kBarTicks != 0) {
-                p.setPen(QPen(ui::themedColor("#2C3035"), 1.0));
-                p.drawLine(QPointF(x, kRulerHeight - 4), QPointF(x, kRulerHeight));
+                p.setPen(QPen(ui::token("border.section"), 1.0));
+                p.drawLine(QPointF(x, kRulerHeight - 4.0), QPointF(x, kRulerHeight));
             }
-            p.setPen(ui::themedColor("#6E7378"));
-            p.drawText(QPointF(x + 4.0, 25.0),
-                       secondsLabel(core::timelineTicksToSeconds(t, bpm)));
+            p.setPen(ui::token("text.muted"));
+            p.drawText(QPointF(x + 5.0, 24.0), secondsLabel(core::timelineTicksToSeconds(t, bpm)));
         }
-        // Beat ticks when zoomed in enough.
-        if (owner_->pxPerTick_ * kBeatTicks >= 10.0) {
-            p.setPen(QPen(ui::themedColor("#2C3035"), 1.0));
+        if (owner_->pxPerTick_ * kBeatTicks >= 9.0) {
+            p.setPen(QPen(ui::token("border.section"), 1.0));
             for (int64_t t = 0; t <= maxTick; t += kBeatTicks) {
                 if (t % kBarTicks == 0) continue;
                 const double x = tickToX(t);
                 if (x < kGutterWidth || x > w) continue;
-                p.drawLine(QPointF(x, kRulerHeight - 4), QPointF(x, kRulerHeight));
+                p.drawLine(QPointF(x, kRulerHeight - 4.0), QPointF(x, kRulerHeight));
             }
         }
 
-        // Markers (line + flag + name).
+        // Markers: colored pins on the ruler + hairline down the tracks.
         for (const core::TimelineMarker& marker : owner_->markers_) {
             const double x = tickToX(marker.tick);
             if (x < kGutterWidth || x > w) continue;
-            const QColor color = rowColor(marker.color, static_cast<int>(marker.id & 7));
-            p.setPen(QPen(color, 1.2));
-            p.drawLine(QPointF(x, 0), QPointF(x, h));
-            p.setBrush(color);
+            const QColor color = layerColor(marker.color, static_cast<int>(marker.id & 7));
+            p.setPen(QPen(color, 1.0));
+            QColor line = color;
+            line.setAlpha(130);
+            p.setPen(QPen(line, 1.0, Qt::DashLine));
+            p.drawLine(QPointF(x, kRulerHeight), QPointF(x, h));
             p.setPen(Qt::NoPen);
-            const QString name = marker.name.empty()
-                                     ? QStringLiteral("M")
-                                     : QString::fromStdString(marker.name);
-            const QFontMetrics m(font());
-            const double labelW = std::min(110.0, static_cast<double>(m.horizontalAdvance(name)) + 12.0);
-            const QRectF flag(x, 13.0, labelW, 14.0);
-            p.drawRoundedRect(flag, 2.0, 2.0);
-            p.setPen(QColor("#0B0F0E"));
-            p.drawText(flag.adjusted(4, 0, -2, 0), Qt::AlignVCenter | Qt::AlignLeft,
-                       m.elidedText(name, Qt::ElideRight, static_cast<int>(labelW - 6.0)));
+            p.setBrush(color);
+            QPolygonF pin;
+            pin << QPointF(x - 5.0, 1.0) << QPointF(x + 5.0, 1.0) << QPointF(x + 5.0, 9.0)
+                << QPointF(x, 14.0) << QPointF(x - 5.0, 9.0);
+            p.drawPolygon(pin);
+            if (!marker.name.empty()) {
+                const QFontMetrics m(font());
+                const QString name = QString::fromStdString(marker.name);
+                const int labelW = std::min(96, m.horizontalAdvance(name));
+                p.setPen(color);
+                p.drawText(QPointF(x + 8.0, 11.0),
+                           m.elidedText(name, Qt::ElideRight, labelW));
+            }
         }
 
-        // Layer rows and names.
+        // Header corner label.
+        p.setPen(ui::token("text.muted"));
+        p.setFont(QFont(font().family(), 7, QFont::DemiBold));
+        p.drawText(QRect(10, 0, kGutterWidth - 14, kRulerHeight),
+                   Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("TRACKS"));
+
+        // Track headers + row dividers.
         const QFontMetrics metrics(font());
         for (int r = 0; r < rowCount(); ++r) {
             const int y = kRulerHeight + r * kRowHeight;
@@ -259,22 +482,38 @@ protected:
             const TimelinePanel::LayerRow& row = owner_->rows_[static_cast<size_t>(r)];
             if (r == owner_->selectedRow_) {
                 QColor sel = ui::token("accent");
-                sel.setAlpha(18);
+                sel.setAlpha(16);
                 p.fillRect(QRect(kGutterWidth, y, w - kGutterWidth, kRowHeight), sel);
+                QColor edge = ui::token("accent");
+                edge.setAlpha(170);
+                p.fillRect(QRect(0, y, 2, kRowHeight), edge);
             }
-            p.setPen(QPen(ui::themedColor("#232629"), 1.0));
+            p.setPen(QPen(ui::token("border"), 1.0));
             p.drawLine(QPointF(0, y + kRowHeight), QPointF(w, y + kRowHeight));
             p.setPen(Qt::NoPen);
-            p.setBrush(rowColor(row.color, r));
-            p.drawEllipse(QPointF(12.0, y + kRowHeight / 2.0), 3.5, 3.5);
-            p.setPen(ui::themedColor("#D8DCE0"));
-            const QString name = metrics.elidedText(QString::fromStdString(row.name),
-                                                    Qt::ElideRight, kGutterWidth - 28);
-            p.drawText(QRect(22, y, kGutterWidth - 26, kRowHeight),
+            p.setBrush(layerColor(row.color, r));
+            p.drawRoundedRect(QRectF(9.0, y + 11.0, 4.0, kRowHeight - 22.0), 2.0, 2.0);
+            p.setPen(ui::token("text.primary"));
+            p.setFont(QFont(font().family(), 8, QFont::DemiBold));
+            const QString name = metrics.elidedText(QString::fromStdString(row.name), Qt::ElideRight,
+                                                    kGutterWidth - 58);
+            p.drawText(QRect(21, y + 5, kGutterWidth - 58, kRowHeight - 10),
                        Qt::AlignVCenter | Qt::AlignLeft, name);
+            // AV pill badge
+            const QRectF badge(kGutterWidth - 30.0, y + (kRowHeight - 16.0) / 2.0, 20.0, 16.0);
+            p.setPen(QPen(ui::token("border"), 1.0));
+            p.setBrush(ui::token("bg.panel"));
+            p.drawRoundedRect(badge, 3.0, 3.0);
+            p.setPen(ui::token("text.muted"));
+            p.setFont(QFont(font().family(), 7, QFont::DemiBold));
+            p.drawText(badge, Qt::AlignCenter, QStringLiteral("AV"));
+            p.setFont(font());
         }
+        p.setPen(QPen(ui::token("border"), 1.0));
+        p.drawLine(QPointF(0, kRulerHeight), QPointF(w, kRulerHeight));
+        p.drawLine(QPointF(kGutterWidth, 0), QPointF(kGutterWidth, h));
 
-        // Placements (while dragging, previews replace the dragged blocks).
+        // Placements.
         for (const core::Placement& placement : owner_->placements_) {
             if (owner_->dragActive_ && previewFor(placement.id)) continue;
             const int row = owner_->rowForLayer(placement.layerId);
@@ -282,12 +521,13 @@ protected:
             QString label = QString::fromStdString(placement.label);
             if (label.isEmpty()) {
                 const auto it = owner_->clipNames_.find(placement.clipId);
-                label = it != owner_->clipNames_.end() ? QString::fromStdString(it->second)
-                                                       : QStringLiteral("Clip %1").arg(placement.clipId);
+                label = it != owner_->clipNames_.end()
+                            ? QString::fromStdString(it->second)
+                            : QStringLiteral("Clip %1").arg(placement.clipId);
             }
             const QRectF rect = blockRect(row, placement.startTick, placement.lengthTicks);
-            paintBlock(p, metrics, rect, row, owner_->isSelected(placement.id), placement.loop,
-                       label, false);
+            paintBlock(p, metrics, rect, row, placement.clipId,
+                       owner_->isSelected(placement.id), placement.loop, label, false);
         }
         for (const auto& preview : owner_->previewBlocks_) {
             const int row = owner_->rowForLayer(preview.layerId);
@@ -296,25 +536,54 @@ protected:
             QString label = p0 ? QString::fromStdString(p0->label) : QString();
             if (label.isEmpty() && p0) {
                 const auto it = owner_->clipNames_.find(p0->clipId);
-                label = it != owner_->clipNames_.end() ? QString::fromStdString(it->second) : QString();
+                label =
+                    it != owner_->clipNames_.end() ? QString::fromStdString(it->second) : QString();
             }
             const QRectF rect = blockRect(row, preview.startTick, preview.lengthTicks);
-            paintBlock(p, metrics, rect, row, true, p0 && p0->loop, label, true);
+            paintBlock(p, metrics, rect, row, p0 ? p0->clipId : 0, true, p0 && p0->loop, label,
+                       true);
         }
 
+        // Snap guide while dragging (start of the primary preview edge).
+        if (owner_->dragActive_ && !owner_->previewBlocks_.empty()) {
+            int64_t guideTick = owner_->previewBlocks_.front().startTick;
+            for (const auto& preview : owner_->previewBlocks_)
+                guideTick = std::min(guideTick, preview.startTick);
+            const double gx = tickToX(guideTick);
+            if (gx >= kGutterWidth && gx <= w) {
+                QColor guide = ui::token("accent");
+                guide.setAlpha(190);
+                p.setPen(QPen(guide, 1.0, Qt::DashLine));
+                p.drawLine(QPointF(gx, kRulerHeight), QPointF(gx, h));
+            }
+        }
+
+        // Empty state.
         if (owner_->placements_.empty() && !owner_->dragActive_) {
-            p.setPen(ui::themedColor("#6E7378"));
-            p.drawText(QRect(kGutterWidth + 16, kRulerHeight, w - kGutterWidth - 32,
-                             std::max(kRowHeight, h - kRulerHeight)),
-                       Qt::AlignCenter | Qt::TextWordWrap,
-                       QStringLiteral("Timeline kosong — drag clip dari Session ke baris layer "
-                                      "atau klik Add at Playhead"));
+            const int bodyH = std::max(kRowHeight, h - kRulerHeight);
+            const double cardW = std::min(460.0, std::max(220.0, w - kGutterWidth - 48.0));
+            const double cardH = 72.0;
+            const QRectF card(kGutterWidth + (w - kGutterWidth - cardW) / 2.0,
+                              kRulerHeight + (bodyH - cardH) / 2.0, cardW, cardH);
+            QColor hintBorder = ui::token("border");
+            p.setPen(QPen(hintBorder, 1.0, Qt::DashLine));
+            p.setBrush(mixColor(ui::token("bg.panel"), ui::token("bg.panelHeader"), 0.5));
+            p.drawRoundedRect(card, 5.0, 5.0);
+            p.setPen(ui::token("text.primary"));
+            p.setFont(QFont(font().family(), 10, QFont::DemiBold));
+            p.drawText(card.adjusted(10, 8, -10, -34), Qt::AlignHCenter | Qt::AlignVCenter,
+                       QStringLiteral("Timeline kosong"));
+            p.setPen(ui::token("text.muted"));
+            p.setFont(QFont(font().family(), 8));
+            p.drawText(card.adjusted(12, 34, -12, -8), Qt::AlignHCenter | Qt::AlignVCenter,
+                       QStringLiteral("Drag clip dari Session ke track, atau klik Add at Playhead"));
+            p.setFont(font());
         }
 
         // External Session drop preview.
         if (dragRow_ >= 0) {
             QColor accent = ui::token("accent");
-            accent.setAlpha(60);
+            accent.setAlpha(42);
             p.fillRect(QRectF(kGutterWidth, kRulerHeight + dragRow_ * kRowHeight,
                               w - kGutterWidth, kRowHeight),
                        accent);
@@ -323,20 +592,31 @@ protected:
             p.drawLine(QPointF(x, kRulerHeight), QPointF(x, h));
         }
 
-        // Playhead.
+        // Playhead: accent line + FilmCraft-style pentagon handle in the ruler.
         const double px = tickToX(owner_->playheadTick_);
         if (px >= kGutterWidth - 0.5 && px <= w + 0.5) {
-            p.setPen(QPen(QColor("#FFD23D"), 1.6));
+            const QColor accent = ui::token("accent");
+            QColor glow = accent;
+            glow.setAlpha(24);
+            p.fillRect(QRectF(px - 4.0, kRulerHeight, 8.0, h - kRulerHeight), glow);
+            p.setPen(QPen(accent, 1.6));
             p.drawLine(QPointF(px, 0), QPointF(px, h));
-            p.setBrush(QColor("#FFD23D"));
             p.setPen(Qt::NoPen);
-            QPolygonF head;
-            head << QPointF(px - 5.0, 0.0) << QPointF(px + 5.0, 0.0) << QPointF(px, 8.0);
-            p.drawPolygon(head);
+            p.setBrush(accent);
+            QPolygonF handle;
+            handle << QPointF(px - 6.0, 0.0) << QPointF(px + 6.0, 0.0)
+                   << QPointF(px + 6.0, 13.0) << QPointF(px, 20.0)
+                   << QPointF(px - 6.0, 13.0);
+            p.drawPolygon(handle);
         }
-        p.setPen(QPen(ui::themedColor("#2A2C2E"), 1.0));
-        p.drawLine(QPointF(kGutterWidth, 0), QPointF(kGutterWidth, h));
+        p.setPen(QPen(ui::token("border"), 1.0));
+        p.setBrush(Qt::NoBrush);
         p.drawRect(rect().adjusted(0, 0, -1, -1));
+    }
+
+    void resizeEvent(QResizeEvent* event) override {
+        QWidget::resizeEvent(event);
+        owner_->updateScrollRange();
     }
 
     void mousePressEvent(QMouseEvent* event) override {
@@ -377,8 +657,7 @@ protected:
             return;
         }
         if (hit != 0) {
-            const bool ctrl =
-                event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier);
+            const bool ctrl = event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier);
             if (ctrl) {
                 owner_->togglePlacementSelection(hit, row);
                 if (!owner_->isSelected(hit)) return;
@@ -391,8 +670,8 @@ protected:
             }
             const core::Placement* placement = owner_->findPlacement(hit);
             if (!placement) return;
-            dragKind_ = edge < 0 ? DragKind::TrimStart
-                                 : edge > 0 ? DragKind::TrimEnd : DragKind::Move;
+            dragKind_ =
+                edge < 0 ? DragKind::TrimStart : edge > 0 ? DragKind::TrimEnd : DragKind::Move;
             dragPrimary_ = hit;
             pressX_ = pos.x();
             pressY_ = pos.y();
@@ -400,8 +679,8 @@ protected:
             pressRow_ = row;
             dragDelta_ = 0;
             dragRowDelta_ = 0;
-            dragTargetTick_ = dragKind_ == DragKind::TrimStart ? placement->startTick
-                                                               : placement->endTick();
+            dragTargetTick_ =
+                dragKind_ == DragKind::TrimStart ? placement->startTick : placement->endTick();
             dragOriginals_.clear();
             if (dragKind_ == DragKind::Move) {
                 for (uint64_t id : owner_->selectedIds_)
@@ -431,7 +710,8 @@ protected:
             const int64_t tick = snapTick(xToTick(std::max<double>(pos.x(), kGutterWidth)));
             if (loopDragEdge_ == 1) {
                 owner_->loop_.startTick =
-                    std::clamp<int64_t>(tick, 0, std::max<int64_t>(0, owner_->loop_.endTick - step));
+                    std::clamp<int64_t>(tick, 0,
+                                        std::max<int64_t>(0, owner_->loop_.endTick - step));
             } else {
                 owner_->loop_.endTick = std::max(owner_->loop_.startTick + step, tick);
             }
@@ -457,7 +737,8 @@ protected:
                     if (p.id == dragPrimary_) primary = &p;
                 if (!primary) primary = &dragOriginals_.front();
                 const int64_t rawDelta = xToTick(pos.x()) - pressTickRaw_;
-                int64_t delta = owner_->snapValue(primary->startTick + rawDelta) - primary->startTick;
+                int64_t delta =
+                    owner_->snapValue(primary->startTick + rawDelta) - primary->startTick;
                 int64_t minStart = dragOriginals_.front().startTick;
                 int minRow = rowCount(), maxRow = -1;
                 for (const auto& p : dragOriginals_) {
@@ -472,9 +753,8 @@ protected:
                 int row = yToRow(pos.y());
                 if (row < 0) row = pressRow_;
                 int rowDelta = row - pressRow_;
-                if (minRow <= maxRow) {
+                if (minRow <= maxRow)
                     rowDelta = std::clamp(rowDelta, -minRow, rowCount() - 1 - maxRow);
-                }
                 dragDelta_ = delta;
                 dragRowDelta_ = rowDelta;
                 owner_->previewBlocks_.clear();
@@ -595,10 +875,51 @@ protected:
         if (pos.y() < kRulerHeight) return;
         const int row = yToRow(pos.y());
         if (row < 0) return;
-        if (placementAt(pos, nullptr) != 0) return; // double-click on a block does not add
+        if (placementAt(pos, nullptr) != 0) return;
         const int64_t tick = snapTick(xToTick(pos.x()));
         owner_->selectedRow_ = row;
         owner_->addAtFromCanvas(row, tick);
+    }
+
+    void contextMenuEvent(QContextMenuEvent* event) override {
+        const QPointF pos = event->pos();
+        const int row = yToRow(pos.y());
+        int edge = 0;
+        const uint64_t hit = row >= 0 ? placementAt(pos, &edge) : 0;
+        QMenu menu(this);
+        if (hit != 0) {
+            if (!owner_->isSelected(hit)) owner_->selectOnlyPlacement(hit, row);
+            const core::Placement* placement = owner_->findPlacement(hit);
+            QAction* splitAtPlayhead = menu.addAction(QStringLiteral("Split at Playhead"));
+            splitAtPlayhead->setEnabled(placement && owner_->playheadTick_ > placement->startTick &&
+                                        owner_->playheadTick_ < placement->endTick());
+            QAction* duplicate = menu.addAction(QStringLiteral("Duplicate"));
+            QAction* remove = menu.addAction(QStringLiteral("Delete"));
+            menu.addSeparator();
+            QAction* marker = menu.addAction(QStringLiteral("Add Marker at Playhead"));
+            QAction* chosen = menu.exec(event->globalPos());
+            if (!chosen) return;
+            if (chosen == splitAtPlayhead) {
+                owner_->splitSelectedAtPlayhead();
+            } else if (chosen == duplicate) {
+                owner_->duplicateSelected();
+            } else if (chosen == remove) {
+                owner_->deleteSelected();
+            } else if (chosen == marker) {
+                owner_->addMarker();
+            }
+            event->accept();
+            return;
+        }
+        QAction* marker = menu.addAction(QStringLiteral("Add Marker at Playhead"));
+        QAction* loop = menu.addAction(owner_->loop_.enabled
+                                           ? QStringLiteral("Disable Loop Region")
+                                           : QStringLiteral("Enable Loop Region at Playhead"));
+        QAction* chosen = menu.exec(event->globalPos());
+        if (!chosen) return;
+        if (chosen == marker) owner_->addMarker();
+        else if (chosen == loop) owner_->toggleLoop();
+        event->accept();
     }
 
     void keyPressEvent(QKeyEvent* event) override { owner_->handleKey(event); }
@@ -606,8 +927,14 @@ protected:
     void wheelEvent(QWheelEvent* event) override {
         const double steps = static_cast<double>(event->angleDelta().y()) / 120.0;
         if (steps == 0.0) return;
-        const double factor = std::pow(1.18, steps);
-        owner_->setZoom(owner_->pxPerTick_ * factor);
+        if (event->modifiers() & Qt::ShiftModifier) {
+            owner_->setScrollPx(owner_->scrollPx_ - steps * 120.0);
+            event->accept();
+            return;
+        }
+        const double x = std::max<double>(event->position().x(), kGutterWidth);
+        const int64_t anchor = xToTick(x);
+        owner_->setZoomAt(owner_->pxPerTick_ * std::pow(1.18, steps), anchor, x);
         event->accept();
     }
 
@@ -650,8 +977,8 @@ protected:
         const int sessionColumn = parts.size() > 1 ? parts[1].toInt(&okColumn) : -1;
         int row = yToRow(event->position().y());
         if (row < 0 && !owner_->rows_.empty()) row = 0;
-        const int64_t tick = snapTick(xToTick(std::max<double>(event->position().x(),
-                                                                kGutterWidth)));
+        const int64_t tick =
+            snapTick(xToTick(std::max<double>(event->position().x(), kGutterWidth)));
         dragRow_ = -1;
         dragTick_ = 0;
         update();
@@ -682,82 +1009,122 @@ private:
 
 TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     setFocusPolicy(Qt::StrongFocus);
+    ui::applyStoredStyle(this, QStringLiteral("TimelinePanel{background:#0C0E11;}"));
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(6, 4, 6, 4);
+    root->setContentsMargins(8, 5, 8, 6);
     root->setSpacing(4);
+
+    auto makeButton = [this](const QString& text, const QString& tip, bool checkable = false) {
+        auto* button = new QPushButton(text, this);
+        button->setCheckable(checkable);
+        button->setFixedHeight(22);
+        button->setFocusPolicy(Qt::NoFocus);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setToolTip(tip);
+        ui::applyStoredStyle(button, compactButtonStyle());
+        return button;
+    };
+
+    // Header row: FilmCraft-style timecode + compact status.
+    auto* header = new QHBoxLayout();
+    header->setSpacing(8);
+    timecodeLabel_ = new QLabel(QStringLiteral("00:00:00:00"), this);
+    timecodeLabel_->setObjectName(QStringLiteral("timelineTimecode"));
+    QFont tcFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    tcFont.setPixelSize(17);
+    tcFont.setBold(true);
+    timecodeLabel_->setFont(tcFont);
+    ui::applyStoredStyle(timecodeLabel_, QStringLiteral("color:#80FFD2;letter-spacing:0.5px;"));
+    caption_ = new QLabel(this);
+    caption_->setWordWrap(false);
+    caption_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    caption_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    ui::applyStoredStyle(caption_, QStringLiteral("color:#8E8E93;font-size:10px;"));
+    header->addWidget(timecodeLabel_);
+    header->addWidget(caption_, 1);
+    root->addLayout(header);
+
+    // Tool row: transport, tools, edit actions, zoom, add.
     auto* bar = new QHBoxLayout();
     bar->setSpacing(4);
-    caption_ = new QLabel(this);
-    caption_->setWordWrap(true);
-    ui::applyStoredStyle(caption_, QStringLiteral("color:#8E8E93;font-size:10px;"));
-    bar->addWidget(caption_, 1);
     playButton_ = new QPushButton(QStringLiteral("Play"), this);
     playButton_->setObjectName(QStringLiteral("timelinePlayStop"));
+    playButton_->setFixedHeight(22);
+    playButton_->setMinimumWidth(48);
+    playButton_->setFocusPolicy(Qt::NoFocus);
+    playButton_->setCursor(Qt::PointingHandCursor);
     playButton_->setToolTip(QStringLiteral("Play/Stop Timeline (Space)"));
-    snapButton_ = new QPushButton(QStringLiteral("Snap"), this);
-    snapButton_->setObjectName(QStringLiteral("timelineSnap"));
-    snapButton_->setCheckable(true);
-    snapButton_->setChecked(true);
-    snapButton_->setToolTip(QStringLiteral("Snap ke beat (S)"));
-    razorButton_ = new QPushButton(QStringLiteral("Razor"), this);
+    ui::applyStoredStyle(playButton_, primaryButtonStyle());
+
+    selectButton_ = makeButton(QStringLiteral("Select"), QStringLiteral("Selection tool (V)"), true);
+    selectButton_->setObjectName(QStringLiteral("timelineSelectTool"));
+    selectButton_->setChecked(true);
+    razorButton_ = makeButton(QStringLiteral("Razor"), QStringLiteral("Razor: klik blok untuk split (C)"), true);
     razorButton_->setObjectName(QStringLiteral("timelineRazor"));
-    razorButton_->setCheckable(true);
-    razorButton_->setToolTip(QStringLiteral("Razor: klik blok untuk split (C)"));
-    loopButton_ = new QPushButton(QStringLiteral("Loop"), this);
+    snapButton_ = makeButton(QStringLiteral("Snap"), QStringLiteral("Snap ke beat (S)"), true);
+    snapButton_->setObjectName(QStringLiteral("timelineSnap"));
+    snapButton_->setChecked(true);
+    loopButton_ = makeButton(QStringLiteral("Loop"), QStringLiteral("Toggle loop region di playhead (L); tarik handle di ruler"), true);
     loopButton_->setObjectName(QStringLiteral("timelineLoop"));
-    loopButton_->setCheckable(true);
-    loopButton_->setToolTip(QStringLiteral("Toggle loop region di playhead (L); tarik handle di ruler"));
-    auto* marker = new QPushButton(QStringLiteral("Marker"), this);
+    auto* marker = makeButton(QStringLiteral("Marker"), QStringLiteral("Tambah marker di playhead (M)"));
     marker->setObjectName(QStringLiteral("timelineMarker"));
-    marker->setToolTip(QStringLiteral("Tambah marker di playhead (M)"));
-    auto* split = new QPushButton(QStringLiteral("Split"), this);
+    auto* split = makeButton(QStringLiteral("Split"), QStringLiteral("Split placement terpilih di playhead (Ctrl+K)"));
     split->setObjectName(QStringLiteral("timelineSplit"));
-    split->setToolTip(QStringLiteral("Split placement terpilih di playhead (Ctrl+K)"));
-    auto* dup = new QPushButton(QStringLiteral("Dup"), this);
+    auto* dup = makeButton(QStringLiteral("Dup"), QStringLiteral("Duplicate placement terpilih (Ctrl+D)"));
     dup->setObjectName(QStringLiteral("timelineDuplicate"));
-    dup->setToolTip(QStringLiteral("Duplicate placement terpilih (Ctrl+D)"));
-    auto* del = new QPushButton(QStringLiteral("Del"), this);
+    auto* del = makeButton(QStringLiteral("Del"), QStringLiteral("Hapus placement terpilih tanpa ripple (Del)"));
     del->setObjectName(QStringLiteral("timelineDelete"));
-    del->setToolTip(QStringLiteral("Hapus placement terpilih tanpa ripple (Del)"));
-    auto* zoomOut = new QPushButton(QStringLiteral("-"), this);
+    auto* zoomOut = makeButton(QStringLiteral("−"), QStringLiteral("Zoom out timeline (−)"));
     zoomOut->setFixedWidth(24);
-    zoomOut->setToolTip(QStringLiteral("Zoom out timeline (-)"));
-    auto* zoomIn = new QPushButton(QStringLiteral("+"), this);
+    auto* zoomIn = makeButton(QStringLiteral("+"), QStringLiteral("Zoom in timeline (+)"));
     zoomIn->setFixedWidth(24);
-    zoomIn->setToolTip(QStringLiteral("Zoom in timeline (+)"));
-    auto* fit = new QPushButton(QStringLiteral("Fit"), this);
-    fit->setToolTip(QStringLiteral("Zoom timeline agar seluruh durasi terlihat (F)"));
-    auto* add = new QPushButton(QStringLiteral("Add at Playhead"), this);
+    auto* fit = makeButton(QStringLiteral("Fit"), QStringLiteral("Zoom timeline agar seluruh durasi terlihat (F)"));
+    auto* add = makeButton(QStringLiteral("Add at Playhead"), QStringLiteral("Tambahkan clip Session yang sedang dipilih ke track terpilih di posisi playhead"));
     add->setObjectName(QStringLiteral("timelineAddAtPlayhead"));
-    add->setToolTip(QStringLiteral(
-        "Tambahkan clip Session yang sedang dipilih ke layer terpilih di posisi playhead"));
+
     bar->addWidget(playButton_);
-    bar->addWidget(snapButton_);
+    bar->addSpacing(3);
+    bar->addWidget(selectButton_);
     bar->addWidget(razorButton_);
+    bar->addWidget(snapButton_);
     bar->addWidget(loopButton_);
+    bar->addSpacing(3);
     bar->addWidget(marker);
     bar->addWidget(split);
     bar->addWidget(dup);
     bar->addWidget(del);
+    bar->addSpacing(3);
     bar->addWidget(zoomOut);
     bar->addWidget(zoomIn);
     bar->addWidget(fit);
+    bar->addStretch(1);
     bar->addWidget(add);
     root->addLayout(bar);
+
     canvas_ = new TimelineCanvas(this);
     root->addWidget(canvas_, 1);
+
+    hScroll_ = new QScrollBar(Qt::Horizontal, this);
+    hScroll_->setFixedHeight(10);
+    hScroll_->setFocusPolicy(Qt::NoFocus);
+    ui::applyStoredStyle(hScroll_, QStringLiteral(
+        "QScrollBar:horizontal{height:10px;background:#101215;margin:0;border:none;}"
+        "QScrollBar::handle:horizontal{background:#2C3138;border-radius:3px;min-width:24px;}"
+        "QScrollBar::handle:horizontal:hover{background:#4A5563;}"
+        "QScrollBar::add-line:horizontal,QScrollBar::sub-line:horizontal{width:0;height:0;}"
+        "QScrollBar::add-page:horizontal,QScrollBar::sub-page:horizontal{background:none;}"));
+    root->addWidget(hScroll_);
 
     connect(playButton_, &QPushButton::clicked, this, [this] {
         if (onToggleTransport) onToggleTransport();
     });
+    connect(selectButton_, &QPushButton::clicked, this, [this] { setRazor(false); });
+    connect(razorButton_, &QPushButton::clicked, this, [this] { setRazor(true); });
     connect(snapButton_, &QPushButton::clicked, this, [this] {
         snapEnabled_ = snapButton_->isChecked();
         updateToolButtons();
         refreshCaption();
         if (canvas_) canvas_->update();
-    });
-    connect(razorButton_, &QPushButton::clicked, this, [this] {
-        setRazor(razorButton_->isChecked());
     });
     connect(loopButton_, &QPushButton::clicked, this, [this] {
         if (loopButton_->isChecked() != loop_.enabled) toggleLoop();
@@ -772,6 +1139,12 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     connect(fit, &QPushButton::clicked, this, [this] { fitToWidth(); });
     connect(add, &QPushButton::clicked, this, [this] {
         if (onAddAtPlayhead) onAddAtPlayhead(selectedRow_, playheadTick_);
+    });
+    connect(hScroll_, &QScrollBar::valueChanged, this, [this](int value) {
+        const double next = static_cast<double>(value);
+        if (std::fabs(next - scrollPx_) < 0.5) return;
+        scrollPx_ = next;
+        if (canvas_) canvas_->update();
     });
     setContextMenuPolicy(Qt::NoContextMenu);
     updatePlayButton();
@@ -809,9 +1182,16 @@ void TimelinePanel::handleKey(QKeyEvent* event) {
             deleteSelected();
             event->accept();
             return;
+        case Qt::Key_V:
+            if (!ctrl) {
+                setRazor(false);
+                event->accept();
+                return;
+            }
+            break;
         case Qt::Key_C:
             if (!ctrl) {
-                setRazor(!razorMode_);
+                setRazor(true);
                 event->accept();
                 return;
             }
@@ -901,15 +1281,19 @@ void TimelinePanel::updatePlayButton() {
 }
 
 void TimelinePanel::updateToolButtons() {
+    if (selectButton_) {
+        const QSignalBlocker block(selectButton_);
+        selectButton_->setChecked(!razorMode_);
+    }
+    if (razorButton_) {
+        const QSignalBlocker block(razorButton_);
+        razorButton_->setChecked(razorMode_);
+    }
     if (snapButton_) {
         const QSignalBlocker block(snapButton_);
         snapButton_->setChecked(snapEnabled_);
         snapButton_->setToolTip(snapEnabled_ ? QStringLiteral("Snap aktif — klik/S untuk off")
                                             : QStringLiteral("Snap off — klik/S untuk on"));
-    }
-    if (razorButton_) {
-        const QSignalBlocker block(razorButton_);
-        razorButton_->setChecked(razorMode_);
     }
     if (loopButton_) {
         const QSignalBlocker block(loopButton_);
@@ -934,15 +1318,45 @@ void TimelinePanel::setComposition(const core::Composition& composition) {
     loop_ = composition.timeline.loop;
     bpm_ = composition.bpm > 1.0f ? composition.bpm : 120.0f;
     clipNames_.clear();
-    for (const auto& [id, clip] : composition.clips)
+    clipKinds_.clear();
+    auto classify = [](const core::Clip& clip) {
+        const std::string sourceId = clip.source.value("id", std::string());
+        if (clip.midi_clip.length_beats > 0.0f || sourceId == "rona_midi" ||
+            sourceId == "rona_midi_out")
+            return ClipKind::Midi;
+        std::string path = core::clipSourceMediaFile(clip);
+        if (path.empty()) path = clip.source.value("path", sourceId);
+        const std::string ext = lowerExtension(path);
+        static const char* videoExts[] = {"mp4", "mov", "mkv", "webm", "avi", "m4v",
+                                          "ts",  "mpg", "mpeg", "mxf", "wmv"};
+        static const char* audioExts[] = {"wav", "mp3", "flac", "ogg", "aiff",
+                                          "aif", "m4a", "aac",  "opus"};
+        for (const char* e : videoExts)
+            if (ext == e) return ClipKind::Video;
+        for (const char* e : audioExts)
+            if (ext == e) return ClipKind::Audio;
+        if (sourceId == "rona_media" || sourceId == "ffmpeg_source" ||
+            sourceId == "vlc_source" || clip.media_secs.value_or(0.0) > 0.0)
+            return ClipKind::Video;
+        return ClipKind::Generator;
+    };
+    for (const auto& [id, clip] : composition.clips) {
         if (!clip.name.empty()) clipNames_[id] = clip.name;
+        clipKinds_[id] = classify(clip);
+    }
     for (const core::Layer& layer : composition.layers)
         for (const auto& slot : layer.clips)
-            if (slot && !slot->name.empty()) clipNames_.emplace(slot->id, slot->name);
+            if (slot) {
+                if (!slot->name.empty()) clipNames_.emplace(slot->id, slot->name);
+                clipKinds_.emplace(slot->id, classify(*slot));
+            }
     for (const core::Deck& deck : composition.decks)
         for (const auto& col : deck.clips)
             for (const auto& slot : col)
-                if (slot && !slot->name.empty()) clipNames_.emplace(slot->id, slot->name);
+                if (slot) {
+                    if (!slot->name.empty()) clipNames_.emplace(slot->id, slot->name);
+                    clipKinds_.emplace(slot->id, classify(*slot));
+                }
     selectedRow_ = std::clamp(selectedRow_, 0, std::max(0, static_cast<int>(rows_.size()) - 1));
     selectedIds_.erase(std::remove_if(selectedIds_.begin(), selectedIds_.end(),
                                       [this](uint64_t id) { return findPlacement(id) == nullptr; }),
@@ -950,6 +1364,7 @@ void TimelinePanel::setComposition(const core::Composition& composition) {
     if (primarySelection_ != 0 && findPlacement(primarySelection_) == nullptr)
         primarySelection_ = selectedIds_.empty() ? 0 : selectedIds_.front();
     updateToolButtons();
+    updateScrollRange();
     if (canvas_) canvas_->update();
     refreshCaption();
 }
@@ -959,12 +1374,24 @@ void TimelinePanel::setPlayheadTick(int64_t tick) {
     if (tick == playheadTick_) return;
     const int64_t oldBar = playheadTick_ / kBarTicks;
     playheadTick_ = tick;
+    if (canvas_ && playing_) {
+        const double x = kGutterWidth + static_cast<double>(tick) * pxPerTick_ - scrollPx_;
+        const double right = canvas_->width() - 48.0;
+        if (x > right || x < kGutterWidth) {
+            const double target =
+                kGutterWidth + static_cast<double>(tick) * pxPerTick_ - canvas_->width() * 0.28;
+            setScrollPx(std::max(0.0, target));
+        }
+    }
     if (canvas_) canvas_->update();
-    if (tick / kBarTicks != oldBar) refreshCaption();
+    if (tick / kBarTicks != oldBar)
+        refreshCaption();
+    else if (timecodeLabel_)
+        timecodeLabel_->setText(timecodeLabelText(playheadTick_, bpm_));
 }
 
 int64_t TimelinePanel::durationTicks() const {
-    int64_t duration = kBarTicks * 4; // always show at least 4 bars
+    int64_t duration = kBarTicks * 4;
     for (const core::Placement& placement : placements_)
         duration = std::max(duration, placement.endTick());
     return duration;
@@ -978,14 +1405,49 @@ void TimelinePanel::setSelectedRow(int row) {
 
 void TimelinePanel::setZoom(double pxPerTick) {
     pxPerTick_ = std::clamp(pxPerTick, 0.004, 0.35);
+    updateScrollRange();
     if (canvas_) canvas_->update();
     refreshCaption();
+}
+
+void TimelinePanel::setZoomAt(double pxPerTick, int64_t anchorTick, double anchorX) {
+    pxPerTick_ = std::clamp(pxPerTick, 0.004, 0.35);
+    scrollPx_ = std::max(0.0, kGutterWidth + static_cast<double>(anchorTick) * pxPerTick_ - anchorX);
+    updateScrollRange();
+    if (canvas_) canvas_->update();
+    refreshCaption();
+}
+
+void TimelinePanel::updateScrollRange() {
+    if (!canvas_ || !hScroll_) return;
+    const double content = static_cast<double>(durationTicks()) * pxPerTick_ + 96.0;
+    const int viewport = std::max(1, canvas_->width() - kGutterWidth);
+    const int maxScroll = std::max(0, static_cast<int>(std::ceil(content - viewport)));
+    scrollPx_ = std::clamp(scrollPx_, 0.0, static_cast<double>(maxScroll));
+    const QSignalBlocker block(hScroll_);
+    hScroll_->setRange(0, maxScroll);
+    hScroll_->setPageStep(viewport);
+    hScroll_->setSingleStep(48);
+    hScroll_->setValue(static_cast<int>(std::lround(scrollPx_)));
+    hScroll_->setVisible(maxScroll > 0);
+}
+
+void TimelinePanel::setScrollPx(double px) {
+    double maxScroll = 0.0;
+    if (hScroll_) maxScroll = static_cast<double>(hScroll_->maximum());
+    scrollPx_ = std::clamp(px, 0.0, maxScroll);
+    if (hScroll_) {
+        const QSignalBlocker block(hScroll_);
+        hScroll_->setValue(static_cast<int>(std::lround(scrollPx_)));
+    }
+    if (canvas_) canvas_->update();
 }
 
 void TimelinePanel::fitToWidth() {
     if (!canvas_) return;
     const double available =
-        std::max(120.0, static_cast<double>(canvas_->width() - kGutterWidth - 16));
+        std::max(120.0, static_cast<double>(canvas_->width() - kGutterWidth - 24));
+    scrollPx_ = 0.0;
     setZoom(available / static_cast<double>(durationTicks()));
 }
 
@@ -1109,7 +1571,7 @@ void TimelinePanel::emitEdit(TimelineEditRequest request) {
     if (onEdit) onEdit(request);
 }
 
-void TimelinePanel::addMarker() { 
+void TimelinePanel::addMarker() {
     TimelineEditRequest request;
     request.action = TimelineEditAction::AddMarker;
     request.tick = snapValue(playheadTick_);
@@ -1187,16 +1649,18 @@ void TimelinePanel::nudgeSelected(int64_t deltaTicks) {
 }
 
 void TimelinePanel::refreshCaption() {
+    if (timecodeLabel_)
+        timecodeLabel_->setText(timecodeLabelText(playheadTick_, bpm_));
     if (!caption_) return;
     QString state = playing_ ? QStringLiteral("Play") : QStringLiteral("Stop");
-    if (razorMode_) state += QStringLiteral(" · Razor");
+    state += razorMode_ ? QStringLiteral(" · Razor") : QStringLiteral(" · Select");
     if (!snapEnabled_) state += QStringLiteral(" · Snap off");
     if (loop_.enabled) state += QStringLiteral(" · Loop");
-    caption_->setText(QStringLiteral("Timeline — %1 placement(s) · bar %2 · %3 · %4")
-                          .arg(placements_.size())
-                          .arg(playheadTick_ / kBarTicks + 1)
-                          .arg(static_cast<int>(std::llround(pxPerTick_ * 1000.0)))
-                          .arg(state));
+    if (!selectedIds_.empty())
+        state += QStringLiteral(" · %1 selected").arg(selectedIds_.size());
+    const int64_t bar = playheadTick_ / kBarTicks + 1;
+    const int64_t beat = (playheadTick_ % kBarTicks) / kBeatTicks + 1;
+    caption_->setText(QStringLiteral("Bar %1 · Beat %2 · %3").arg(bar).arg(beat).arg(state));
 }
 
 } // namespace rona::ui
