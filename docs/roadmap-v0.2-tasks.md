@@ -795,3 +795,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Started/Seeked, phase-lock ke `ctx.localBeat`), dipilih via `ClipRuntimePlan.lanes`;
   command `timeline.lanes` untuk daftar provider/active placements. Versi tetap 0.2.10;
   suite **9505 assertions / 225 test cases**, `ctest` 2/2, release smoke lulus.
+
+- **v0.3 Timeline P2 Stop All Layers (29 Des, di atas 0.2.10):** `globalTransportStop()`
+  menghentikan Timeline playback/placements, reset `PlacementRuntimeService`/lane,
+  `TransportArbiter::resetOverrides()` (lock tetap), reset field placement di LayerRuntime;
+  tombol Stop Layer Control lewat command `timeline.stop_all_layers` (MCP tersedia). Versi
+  tetap 0.2.10; suite **9507 assertions / 225 test cases**, `ctest` 2/2, release smoke lulus.

@@ -86,6 +86,8 @@ dan `describe()` untuk katalog JSON.
 
 Command yang sudah terdaftar di host:
 - `timeline.transport.play|stop|toggle|seek`
+- `timeline.stop_all_layers` (Stop Timeline + semua Session layer/preview, clear override;
+  lock layer tetap)
 - `timeline.focus.toggle|set`
 - `timeline.edit.move|trim_start|trim_end|split|duplicate|delete|nudge`
 - `timeline.marker.add`
@@ -140,7 +142,7 @@ timelineCommands_.registerCommand(std::move(spec));
 ## 4. Baseline verifikasi bersama
 
 Baseline saat ini (commit setelah P1/P2 + fondasi kolaborasi):
-- `rona-tests`: **9505 assertions / 225 test cases**.
+- `rona-tests`: **9507 assertions / 225 test cases**.
 - `ctest`: **2/2** (termasuk `framework-boundaries`).
 - Release smoke Windows lulus; Mac menjalankan `./scripts/ci-local-macos.sh`.
 - Versi tetap **0.2.10 beku**; jangan bump versi/tag/GitHub Release sampai v0.3.0

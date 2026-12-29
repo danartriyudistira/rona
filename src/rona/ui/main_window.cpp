@@ -2802,7 +2802,10 @@ void MainWindow::buildUi() {
     bar->addWidget(transportStop);
     connect(transportPlay, &QToolButton::clicked, this, [this] { globalTransportPlay(); });
     connect(transportPause, &QToolButton::clicked, this, [this] { globalTransportPause(); });
-    connect(transportStop, &QToolButton::clicked, this, [this] { globalTransportStop(); });
+    connect(transportStop, &QToolButton::clicked, this, [this] {
+        std::string error;
+        executeTimelineCommand("timeline.stop_all_layers", "{}", nullptr, &error);
+    });
 
     bpmBox_ = new QDoubleSpinBox(this);
     bpmBox_->setRange(20.0, 300.0);
@@ -17203,6 +17206,24 @@ void MainWindow::registerTimelineCommands() {
     }
     {
         core::TimelineCommandSpec spec;
+        spec.id = "timeline.stop_all_layers";
+        spec.label = "Stop All Layers";
+        spec.category = "transport";
+        spec.shortcut = "Stop";
+        spec.description =
+            "Stop Timeline playback/placements plus every Session layer and preview, clearing overrides";
+        spec.handler = [this](const core::json&) {
+            globalTransportStop();
+            core::TimelineCommandResult result;
+            result.ok = true;
+            result.data = {{"playing", timelinePlayback_.playing()},
+                           {"activePlacements", placementRuntime_.activeCount()}};
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
         spec.id = "timeline.transport.seek";
         spec.label = "Timeline Seek";
         spec.category = "transport";
@@ -24536,6 +24557,12 @@ void MainWindow::globalTransportPause() {
 }
 
 void MainWindow::globalTransportStop() {
+    // P2 "Stop All Layers": unlike Timeline stop (which preserves live Session overrides),
+    // this stops Timeline playback/placements, releases lanes and clears ownership overrides.
+    if (timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty())
+        timelineStop();
+    placementRuntime_.reset();
+    transportArbiter_.resetOverrides();
     transportPaused_ = false;
     render::AudioEngine::instance().setTransportPaused(false);
     bool hadClip = false;
@@ -24547,7 +24574,7 @@ void MainWindow::globalTransportStop() {
         if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
         for (size_t l = 0; l < mix_.layers.size(); ++l) {
             auto& rt = mix_.layers[l];
-            if (rt.active) hadClip = true;
+            if (rt.active || rt.placement_id != 0) hadClip = true;
             if (l < comp_.layers.size()) {
                 if (const core::Clip* activeClip = render::activeClipFor(comp_, rt, l)) {
                     render::queueSilenceClip(activeClip->id);
@@ -24557,6 +24584,10 @@ void MainWindow::globalTransportStop() {
             rt.active.reset();
             rt.active_deck = render::kNoActiveDeck;
             rt.clip_id = 0;
+            rt.placement_id = 0;
+            rt.placement_clip_start_tick = 0;
+            rt.placement_seek_serial = 0;
+            rt.placement_loop = false;
             rt.instance_key = 0;
             rt.generation++;
             rt.queued.reset();

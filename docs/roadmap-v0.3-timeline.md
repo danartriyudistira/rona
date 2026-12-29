@@ -742,6 +742,13 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   `timeline.lanes` melaporkan provider terdaftar + jumlah placement aktif. Test suite
   **9505 assertions / 225 test cases**, `ctest` 2/2, release smoke lulus.
 
+- **P2 sisa: Stop All Layers (29 Des):** `globalTransportStop()` kini menghentikan Timeline
+  playback/placements lebih dulu, me-reset `PlacementRuntimeService`/lane, dan
+  membersihkan ownership override lewat `TransportArbiter::resetOverrides()` (lock layer
+  tetap); `LayerRuntime` juga me-reset field placement. Tombol Stop Layer Control dan
+  command/MCP baru `timeline.stop_all_layers` memakai jalur yang sama. Test suite **9507
+  assertions / 225 test cases**, `ctest` 2/2, release smoke lulus.
+
 - **Belum (lanjutan P1-P4):** provider `ClipLane` engine nyata di host (refactor
   `syncAudioEngine()`/`enforceUiTransport()`), bridge Node Editor ke command registry,
   multi-timeline page/tab, autosave/recovery Timeline khusus, dan finalisasi rilis v0.3.0.

@@ -2556,6 +2556,10 @@ TEST_CASE("Transport arbiter guards Session triggers in Timeline Armed focus") {
     // Editing while timeline playing is blocked.
     CHECK_FALSE(arbiter.canEditTimeline(true));
     CHECK(arbiter.canEditTimeline(false));
+    // Stop All Layers clears Timeline/SessionOverride ownership but preserves locks.
+    arbiter.resetOverrides();
+    CHECK(arbiter.owner(10) == LayerOwner::SessionLive);
+    CHECK(arbiter.owner(20) == LayerOwner::Locked);
     arbiter.setFocus(TransportFocus::SessionLive);
     CHECK(arbiter.canSessionLaunch(10, false));
 }

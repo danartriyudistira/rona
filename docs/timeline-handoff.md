@@ -37,7 +37,7 @@ Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push 
   Timeline lengkap dan disetujui.
 - UI Timeline tampil default (`kTimelineFeatureEnabled = true`), `RONA_TIMELINE_UI=0`
   menyembunyikannya. Jalankan build repo, bukan app v0.2.10 terinstal.
-- `rona-tests`: **9505 assertions / 225 test cases lulus**.
+- `rona-tests`: **9507 assertions / 225 test cases lulus**.
 - `ctest`: **2/2 lulus** (termasuk `framework-boundaries`).
 - Release smoke Windows + theme/update/cook smokes lulus.
 - Working tree bersih; file user-local tidak di-commit: `AGENTS.md`, `DESIGN.md`,
@@ -136,6 +136,11 @@ Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push 
   lain (`media.video`, `media.audio`, `graph.*`, `generic.visual`) tinggal didaftarkan di
   modul engine/nodes lewat `ClipLaneRegistry`.
 
+### Stop All Layers (commit terbaru)
+- `globalTransportStop()` = Stop All Layers: menghentikan Timeline playback/placements,
+  reset `PlacementRuntimeService`/lane, `TransportArbiter::resetOverrides()` (lock layer
+  dipertahankan), reset field placement di `LayerRuntime`; tombol Stop Layer Control dan
+  command/MCP `timeline.stop_all_layers` memakai jalur ini.
 ### Dokumen riset/rencana
 - `docs/timeline-workflow-research.md` — riset lengkap 6 topik + prinsip modular Node
   Editor (`ClipRuntimePlan`, `ClipLane`, `TransportContext`, command registry), P0–P4,
@@ -150,7 +155,7 @@ Dari root repo (butuh Xcode CLT, Qt, OBS sudah di-bootstrap sesuai `docs/macos-p
 ```bash
 ./scripts/bootstrap-macos.sh          # sekali saja bila vendor belum ada
 ./scripts/build-macos.sh Release      # atau Debug; binary build/bin/rona*
-./scripts/test-macos.sh               # Catch2 tests (harus >= 9505 assertions / 225 cases)
+./scripts/test-macos.sh               # Catch2 tests (harus >= 9507 assertions / 225 cases)
 ctest --test-dir build --output-on-failure   # 2/2 termasuk framework-boundaries
 ./scripts/ci-local-macos.sh           # build + tests + semua smoke (OBS/theme/cook/update)
 ```
