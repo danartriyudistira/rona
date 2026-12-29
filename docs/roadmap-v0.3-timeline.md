@@ -459,6 +459,9 @@ Semua butir di bawah adalah **default yang dipakai kecuali diubah eksplisit di
 - `docs/timeline-framework-research.md` — riset framework & referensi untuk Timeline
   (FrameTrellis, LMMS, Kdenlive, Shotcut, OpenTimelineIO, MLT, Tracktion, FilmCraft, dll)
 - `docs/timeline-ux-vision.md` — arah UX Timeline: familiar untuk creator, pembeda RONA
+- `docs/timeline-workflow-research.md` — riset & rencana workflow Timeline editor
+  (clip control, transport focus/override, layer lock clip, seek tanpa retrigger,
+  multi-timeline page/tab) beserta mitigasi dan tahapan implementasi
 - `src/rona/domain/model.h` (`Composition`, `Layer`, `Clip`, `Deck`, `Column`)
 - `src/syntetika/core/transport_clock.h`, `src/syntetika/media/clip_runtime.h`
 - `src/rona/engine/audio_engine.h`, `src/rona/engine/mix_state.h`
