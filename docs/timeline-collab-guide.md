@@ -179,4 +179,5 @@ Aturan sinkronisasi:
 3. **Node Editor → command registry**: hubungkan aksi Node Editor/Clip panel ke command
    Timeline yang sama; ClipGraph tetap source of truth edit clip.
 4. **P2 sisa kecil**: tombol “Stop All Layers”, UI lock layer, badge ownership per layer.
-5. **P4**: user guide, benchmark performa
+5. **P4**: user guide, benchmark performa, acceptance v0.3.0, baru bump/rilis setelah
+   approval bersama.
