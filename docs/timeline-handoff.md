@@ -1,11 +1,11 @@
-# Handoff Mac — Pengembangan Timeline RONA
+# Handoff & Rencana Lanjutan Mac — Pengembangan Timeline RONA
 
-Status akhir sesi Windows: 29 Des 2026. Dokumen ini untuk melanjutkan pekerjaan di Mac
-tanpa kehilangan konteks.
+Status: 29 Des 2026. Dokumen ini adalah sumber rencana kerja bersama Windows-Mac agar
+pekerjaan bisa dilanjutkan tim Mac tanpa kehilangan konteks.
 
 ## 1. Sinkronisasi repo di Mac
 
-`main` dan `macos` di origin berisi commit yang sama sampai handoff ini:
+`main` dan `macos` di origin sudah sinkron sampai commit handoff ini:
 
 ```bash
 git fetch origin
@@ -15,136 +15,109 @@ git pull --ff-only origin macos
 # git reset --hard origin/macos
 ```
 
-Commit penting terakhir di `origin/macos`:
+Commit penting terakhir di `origin/macos` / `origin/main` (urut lama -> baru):
 
-- `a25a772` — Timeline P2: soft transport focus + `TransportArbiter` (+ tombol Arm).
-- `dc84480` — Docs: catat implementasi P1.
-- `ff4a34f` — Timeline P1: seek tanpa retrigger, layer lock clip, `ClipRuntimePlan`.
-- `30c3c39` — Docs: integrasi modular Node Editor ke rencana workflow.
-- `e39a00d` — Docs: riset workflow & mitigasi Timeline.
-- `eaa8ee2` — UI Timeline gaya FilmCraft (timecode, tool Select/Razor/Snap/Loop, track
-  header, ruler, marker, context menu, scroll horizontal).
-- `7dc4b7a` — Preview blok clip: thumbnail asli + overlay waveform/MIDI.
-- `673ef62` — Panel editing M3/M4 + undo integration.
-- `45c1cc9` — `kTimelineFeatureEnabled = true` (trial) + dock di-raise saat startup.
-- `39680f4` — Docs set count setelah M2; `0e9b6eb` Freeze/Cook HAP Alpha.
-
-Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push bersama.
+- `a25a772` — P2 awal: soft transport focus + `TransportArbiter` + tombol Arm.
+- `ff4a34f` — P1: seek tanpa retrigger, layer lock clip, `ClipRuntimePlan`.
+- `543257d` — Fondasi kolaborasi: `ClipLane`/`PlacementRuntimeService`,
+  `ClipLaneSpec`, `TimelineCommandRegistry`, MCP `timeline.command`/`timeline.commands`,
+  `docs/timeline-collab-guide.md`. (`dbc2eb4` handoff Mac sebelumnya.)
+- `88ff708` — P3 core: model `TimelinePage` multi-page, serialisasi additive
+  `timelinePages`/`activeTimelineId`, repair, undo, command `timeline.page.*`.
+- `d90898c` — Docs sinkronisasi collab guide.
+- `57d4557` — P3 page switching: `TimelinePlayback` multi-page, switch immediate/
+  quantized bar/loop boundary, `PageSwitched`, tab strip panel.
+- `88cf19e` — P3 polish: `renameTimelinePage` + `timeline.page.rename`, context menu tab,
+  badge pending switch, Add/drop lewat command `timeline.clip.add`.
+- `74d7762` — Provider `ClipLane` nyata pertama: `midi.clip` ->
+  `AudioEngine::seekLayerClipBeat`, command `timeline.lanes`.
+- `f1804e8` — P2 sisa: **Stop All Layers** (`globalTransportStop()` menghentikan Timeline
+  + reset placement/lane/override), command `timeline.stop_all_layers`.
 
 ## 2. Kondisi hasil terakhir (Windows)
 
 - Versi metadata tetap **0.2.10 beku** — jangan bump versi/tag/GitHub Release sampai
-  Timeline lengkap dan disetujui.
-- UI Timeline tampil default (`kTimelineFeatureEnabled = true`), `RONA_TIMELINE_UI=0`
+  Timeline lengkap dan disetujui bersama.
+- UI Timeline tampil default (`kTimelineFeatureEnabled = true`); `RONA_TIMELINE_UI=0`
   menyembunyikannya. Jalankan build repo, bukan app v0.2.10 terinstal.
 - `rona-tests`: **9507 assertions / 225 test cases lulus**.
 - `ctest`: **2/2 lulus** (termasuk `framework-boundaries`).
 - Release smoke Windows + theme/update/cook smokes lulus.
 - Working tree bersih; file user-local tidak di-commit: `AGENTS.md`, `DESIGN.md`,
-  `Project/`, `media/audio/` (di Mac tetap biarkan untracked / sesuaikan lokal).
+  `Project/`, `media/audio/` (di Mac biarkan untracked / sesuaikan lokal).
 
 ## 3. Yang sudah diimplementasikan
 
-### Timeline M2/M3/M4
+### Timeline M2/M3/M4 (garis besar)
 - `TimelinePlayback` (SongClock + TimelinePlayer): play/pause/stop/seek/loop/override,
-  scrub (`beginScrub/scrubTo/endScrub`), event `Started/Stopped/Seeked/Looped` + `clipTick`.
-- Offset `offsetTick`/seek → `placement_clip_start_tick`, mapping `timelineTicksToSeconds`.
-- Boundary sample-accurate via `TransportScheduler` (`TimelineStart/TimelineStop`).
-- Loop-extend placement (`LayerRuntime.placement_loop`, `timelineEffectivePlayMode`).
-- Panel editing lengkap: multi-select, move horizontal, trim head/tail + loop-extend,
-  razor/split, duplicate, delete, nudge, snap, marker, loop region, undo 1 gestur = 1 step,
-  panel refresh setelah undo/redo.
-- Preview blok: thumbnail asli clip (tile filmstrip), overlay waveform dari
-  `AudioEngine::waveformPeaks()` (background decode/peaks cache), overlay note MIDI asli.
-- UI gaya FilmCraft: timecode besar, toolbar Select/Razor/Snap/Loop/Marker/Split/Dup/Del/
-  zoom/Add, track header + badge AV, ruler bar+detik, marker pin, loop bar, playhead
-  pentagon, context menu, snap guide, horizontal scrollbar, zoom di cursor.
+  scrub, event `Started/Stopped/Seeked/Looped/PageSwitched` + `clipTick`.
+- Boundary sample-accurate via `TransportScheduler`, loop-extend placement
+  (`TimelineRuntime.placement_loop` / `timelineEffectivePlayMode`).
+- Panel editing lengkap: multi-select, move horizontal, trim head/tail + loop-extend, razor,
+  split, duplicate, delete, nudge, snap, marker, loop region, undo 1 gestur = 1 step.
+- Preview blok: thumbnail asli + overlay waveform `AudioEngine::waveformPeaks()` + overlay
+  MIDI asli; klasifikasi lewat `ClipRuntimePlan`.
+- UI gaya FilmCraft: timecode, toolbar, track header, ruler bar+detik, marker, loop bar,
+  playhead, context menu, snap guide, scroll horizontal, zoom di cursor.
 
-### P1 workflow (commit `ff4a34f`)
-- **Seek tanpa retrigger:** `TimelinePlaybackEvent::Kind::Seeked`; `TimelinePlayer::seek`
-  mengeluarkan `Started` hanya untuk placement baru, `Seeked` untuk placement yang tetap
-  aktif. Runtime: `LayerRuntime.placement_seek_serial`,
-  `AudioClipSpec.seekSerial` (AudioEngine seek voice/stretcher in-place),
-  `TransportRuntime.needTimelineSeek` untuk OBS native video (set_time +
-  pertahankan paused/playing), `VideoSync.timelineSeekSerial` untuk engine video.
-- **Layer lock:** `core::clipAllowedOnLayer()` (di `timeline.{h,cpp}`), validasi
-  `validateTimeline` menolak placement lintas layer; `addClipToTimeline`, drop Session,
-  Add at Playhead, `onTimelineEdit(Move)` dan drag panel dibatasi layer asal. Pool-only
-  clip tanpa slot masih fleksibel sampai di-assign.
-- **Modular capability:** `core::ClipRuntimePlan` di
-  `src/rona/domain/clip_runtime_plan.{h,cpp}` (capability visual/audio/midi/preview/
-  transport via adapter ClipGraph/NodeRegistry). Panel Timeline memakai plan ini untuk
-  preview, bukan deteksi ekstensi/source id lokal.
+### P1 workflow
+- **Seek tanpa retrigger:** `Seeked` + `clipTick`; `LayerRuntime.placement_seek_serial`,
+  `AudioClipSpec.seekSerial`, `TransportRuntime.needTimelineSeek` (OBS native video),
+  `VideoSync.timelineSeekSerial` (engine video).
+- **Layer lock:** `clipAllowedOnLayer()`; validasi `validateTimeline` menolak placement
+  lintas layer; add/drop/move UI dibatasi layer pemilik.
+- **Modular capability:** `ClipRuntimePlan` (`clip_runtime_plan.{h,cpp}`) dengan
+  `ClipLaneSpec { laneId, provider, capability }` + `clipPlanPreviewKind()`.
 
-### P2 workflow (commit `a25a772`)
-- `core::TransportArbiter` di `src/rona/domain/transport_arbiter.h` (headless, header-only):
-  `TransportFocus { SessionLive, TimelineArmed }`, `LayerOwner { SessionLive, Timeline,
-  SessionOverride, Locked }`, permission + transisi start/stop/seek, lock layer,
-  `canEditTimeline`.
-- UI: tombol **Arm** di toolbar Timeline + status Armed/Live di caption panel.
-- Semua jalur trigger Session (`trigger`, `launchColumn`, `triggerCells`) lewat arbiter:
-  saat Armed, layer Timeline-owned butuh **Alt+klik** untuk Override; locked selalu tolak.
-- Stop Timeline mempertahankan Session override yang sudah live; seek/scrub membersihkan
-  bookkeeping override; edit struktural Timeline saat playing ditolak dengan notice.
+### P2 workflow
+- `TransportArbiter` (`transport_arbiter.h`): fokus `SessionLive`/`TimelineArmed`,
+  `LayerOwner { SessionLive, Timeline, SessionOverride, Locked }`, override `Alt+klik`,
+  lock layer, edit lock saat playing.
+- Tombol **Arm** + status Armed/Live di panel; semua jalur trigger Session
+  (`trigger`, `launchColumn`, `triggerCells`) lewat arbiter.
+- **Stop Timeline** mempertahankan Session override yang sudah live; **Stop All Layers**
+  (`globalTransportStop` / `timeline.stop_all_layers`) menghentikan Timeline + semua layer,
+  reset `PlacementRuntimeService`, dan `resetOverrides()` (lock tetap).
 
-### Fondasi kolaborasi modular (commit terbaru)
-- `ClipRuntimePlan` memancarkan `ClipLaneSpec { laneId, provider, capability }` dan
-  `clipPlanPreviewKind()`; panel Timeline memakai preview kind dari plan.
-- `core::PlacementRuntimeService` + `ClipLane`/`ClipLaneRegistry` (`placement_runtime.*`)
-  menangani Started/Seeked/Stopped/Looped, lane start/seek/stop tanpa recreate saat seek,
-  `releaseLayer` saat Session takeover; `MainWindow::applyTimelineEventsLocked()` sudah
-  memakai service ini.
-- `core::TimelineCommandRegistry` (`timeline_commands.*`) + `MainWindow::executeTimelineCommand`:
-  aksi Timeline UI/Node Editor/MCP satu pintu; MCP punya `timeline.commands` dan
-  `timeline.command` (`id` + `params`).
-- Panduan kerja bersama Windows-Mac + resep menambah tipe node/command:
-  `docs/timeline-collab-guide.md`.
+### Fondasi modular & command registry
+- `PlacementRuntimeService` + `ClipLane`/`ClipLaneRegistry` (`placement_runtime.*`):
+  Started/Seeked/Stopped/Looped/PageSwitched, lane start/seek/stop tanpa recreate saat
+  seek, `releaseLayer` saat Session takeover; dipakai `MainWindow::applyTimelineEventsLocked`.
+- `TimelineCommandRegistry` (`timeline_commands.*`) + `MainWindow::executeTimelineCommand`:
+  UI/MCP satu pintu. MCP: `timeline.commands`, `timeline.command` (`id` + `params`).
+- Command terdaftar: `timeline.transport.play|stop|toggle|seek`,
+  `timeline.stop_all_layers`, `timeline.focus.toggle|set`,
+  `timeline.edit.move|trim_start|trim_end|split|duplicate|delete|nudge`,
+  `timeline.marker.add`, `timeline.loop.toggle|set`, `timeline.clip.add`,
+  `timeline.page.list|add|duplicate|remove|rename|switch|move`, `timeline.lanes`.
+- Provider `ClipLane` nyata: `src/rona/engine/timeline_lanes.{h,cpp}` mendaftarkan
+  `midi.clip` -> `AudioEngine::seekLayerClipBeat(layer, ctx.localBeat)` pada Started/Seeked.
 
-### Multi-timeline core (commit terbaru)
-- `TimelinePage` + `Composition.timeline_pages`/`active_timeline_id` dengan mirror
-  `Composition.timeline`; helper migrate/switch/add/duplicate/remove/move/validate/repair
-  di `timeline.{h,cpp}`; serialisasi additive v3 `timelinePages`/`activeTimelineId`
-  (proyek satu page lama tetap hanya `timeline`); undo snapshot menyimpan pages.
-- MCP/command registry: `timeline.page.list|add|duplicate|remove|switch|move`
-  (mutasi ditolak saat Timeline playing sampai switch quantized ada).
-- `MainWindow` meng-commit mirror ke page aktif setelah edit Timeline dan membandingkan
-  `active_timeline_id` saat konfigurasi playback, jadi switch page stopped memuat page
-  baru di play berikutnya.
+### P3 multi-timeline page
+- Model `TimelinePage { id, name, color, timeline }` + `Composition.timeline_pages` /
+  `active_timeline_id` dengan mirror `Composition.timeline`.
+- Helper: `findTimelinePage`, `activeTimelinePage`, `activeTimeline`,
+  `commitActiveTimeline`, `syncActiveTimeline`, `ensureTimelinePages`,
+  `validateTimelinePages`, `repairTimelinePages`, `setActiveTimelinePage`,
+  `addTimelinePage`, `duplicateTimelinePage`, `removeTimelinePage`, `moveTimelinePage`,
+  `renameTimelinePage`.
+- Serialisasi additive v3 `timelinePages`/`activeTimelineId` (proyek satu page lama tetap
+  hanya `timeline`); repair lintas page; undo snapshot menyimpan pages + active id.
+- `TimelinePlayback` multi-page: `pageId()`, `hasPage()`, `pageIds()`,
+  `requestPageSwitch(pageId, quantized)`, `switchPage`; switch stopped/immediate/quantized
+  di bar berikutnya atau loop end page lama; `PageSwitched` event; `Stopped` old +
+  `Started` new; `stop/seek/scrubTo` membatalkan pending switch.
+- Panel Timeline: tab strip page (`+ Page`, `Dup`, `Del`, klik tab, context menu
+  Rename/Duplicate/Move Left/Move Right/Remove, shortcut `Ctrl/Cmd+PageUp/PageDown`),
+  caption badge `Switch queued: <page> @ Bar N`.
+- `timeline.page.switch` menerima `quantized` (default mengikuti `launch_quantise`);
+  mutasi add/remove/duplicate/rename ditolak saat Timeline playing.
 
-### P3 page switch + tab strip (commit terbaru)
-- `TimelinePlayback` memuat semua `TimelinePage` (via `configure`), punya `pageId()`,
-  `hasPage()`, `pageIds()`, `requestPageSwitch(pageId, quantized)` dan `switchPage`.
-  `PageSwitched` event membawa `fromPageId/toPageId/newPageTick/quantized`; switch playing
-  quantized berhenti di bar berikutnya / loop end page lama, lalu `Stopped` old + `Started`
-  new. `stop/seek/scrubTo` membatalkan pending switch.
-- `PlacementRuntimeService`/`PlacementRuntimeChange` punya `PageSwitched` + `pageId` di
-  `TransportContext`; `MainWindow` menerapkan page switch (page aktif + config bookkeeping)
-  dan siapkan `timeline.page.switch` dengan param `quantized` + status pending.
-- Panel Timeline punya tab strip page (`+ Page`, `Dup`, `Del`, klik tab,
-  `Ctrl/Cmd+PageUp/PageDown`) yang memanggil command `timeline.page.*`.
-
-### P3 page polish (commit terbaru)
-- `renameTimelinePage` + `timeline.page.rename`; context menu page tab (Rename/Duplicate/
-  Move Left/Move Right/Remove), caption badge pending switch; Add at Playhead/drop kini
-  lewat command `timeline.clip.add`.
-### Provider ClipLane nyata (commit terbaru)
-- `src/rona/engine/timeline_lanes.{h,cpp}`: `registerBuiltinTimelineLanes()` dipanggil di
-  constructor host setelah `registerTimelineCommands()`; provider `midi.clip` memanggil
-  `AudioEngine::seekLayerClipBeat(layer, ctx.localBeat)` pada Started/Seeked (tanpa bump
-  generation), jadi MIDI clip Timeline mengikuti posisi placement/seek/scrub.
-- Command `timeline.lanes` mengembalikan daftar provider + jumlah placement aktif; provider
-  lain (`media.video`, `media.audio`, `graph.*`, `generic.visual`) tinggal didaftarkan di
-  modul engine/nodes lewat `ClipLaneRegistry`.
-
-### Stop All Layers (commit terbaru)
-- `globalTransportStop()` = Stop All Layers: menghentikan Timeline playback/placements,
-  reset `PlacementRuntimeService`/lane, `TransportArbiter::resetOverrides()` (lock layer
-  dipertahankan), reset field placement di `LayerRuntime`; tombol Stop Layer Control dan
-  command/MCP `timeline.stop_all_layers` memakai jalur ini.
-### Dokumen riset/rencana
-- `docs/timeline-workflow-research.md` — riset lengkap 6 topik + prinsip modular Node
-  Editor (`ClipRuntimePlan`, `ClipLane`, `TransportContext`, command registry), P0–P4,
-  risiko, keputusan.
+### Dokumen
+- `docs/timeline-workflow-research.md` — riset 6 topik + prinsip modular Node Editor,
+  P0-P4, risiko, keputusan.
+- `docs/timeline-collab-guide.md` — peta lapisan, resep menambah tipe node/command,
+  pembagian kerja Windows-Mac, aturan sinkronisasi.
 - `docs/roadmap-v0.3-timeline.md` §14 — status implementasi.
 - `docs/roadmap-v0.2-tasks.md` — changelog kronologis + test count.
 
@@ -160,59 +133,105 @@ ctest --test-dir build --output-on-failure   # 2/2 termasuk framework-boundaries
 ./scripts/ci-local-macos.sh           # build + tests + semua smoke (OBS/theme/cook/update)
 ```
 
-Checklist validasi khusus perubahan Windows terakhir di Mac:
-- **AudioEngine `seekSerial` / `waveformPeaks`:** uji scrub/seek Timeline pada media audio/video;
-  pastikan tidak retrigger/restart decoder dan waveform overlay muncul setelah decode.
-- **Video OBS native `needTimelineSeek`:** jalur ini memakai `obs_source_media_set_time`;
-  uji seek/scrub video non-engine di Timeline Mac.
-- **Video engine (`VideoSync.timelineSeekSerial`):** uji seek rona_media / ClipGraph video.
-- **TransportArbiter/Alt+klik:** Mac memakai `QGuiApplication::queryKeyboardModifiers()`,
-  Alt = Option; uji trigger cell/kolom Armed vs `Alt+klik` override.
-- **Layer lock:** drag clip Session ke layer lain harus ditolak di Mac juga.
-- **Smoke:** `RONA_TIMELINE_UI=0` menyembunyikan Timeline; default menampilkan dock Timeline.
+Checklist validasi perubahan Windows terakhir di Mac:
+- **AudioEngine `seekSerial` / `waveformPeaks`:** scrub/seek Timeline media audio/video;
+  tidak retrigger/restart decoder; waveform overlay muncul setelah decode.
+- **OBS native video `needTimelineSeek`:** seek/scrub video non-engine di Timeline.
+- **Engine video `VideoSync.timelineSeekSerial`:** seek `rona_media` / ClipGraph video.
+- **MIDI lane `midi.clip`:** Timeline seek/scrub clip MIDI; `AudioEngine::seekLayerClipBeat`
+  harus memindahkan playhead tanpa restart; cek `timeline.lanes` lewat MCP menampilkan
+  provider `midi.clip`.
+- **TransportArbiter / Alt+klik:** Mac Option = Alt; trigger cell/kolom Armed vs
+  `Alt+klik` override; lock layer menolak override.
+- **Layer lock:** drag clip Session ke layer lain ditolak.
+- **Page tabs:** `+ Page`, rename lewat context menu, duplicate/remove, `Ctrl/Cmd+PageUp/
+  Down`; switch page saat stopped/immediate/quantized; caption badge pending switch;
+  save/load proyek multi-page; undo/redo kembali ke page semula.
+- **Stop All Layers:** tombol Stop Layer Control menghentikan Timeline + Session + preview,
+  override dibersihkan, lock layer tetap.
+- **Smoke:** `RONA_TIMELINE_UI=0` menyembunyikan Timeline; default menampilkan dock.
 
-## 5. Langkah berikutnya (urutan disarankan)
+## 5. Rencana lanjutan (checklist untuk tim Mac)
 
-1. **Lengkapi lane provider nyata di host** (paling relevan untuk "jangan hardcode"):
-   - `midi.clip` sudah nyata (`timeline_lanes.cpp` -> `AudioEngine::seekLayerClipBeat`);
-     lanjutkan provider untuk `media.video`, `graph.visual`, `generic.visual`, `media.audio`,
-     `graph.audio` di layer engine/nodes.
-   - Pindahkan cabang `MainWindow::syncAudioEngine()` / `enforceUiTransport()` ke provider
-     lane bertahap tanpa mengubah perilaku seek/scrub/loop yang sudah lulus.
-   - `PlacementRuntimeService` + `ClipRuntimePlan` sudah dipakai untuk transisi placement
-     dan preview; perluas test compiler/lane per tipe clip.
-2. **CommandRegistry bersama** - fondasi sudah ada (`TimelineCommandRegistry` + MCP
-   `timeline.command`/`timeline.commands`); lanjutkan:
-   - Bridge aksi Node Editor/Clip panel ke `MainWindow::executeTimelineCommand`.
-   - Tambahkan command `timeline.page.*` bersama P3; ClipGraph tetap source of truth.
-3. **P3 multi-timeline page/tab (hampir lengkap; sisa polish):**
-   - Rename page + reorder via drag/command sudah ada helper (`moveTimelinePage`); tambah
-     dialog rename bila perlu; simpan posisi playhead per page; undo entry membawa page id
-     dan restore mengaktifkan page (saat ini snapshot sudah menyimpan pages + active id).
-   - Tampilkan badge "Page switch queued - bar N" di panel saat pending switch.
-4. **P4 polish & rilis:** migrasi tipe legacy ke ClipGraph/provider, dokumentasi user-guide,
-   performance/benchmark seek/scrub, acceptance v0.3.0, baru kemudian bump/rilis setelah
-   approval bersama. Jangan ubah versi 0.2.10 selama pengembangan.
+Urutan disarankan; kerjakan satu paket per commit kecil + test + smoke. Update status di
+bagian ini saat selesai agar tim Windows tahu progresnya.
+
+### P1 sisa — provider `ClipLane` nyata & kurangi hardcode host
+- [ ] Provider `media.video` + `media.audio` (engine/OBS native/ClipGraph lanes): daftarkan
+      di `timeline_lanes.cpp` atau modul provider terpisah; test kontrak lane + smoke.
+- [ ] Provider `graph.visual` / `graph.audio` / `generic.visual`: pastikan kebutuhan
+      transport (seek/loop/start) ditangani di lane provider, bukan cabang tipe clip baru
+      di Timeline/MainWindow.
+- [ ] Pindahkan cabang hardcode `MainWindow::syncAudioEngine()` dan
+      `MainWindow::enforceUiTransport()` secara bertahap ke provider. Jangan mengubah
+      perilaku seek/scrub/loop yang sudah lulus; verifikasi dengan `rona-tests`, release
+      smoke, dan uji manual Timeline media/MIDI/node graph.
+- [ ] Perluas test compiler `ClipRuntimePlan` per tipe clip (media/MIDI/generator/3D/HTML/
+      ClipGraph) dan test bahwa plan menghasilkan `lanes[]` yang tepat.
+
+**Exit:** tidak ada cabang `if (sourceId/extension/nodeType)` baru di Timeline/MainWindow;
+provider bisa ditambah modul baru tanpa mengubah Timeline; `midi.clip` + provider media/
+graph lulus test & smoke Windows/Mac.
+
+### P2 sisa kecil — lock UI & badge ownership
+- [ ] Toggle lock layer di UI (panel/layer strip) yang memanggil
+      `TransportArbiter::setLocked(layerId, bool)`; status tersimpan di UI/komposisi jika
+      diperlukan; lock tetap menolak override saat Armed maupun Live.
+- [ ] Badge ownership per layer (`SessionLive/Timeline/SessionOverride/Locked`) di grid/
+      layer strip supaya perilaku Armed/Override transparan.
+- [ ] Audit semua jalur trigger (keyboard, MIDI, OSC, MCP, dashboard) agar lewat
+      `TransportArbiter` (tidak ada jalur langsung ke `mix_.layers`).
+
+### P3 polish multi-timeline
+- [ ] Simpan/restore posisi playhead per page di UI state (`MainWindow`/panel), tanpa
+      mengubah kontrak `TimelinePage` tersimpan.
+- [ ] Reorder tab via drag di panel (helper `moveTimelinePage` + command
+      `timeline.page.move` sudah ada; context menu Move Left/Right sudah ada).
+- [ ] Uji undo/redo lintas page: snapshot sudah membawa `timeline_pages` +
+      `active_timeline_id`; pastikan restore mengaktifkan page yang benar dan panel/playback
+      reconfigure.
+- [ ] (Opsional) cancel pending page switch / aksi “Switch Now”.
+
+### Node Editor & ClipGraph bridge
+- [ ] Hubungkan aksi edit ClipGraph/Node Editor/Clip panel ke adapter/command registry yang
+      sama (`MainWindow::executeTimelineCommand`), ClipGraph tetap source of truth, legacy
+      `Clip` tetap mirror.
+- [ ] Tambah command edit clip/ClipGraph yang dibutuhkan Node Editor/MCP tanpa logika media
+      di UI Timeline.
+- [ ] Test: edit graph memengaruhi semua placement clip + undo.
+
+### P4 polish, user guide & acceptance v0.3.0
+- [ ] Migrasi bertahap tipe clip legacy (generator/3D/HTML/plugin) ke ClipGraph/capability
+      provider; legacy wrapper tetap dimuat sebagai adapter.
+- [ ] User guide: mode/focus Armed/Live, Alt+klik override, layer lock, multi-page page
+      tabs/switch quantized, shortcut, Stop All Layers, cara menambah provider/command.
+- [ ] Performance check: benchmark seek/scrub (tanpa lonjakan xrun/restart), cache plan
+      compiler & waveform peaks; CPU repaint block thumbnail.
+- [ ] Acceptance bersama Windows + Mac; **baru setelah disetujui** bump versi/tag/GitHub
+      Release v0.3.0. Selama pengembangan tetap `0.2.10`.
 
 ## 6. File sentuh utama
 
-- `src/rona/domain/timeline.{h,cpp}` — model/ticks/edit commands/layer ownership.
-- `src/rona/domain/timeline_playback.{h,cpp}` — SongClock, TimelinePlayer (events
-  `Started/Stopped/Seeked/Looped`, `clipTick`), TimelinePlayback transport.
-- `src/rona/domain/clip_runtime_plan.{h,cpp}` — compiler capability modular.
-- `src/rona/domain/transport_arbiter.h` — soft focus/arbiter headless.
-- `src/rona/engine/mix_state.h` — `LayerRuntime` placement fields (`placement_id`,
-  `placement_clip_start_tick`, `placement_seek_serial`, `placement_loop`).
-- `src/rona/engine/audio_engine.{h,cpp}` — `AudioClipSpec.seekSerial`,
-  `requestSeek`/voice seek, `waveformPeaks` + peaks cache.
-- `src/rona/ui/timeline_panel.{h,cpp}` — panel UI + preview/overlay/scrub/edit.
-- `src/rona/ui/main_window.{h,cpp}` — Timeline runtime bridge, arbiter integration,
-  thumbnail push, edit commands, undo.
-- `src/syntetika/core/transport_scheduler.h` — Timeline boundary events.
-- `tests/foundation_test.cpp` — test TimelinePlayback, scheduler, layer lock,
-  ClipRuntimePlan, TransportArbiter.
-- `docs/timeline-workflow-research.md`, `docs/roadmap-v0.3-timeline.md`,
-  `docs/roadmap-v0.2-tasks.md`.
+- `src/rona/domain/timeline.{h,cpp}` — model/ticks/edit commands/layer ownership/pages.
+- `src/rona/domain/timeline_playback.{h,cpp}` — SongClock, TimelinePlayer, TimelinePlayback,
+  multi-page switch (`PageSwitched`).
+- `src/rona/domain/clip_runtime_plan.{h,cpp}` — compiler capability + `ClipLaneSpec`.
+- `src/rona/domain/placement_runtime.{h,cpp}` — `PlacementRuntimeService`, `ClipLane`,
+  `ClipLaneRegistry`, `TransportContext`.
+- `src/rona/domain/timeline_commands.{h,cpp}` — `TimelineCommandRegistry`.
+- `src/rona/domain/transport_arbiter.h` — soft focus/ownership/lock.
+- `src/rona/engine/timeline_lanes.{h,cpp}` — provider `ClipLane` nyata (`midi.clip`).
+- `src/rona/engine/mix_state.h` — `LayerRuntime` placement fields.
+- `src/rona/engine/audio_engine.{h,cpp}` — `AudioClipSpec.seekSerial`, `seekLayerClipBeat`,
+  `waveformPeaks`.
+- `src/rona/ui/timeline_panel.{h,cpp}` — panel UI, preview, tab strip page, context menu.
+- `src/rona/ui/main_window.{h,cpp}` — runtime bridge, arbiter, command handlers, MCP
+  execution entry, page switch apply, Stop All Layers.
+- `src/rona/platform/mcp_server.cpp` — `timeline.commands`, `timeline.command`.
+- `src/syntetika/core/transport_scheduler.h` — boundary Timeline.
+- `tests/foundation_test.cpp` — test Timeline/playback/pages/lanes/arbiter/commands.
+- `docs/timeline-collab-guide.md`, `docs/timeline-workflow-research.md`,
+  `docs/roadmap-v0.3-timeline.md`, `docs/roadmap-v0.2-tasks.md`.
 
 ## 7. Aturan kerja yang harus dijaga
 
@@ -222,6 +241,6 @@ Checklist validasi khusus perubahan Windows terakhir di Mac:
   kelas UI/forbidden dependency.
 - Semua warna UI lewat `token()/themedColor()/themedCss()`; ikuti `DESIGN.md`.
 - Satu gestur edit Timeline = satu undo step (`commitUndo(true)`).
-- Sebelum push: fetch/rebase karena tim Mac rutin push; push ke `main` dan `main:macos`
-  (atau merge `main` ke `macos`) agar dua branch sinkron.
+- Sebelum push: `git fetch origin`, rebase/merge, push ke `main` dan `main:macos` agar dua
+  branch sinkron.
 - Jangan bump `CMakeLists`/version/tag/GitHub Release sampai approval v0.3.0.
