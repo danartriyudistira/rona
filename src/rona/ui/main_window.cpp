@@ -7721,39 +7721,96 @@ void MainWindow::updateEdgeIndicators() {
 
 void MainWindow::syncSessionControllerLocked() {
     const int n = static_cast<int>(comp_.layers.size());
-    {
-        std::vector<uint64_t> layerIds;
-        layerIds.reserve(comp_.layers.size());
-        for (const core::Layer& layer : comp_.layers) layerIds.push_back(layer.id);
-        transportArbiter_.configure(layerIds);
+    bool layerIdsChanged = sessionConfiguredLayerIds_.size() != comp_.layers.size();
+    if (!layerIdsChanged) {
+        for (int l = 0; l < n; ++l) {
+            if (sessionConfiguredLayerIds_[static_cast<size_t>(l)] !=
+                comp_.layers[static_cast<size_t>(l)].id) {
+                layerIdsChanged = true;
+                break;
+            }
+        }
+    }
+    bool configChanged = !sessionLayerConfigValid_ || layerIdsChanged ||
+                         sessionLayerConfigCache_.size() != comp_.layers.size();
+    if (!configChanged) {
+        for (int l = 0; l < n && !configChanged; ++l) {
+            const core::Layer& layer = comp_.layers[static_cast<size_t>(l)];
+            const core::SessionLayerConfig& cached =
+                sessionLayerConfigCache_[static_cast<size_t>(l)];
+            if (cached.ignoreColumn != layer.ignore_column ||
+                cached.cells.size() != layer.clips.size()) {
+                configChanged = true;
+                break;
+            }
+            for (size_t c = 0; c < layer.clips.size(); ++c) {
+                const auto& slot = layer.clips[c];
+                const core::SessionCellInfo& cell = cached.cells[c];
+                if (!slot) {
+                    if (cell.hasClip) {
+                        configChanged = true;
+                        break;
+                    }
+                    continue;
+                }
+                const core::Clip& clip = *slot;
+                if (!cell.hasClip || cell.clipId != clip.id ||
+                    cell.beatSnap != clip.beat_snap ||
+                    cell.ignoreColumn != clip.ignore_column || cell.trigger != clip.trigger ||
+                    cell.playMode != clip.play_mode || cell.playModeAway != clip.play_mode_away ||
+                    cell.autopilot != clip.autopilot ||
+                    cell.autopilotDurationType != clip.autopilot_duration_type ||
+                    cell.autopilotDuration != static_cast<double>(clip.autopilot_duration) ||
+                    cell.autopilotRandom != clip.autopilot_random ||
+                    cell.autopilotLoop != clip.autopilot_loop) {
+                    configChanged = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (configChanged) {
+        if (!sessionLayerConfigValid_ || layerIdsChanged) {
+            sessionConfiguredLayerIds_.clear();
+            sessionConfiguredLayerIds_.reserve(comp_.layers.size());
+            for (const core::Layer& layer : comp_.layers)
+                sessionConfiguredLayerIds_.push_back(layer.id);
+            transportArbiter_.configure(sessionConfiguredLayerIds_);
+        }
+        sessionLayerConfigCache_.clear();
+        sessionLayerConfigCache_.reserve(comp_.layers.size());
+        for (const core::Layer& layer : comp_.layers) {
+            core::SessionLayerConfig cfg;
+            cfg.ignoreColumn = layer.ignore_column;
+            cfg.cells.resize(layer.clips.size());
+            for (size_t c = 0; c < layer.clips.size(); ++c) {
+                if (!layer.clips[c]) continue;
+                const core::Clip& clip = *layer.clips[c];
+                core::SessionCellInfo& cell = cfg.cells[c];
+                cell.hasClip = true;
+                cell.clipId = clip.id;
+                cell.beatSnap = clip.beat_snap;
+                cell.ignoreColumn = clip.ignore_column;
+                cell.trigger = clip.trigger;
+                cell.playMode = clip.play_mode;
+                cell.playModeAway = clip.play_mode_away;
+                cell.autopilot = clip.autopilot;
+                cell.autopilotDurationType = clip.autopilot_duration_type;
+                cell.autopilotDuration = static_cast<double>(clip.autopilot_duration);
+                cell.autopilotRandom = clip.autopilot_random;
+                cell.autopilotLoop = clip.autopilot_loop;
+            }
+            sessionLayerConfigCache_.push_back(std::move(cfg));
+        }
     }
     sessionController_.setLayerCount(n);
     sessionController_.setLaunchQuantise(comp_.launch_quantise);
     sessionController_.setTransportPaused(transportPaused_);
     if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
     for (int l = 0; l < n; ++l) {
-        const core::Layer& layer = comp_.layers[static_cast<size_t>(l)];
-        core::SessionLayerConfig cfg;
-        cfg.ignoreColumn = layer.ignore_column;
-        cfg.cells.resize(layer.clips.size());
-        for (size_t c = 0; c < layer.clips.size(); ++c) {
-            if (!layer.clips[c]) continue;
-            const core::Clip& clip = *layer.clips[c];
-            core::SessionCellInfo& cell = cfg.cells[c];
-            cell.hasClip = true;
-            cell.clipId = clip.id;
-            cell.beatSnap = clip.beat_snap;
-            cell.ignoreColumn = clip.ignore_column;
-            cell.trigger = clip.trigger;
-            cell.playMode = clip.play_mode;
-            cell.playModeAway = clip.play_mode_away;
-            cell.autopilot = clip.autopilot;
-            cell.autopilotDurationType = clip.autopilot_duration_type;
-            cell.autopilotDuration = static_cast<double>(clip.autopilot_duration);
-            cell.autopilotRandom = clip.autopilot_random;
-            cell.autopilotLoop = clip.autopilot_loop;
-        }
-        sessionController_.configureLayer(l, std::move(cfg));
+        if (configChanged)
+            sessionController_.configureLayer(
+                l, sessionLayerConfigCache_[static_cast<size_t>(l)]);
         core::SessionLayerState st;
         if (l < static_cast<int>(mix_.layers.size())) {
             const auto& rt = mix_.layers[static_cast<size_t>(l)];
@@ -7787,6 +7844,7 @@ void MainWindow::syncSessionControllerLocked() {
         }
         sessionController_.setLayerState(l, st);
     }
+    sessionLayerConfigValid_ = true;
 }
 
 void MainWindow::publishSchedulerQueueLocked() {
@@ -7990,21 +8048,29 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
 }
 
 void MainWindow::syncTimelinePlaybackConfigurationLocked() {
-    std::vector<uint64_t> layerIds;
-    layerIds.reserve(comp_.layers.size());
-    for (const core::Layer& layer : comp_.layers) layerIds.push_back(layer.id);
+    bool layerIdsChanged = timelineLayerIdsConfigured_.size() != comp_.layers.size();
+    if (!layerIdsChanged) {
+        for (size_t i = 0; i < comp_.layers.size(); ++i) {
+            if (timelineLayerIdsConfigured_[i] != comp_.layers[i].id) {
+                layerIdsChanged = true;
+                break;
+            }
+        }
+    }
     const bool structureChanged =
         !timelineConfigValid_ ||
         timelineConfigured_.placements != comp_.timeline.placements ||
         timelineConfigured_.version != comp_.timeline.version ||
         timelineConfigured_.ppq != comp_.timeline.ppq ||
         comp_.active_timeline_id != timelineConfiguredPageId_ ||
-        layerIds != timelineLayerIdsConfigured_;
+        layerIdsChanged;
     if (structureChanged) {
         timelinePlayback_.configure(comp_);
         timelineConfigured_ = comp_.timeline;
         timelineConfiguredPageId_ = comp_.active_timeline_id;
-        timelineLayerIdsConfigured_ = std::move(layerIds);
+        timelineLayerIdsConfigured_.clear();
+        timelineLayerIdsConfigured_.reserve(comp_.layers.size());
+        for (const core::Layer& layer : comp_.layers) timelineLayerIdsConfigured_.push_back(layer.id);
         timelineConfigValid_ = true;
         timelineMasterBeatLast_ = clock_.beat();
     } else {
@@ -8416,6 +8482,57 @@ void MainWindow::refreshGrid() {
 
     updateEdgeIndicators();
 }
+
+void MainWindow::refreshGridThumbnails(const std::vector<uint64_t>& clipIds) {
+    if (clipIds.empty()) return;
+    std::unordered_set<uint64_t> updated(clipIds.begin(), clipIds.end());
+    const int cols = static_cast<int>(comp_.columns.size());
+    // Update only cells whose clip received a new still; leave every other cell untouched.
+    for (size_t layer = 0; layer < comp_.layers.size(); ++layer) {
+        const auto& clips = comp_.layers[layer].clips;
+        const int count = std::min(cols, static_cast<int>(clips.size()));
+        for (int c = 0; c < count; ++c) {
+            if (!clips[static_cast<size_t>(c)]) continue;
+            const uint64_t id = clips[static_cast<size_t>(c)]->id;
+            if (!updated.count(id)) continue;
+            const auto thumb = thumbs_.find(id);
+            if (thumb == thumbs_.end() || thumb->second.isNull()) continue;
+            const size_t index = layer * static_cast<size_t>(cols) + static_cast<size_t>(c);
+            if (index < cells_.size() && cells_[index])
+                cells_[index]->setThumbnail(thumb->second);
+        }
+    }
+    // A playing layer's monitor shows the active clip's still; refresh only when that id
+    // is among the updated clips.
+    std::vector<uint64_t> activeIds(comp_.layers.size(), 0);
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        for (size_t l = 0; l < comp_.layers.size() && l < mix_.layers.size(); ++l) {
+            if (const core::Clip* activeClip = render::activeClipFor(comp_, mix_.layers[l], l))
+                activeIds[l] = activeClip->id;
+        }
+    }
+    for (size_t l = 0; l < activeIds.size() && l < strips_.size(); ++l) {
+        if (!activeIds[l] || !updated.count(activeIds[l]) || !strips_[l]) continue;
+        const auto thumb = thumbs_.find(activeIds[l]);
+        if (thumb != thumbs_.end()) strips_[l]->setMonitorPixmap(thumb->second);
+    }
+}
+
+void MainWindow::encodePendingThumbnails() {
+    for (const auto& [clipId, pixmap] : thumbs_) {
+        if (clipId == 0 || pixmap.isNull()) continue;
+        const auto existing = thumbPng_.find(clipId);
+        if (existing != thumbPng_.end() && !existing->second.isEmpty()) continue;
+        QImage image = pixmap.toImage().convertToFormat(QImage::Format_RGBA8888);
+        if (image.isNull()) continue;
+        QByteArray png;
+        QBuffer buffer(&png);
+        buffer.open(QIODevice::WriteOnly);
+        if (image.save(&buffer, "PNG") && !png.isEmpty()) thumbPng_[clipId] = png;
+    }
+}
+
 void MainWindow::tick() {
     const bool perfTick = perf::perf().enabled();
     const auto perfTickStart =
@@ -8469,6 +8586,7 @@ void MainWindow::tick() {
 
     bool changed = false;
     bool gotThumbs = false;
+    std::vector<uint64_t> updatedThumbIds;
     int activeCount = 0;
     int queuedCount = 0;
     bool triggeredNow = false;
@@ -8608,20 +8726,18 @@ void MainWindow::tick() {
 
     const auto thumbs = render::takeThumbs(mix_);
     if (!thumbs.empty()) {
+        updatedThumbIds.reserve(thumbs.size());
         for (const auto& thumb : thumbs) {
-            if (thumb.width == 0 || thumb.height == 0) continue;
+            if (thumb.width == 0 || thumb.height == 0 || thumb.clip_id == 0) continue;
             QImage image(thumb.rgba.data(), static_cast<int>(thumb.width),
                          static_cast<int>(thumb.height), QImage::Format_RGBA8888);
-            const QImage still = image.copy();
-            thumbs_[thumb.clip_id] = QPixmap::fromImage(still);
-            QByteArray png;
-            QBuffer buffer(&png);
-            buffer.open(QIODevice::WriteOnly);
-            if (still.save(&buffer, "PNG") && !png.isEmpty())
-                thumbPng_[thumb.clip_id] = png;
+            // Only convert for display here. The PNG copy for project save is encoded lazily
+            // at save time so the live trigger path never blocks on zlib compression.
+            thumbs_[thumb.clip_id] = QPixmap::fromImage(image.copy());
+            updatedThumbIds.push_back(thumb.clip_id);
             render::markThumbnailKnown(mix_, thumb.clip_id);
         }
-        gotThumbs = true;
+        gotThumbs = !updatedThumbIds.empty();
     }
 
     if (time_ >= nextFps_) {
@@ -8640,10 +8756,24 @@ void MainWindow::tick() {
     }
     perf::perf().logIfDue(stderr, now);
 
-    if (changed || gotThumbs) refreshGrid();
-    if ((gotThumbs || timelinePanelDirty_) && timelinePanel_) {
+    if (changed) {
+        refreshGrid();
+    } else if (gotThumbs) {
+        refreshGridThumbnails(updatedThumbIds);
+    }
+    const bool timelineFullRefresh = timelinePanelDirty_ && timelinePanel_ != nullptr;
+    if (timelineFullRefresh) {
         timelinePanelDirty_ = false;
         refreshTimelinePanel();
+    }
+    // A thumbnail only changes clip block stills. Do not recompile Timeline clip plans or
+    // recreate page widgets for it.
+    if (gotThumbs && timelinePanel_ && !timelineFullRefresh) {
+        for (uint64_t clipId : updatedThumbIds) {
+            const auto thumb = thumbs_.find(clipId);
+            if (thumb != thumbs_.end())
+                timelinePanel_->updateClipThumbnail(clipId, thumb->second);
+        }
     }
     // Keep the Layer Control transport indicators truthful when playback is launched from
     // a cell, column header, shortcut, autopilot, or another panel (not only by clicking
@@ -8668,13 +8798,6 @@ void MainWindow::tick() {
         }
     }
 #endif
-    if (gotThumbs && clipPanelVisible() && lastCell_) {
-        // The cards and the top strip show a still; pick up the capture once it exists.
-        QTimer::singleShot(60, this, [this] {
-            if (clipPanelVisible() && lastCell_) rebuildInspector();
-        });
-    }
-
     // Aggregate 3-band FFT across active clips and the AudioEngine bus so Clip FFT,
     // Composition FFT and External FFT modulation and BandMeters stay live at 30 Hz.
     // The same lock scope also snapshots the small modulation context for the selected
@@ -13695,6 +13818,7 @@ void MainWindow::autosaveTick() {
         syncConvertedClipGraphsLocked();
         snapshot = comp_;
     }
+    encodePendingThumbnails();
     core::ThumbnailMap thumbnails;
     for (const auto& [clipId, png] : thumbPng_) {
         if (png.isEmpty()) continue;
@@ -14621,6 +14745,7 @@ void MainWindow::saveProject(bool saveAs) {
 
     core::Composition snapshot = buildSaveSnapshot();
 
+    encodePendingThumbnails();
     core::ThumbnailMap thumbnails;
     for (const auto& [clipId, png] : thumbPng_) {
         if (png.isEmpty()) continue;
@@ -14939,12 +15064,20 @@ void MainWindow::cleanupUnusedProjectMedia() {
     int removedThumbs = 0;
     for (auto it = thumbPng_.begin(); it != thumbPng_.end();) {
         if (!validClipIds.count(it->first)) {
+            thumbs_.erase(it->first);
             it = thumbPng_.erase(it);
             ++removedThumbs;
         } else {
             ++it;
         }
     }
+    for (auto it = thumbs_.begin(); it != thumbs_.end();) {
+        if (!validClipIds.count(it->first))
+            it = thumbs_.erase(it);
+        else
+            ++it;
+    }
+    encodePendingThumbnails();
     core::ThumbnailMap thumbnails;
     for (const auto& [clipId, png] : thumbPng_) {
         if (png.isEmpty()) continue;

@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -334,6 +335,8 @@ struct CustomThemeRuntime {
 };
 
 const ThemePalette* g_activeTheme = &kThemes[0];
+uint64_t g_themeRevision = 0;
+QHash<QString, QString> g_themedCssCache;
 bool g_fontsLoaded = false;
 bool g_customThemesLoaded = false;
 std::vector<CustomThemeRecord> g_customRecords;
@@ -572,6 +575,8 @@ const ThemePalette& findPalette(const QString& id) {
 }
 
 void syncResolumeTokens(const ThemePalette& p) {
+    ++g_themeRevision;
+    g_themedCssCache.clear();
     resolume::kWindow = p.resWindow;
     resolume::kPanel = p.resPanel;
     resolume::kPanelHeader = p.resPanelHeader;
@@ -1393,70 +1398,203 @@ QString processDeclarations(const QString& body, const QString& selector) {
 
 } // namespace
 
-QColor token(const char* name) {
+struct ResolvedTokens {
+    QColor bgMenu;
+    QColor bgWindow;
+    QColor bgPanel;
+    QColor bgPanelHeader;
+    QColor bgPanelHeaderSelected;
+    QColor bgSection;
+    QColor bgSectionHover;
+    QColor bgRow;
+    QColor bgRowAlt;
+    QColor bgGrid;
+    QColor bgCell;
+    QColor bgMonitor;
+    QColor bgMonitorFooter;
+    QColor bgHeaderTrigger;
+    QColor bgAccent;
+    QColor bgAccentHover;
+    QColor bgQueue;
+    QColor bgPreview;
+    QColor bgError;
+    QColor bgControl;
+    QColor bgControlHover;
+    QColor bgInput;
+    QColor controlBg;
+    QColor controlBorder;
+    QColor controlHover;
+    QColor border;
+    QColor borderControl;
+    QColor borderSection;
+    QColor borderStrong;
+    QColor effectBg;
+    QColor effectHover;
+    QColor effectOff;
+    QColor effectText;
+    QColor effectButton;
+    QColor effectButtonText;
+    QColor sectionText;
+    QColor headerText;
+    QColor lineBlack;
+    QColor lineEdge;
+    QColor lineSubtle;
+    QColor divider;
+    QColor accent;
+    QColor accentHover;
+    QColor accentDisabled;
+    QColor preview;
+    QColor queue;
+    QColor error;
+    QColor textPrimary;
+    QColor textDim;
+    QColor textMuted;
+    QColor textValue;
+    QColor textOnAccent;
+    QColor faderTrack;
+    QColor faderMaster;
+    QColor faderMasterLow;
+    QColor faderAudio;
+    QColor faderVideo;
+    QColor checkerA;
+    QColor checkerB;
+};
+
+/// Cached resolved palette for the active theme. token() is called inside widget paintEvent
+/// loops; parsing hex strings and mixing colours on every call showed up in UI paint profiles.
+const ResolvedTokens& resolvedTokens() {
+    static uint64_t cachedRevision = ~uint64_t{0};
+    static ResolvedTokens t;
+    if (cachedRevision == g_themeRevision) return t;
+    cachedRevision = g_themeRevision;
     const ThemePalette& p = g_activeTheme ? *g_activeTheme : kThemes[0];
+    auto mix = [](const char* base, const char* top, double amount) {
+        return mixColor(QColor(base), QColor(top), amount);
+    };
+    t.bgMenu = QColor(p.resPanelHeader);
+    t.bgWindow = QColor(p.resWindow);
+    t.bgPanel = QColor(p.resPanel);
+    t.bgPanelHeader = QColor(p.resPanelHeader);
+    t.bgPanelHeaderSelected = QColor(p.resPanelHeaderSelected);
+    t.bgSection = QColor(p.resSection);
+    t.bgSectionHover = QColor(p.resSectionHover);
+    t.bgRow = QColor(p.resRow);
+    t.bgRowAlt = QColor(p.resRowAlt);
+    t.bgGrid = QColor(p.resPanel);
+    t.bgCell = QColor(p.resRowAlt);
+    t.bgMonitor = QColor(p.resWindow);
+    t.bgMonitorFooter = QColor(p.resPanelHeader);
+    t.bgHeaderTrigger = QColor(p.resRowAlt);
+    t.bgAccent = mix(p.resPanel, p.accent, 0.18);
+    t.bgAccentHover = mix(p.resPanel, p.accent, 0.28);
+    t.bgQueue = mix(p.resPanel, p.queue, 0.20);
+    t.bgPreview = mix(p.resPanel, p.preview, 0.20);
+    t.bgError = mix(p.resPanel, p.error, 0.22);
+    t.bgControl = QColor(p.controlBg);
+    t.bgControlHover = QColor(p.controlHover);
+    t.bgInput = QColor(p.controlBg);
+    t.controlBg = QColor(p.controlBg);
+    t.controlBorder = QColor(p.controlBorder);
+    t.controlHover = QColor(p.controlHover);
+    t.border = QColor(p.resBorder);
+    t.borderControl = QColor(p.controlBorder);
+    t.borderSection = QColor(p.resSectionBorder);
+    t.borderStrong = mix(p.resBorder, p.textMain, 0.14);
+    t.effectBg = QColor(p.resEffect);
+    t.effectHover = QColor(p.resEffectHover);
+    t.effectOff = QColor(p.resEffectOff);
+    t.effectText = QColor(p.resEffectText);
+    t.effectButton = QColor(p.resEffectButton);
+    t.effectButtonText = QColor(p.resEffectButtonText);
+    t.sectionText = QColor(p.resSectionText);
+    t.headerText = QColor(p.resPanelHeaderText);
+    t.lineBlack = QColor("#000000");
+    t.lineEdge = QColor(p.resBorder);
+    t.lineSubtle = QColor(p.resBorder);
+    t.divider = QColor(p.resBorder);
+    t.accent = QColor(p.accent);
+    t.accentHover = QColor(p.accentHover);
+    t.accentDisabled = QColor(p.accentDisabled);
+    t.preview = QColor(p.preview);
+    t.queue = QColor(p.queue);
+    t.error = QColor(p.error);
+    t.textPrimary = QColor(p.textMain);
+    t.textDim = QColor(p.resLabel);
+    t.textMuted = QColor(p.resHint);
+    t.textValue = QColor(p.resValue);
+    t.textOnAccent = QColor(p.textOnAccent);
+    t.faderTrack = QColor(p.faderTrack);
+    t.faderMaster = QColor(p.faderMaster);
+    t.faderMasterLow = QColor(p.faderMasterLow);
+    t.faderAudio = QColor(p.faderAudio);
+    t.faderVideo = QColor(p.faderVideo);
+    t.checkerA = QColor("#383838");
+    t.checkerB = QColor("#000000");
+    return t;
+}
+
+QColor token(const char* name) {
+    const ResolvedTokens& t = resolvedTokens();
     const std::string_view key(name ? name : "");
-    if (key == "bg.menu") return QColor(p.resPanelHeader);
-    if (key == "bg.window") return QColor(p.resWindow);
-    if (key == "bg.panel") return QColor(p.resPanel);
-    if (key == "bg.panelHeader") return QColor(p.resPanelHeader);
-    if (key == "bg.panelHeaderSelected") return QColor(p.resPanelHeaderSelected);
-    if (key == "bg.section") return QColor(p.resSection);
-    if (key == "bg.sectionHover") return QColor(p.resSectionHover);
-    if (key == "bg.row") return QColor(p.resRow);
-    if (key == "bg.rowAlt") return QColor(p.resRowAlt);
-    if (key == "bg.grid") return QColor(p.resPanel);
-    if (key == "bg.cell") return QColor(p.resRowAlt);
-    if (key == "bg.monitor") return QColor(p.resWindow);
-    if (key == "bg.monitorFooter") return QColor(p.resPanelHeader);
-    if (key == "bg.headerTrigger") return QColor(p.resRowAlt);
-    if (key == "bg.accent")
-        return mixColor(QColor(p.resPanel), QColor(p.accent), 0.18);
-    if (key == "bg.accentHover")
-        return mixColor(QColor(p.resPanel), QColor(p.accent), 0.28);
-    if (key == "bg.queue") return mixColor(QColor(p.resPanel), QColor(p.queue), 0.20);
-    if (key == "bg.preview") return mixColor(QColor(p.resPanel), QColor(p.preview), 0.20);
-    if (key == "bg.error") return mixColor(QColor(p.resPanel), QColor(p.error), 0.22);
-    if (key == "bg.control") return QColor(p.controlBg);
-    if (key == "bg.controlHover") return QColor(p.controlHover);
-    if (key == "bg.input") return QColor(p.controlBg);
-    if (key == "control.bg") return QColor(p.controlBg);
-    if (key == "control.border") return QColor(p.controlBorder);
-    if (key == "control.hover") return QColor(p.controlHover);
-    if (key == "border") return QColor(p.resBorder);
-    if (key == "border.control") return QColor(p.controlBorder);
-    if (key == "border.section") return QColor(p.resSectionBorder);
-    if (key == "border.strong") return mixColor(QColor(p.resBorder), QColor(p.textMain), 0.14);
-    if (key == "effect.bg") return QColor(p.resEffect);
-    if (key == "effect.hover") return QColor(p.resEffectHover);
-    if (key == "effect.off") return QColor(p.resEffectOff);
-    if (key == "effect.text") return QColor(p.resEffectText);
-    if (key == "effect.button") return QColor(p.resEffectButton);
-    if (key == "effect.buttonText") return QColor(p.resEffectButtonText);
-    if (key == "section.text") return QColor(p.resSectionText);
-    if (key == "header.text") return QColor(p.resPanelHeaderText);
-    if (key == "line.black") return QColor("#000000");
-    if (key == "line.edge") return QColor(p.resBorder);
-    if (key == "line.subtle") return QColor(p.resBorder);
-    if (key == "divider") return QColor(p.resBorder);
-    if (key == "accent") return QColor(p.accent);
-    if (key == "accent.hover") return QColor(p.accentHover);
-    if (key == "accent.disabled") return QColor(p.accentDisabled);
-    if (key == "preview") return QColor(p.preview);
-    if (key == "queue") return QColor(p.queue);
-    if (key == "error") return QColor(p.error);
-    if (key == "text.primary") return QColor(p.textMain);
-    if (key == "text.dim") return QColor(p.resLabel);
-    if (key == "text.muted") return QColor(p.resHint);
-    if (key == "text.value") return QColor(p.resValue);
-    if (key == "text.onAccent") return QColor(p.textOnAccent);
-    if (key == "fader.track") return QColor(p.faderTrack);
-    if (key == "fader.master") return QColor(p.faderMaster);
-    if (key == "fader.masterLow") return QColor(p.faderMasterLow);
-    if (key == "fader.audio") return QColor(p.faderAudio);
-    if (key == "fader.video") return QColor(p.faderVideo);
-    if (key == "checker.a") return QColor("#383838");
-    if (key == "checker.b") return QColor("#000000");
+    if (key == "bg.menu") return t.bgMenu;
+    if (key == "bg.window") return t.bgWindow;
+    if (key == "bg.panel") return t.bgPanel;
+    if (key == "bg.panelHeader") return t.bgPanelHeader;
+    if (key == "bg.panelHeaderSelected") return t.bgPanelHeaderSelected;
+    if (key == "bg.section") return t.bgSection;
+    if (key == "bg.sectionHover") return t.bgSectionHover;
+    if (key == "bg.row") return t.bgRow;
+    if (key == "bg.rowAlt") return t.bgRowAlt;
+    if (key == "bg.grid") return t.bgGrid;
+    if (key == "bg.cell") return t.bgCell;
+    if (key == "bg.monitor") return t.bgMonitor;
+    if (key == "bg.monitorFooter") return t.bgMonitorFooter;
+    if (key == "bg.headerTrigger") return t.bgHeaderTrigger;
+    if (key == "bg.accent") return t.bgAccent;
+    if (key == "bg.accentHover") return t.bgAccentHover;
+    if (key == "bg.queue") return t.bgQueue;
+    if (key == "bg.preview") return t.bgPreview;
+    if (key == "bg.error") return t.bgError;
+    if (key == "bg.control") return t.bgControl;
+    if (key == "bg.controlHover") return t.bgControlHover;
+    if (key == "bg.input") return t.bgInput;
+    if (key == "control.bg") return t.controlBg;
+    if (key == "control.border") return t.controlBorder;
+    if (key == "control.hover") return t.controlHover;
+    if (key == "border") return t.border;
+    if (key == "border.control") return t.borderControl;
+    if (key == "border.section") return t.borderSection;
+    if (key == "border.strong") return t.borderStrong;
+    if (key == "effect.bg") return t.effectBg;
+    if (key == "effect.hover") return t.effectHover;
+    if (key == "effect.off") return t.effectOff;
+    if (key == "effect.text") return t.effectText;
+    if (key == "effect.button") return t.effectButton;
+    if (key == "effect.buttonText") return t.effectButtonText;
+    if (key == "section.text") return t.sectionText;
+    if (key == "header.text") return t.headerText;
+    if (key == "line.black") return t.lineBlack;
+    if (key == "line.edge") return t.lineEdge;
+    if (key == "line.subtle") return t.lineSubtle;
+    if (key == "divider") return t.divider;
+    if (key == "accent") return t.accent;
+    if (key == "accent.hover") return t.accentHover;
+    if (key == "accent.disabled") return t.accentDisabled;
+    if (key == "preview") return t.preview;
+    if (key == "queue") return t.queue;
+    if (key == "error") return t.error;
+    if (key == "text.primary") return t.textPrimary;
+    if (key == "text.dim") return t.textDim;
+    if (key == "text.muted") return t.textMuted;
+    if (key == "text.value") return t.textValue;
+    if (key == "text.onAccent") return t.textOnAccent;
+    if (key == "fader.track") return t.faderTrack;
+    if (key == "fader.master") return t.faderMaster;
+    if (key == "fader.masterLow") return t.faderMasterLow;
+    if (key == "fader.audio") return t.faderAudio;
+    if (key == "fader.video") return t.faderVideo;
+    if (key == "checker.a") return t.checkerA;
+    if (key == "checker.b") return t.checkerB;
     return QColor("#FF00FF");
 }
 
@@ -1469,6 +1607,8 @@ QColor themedColor(const char* legacyHex) {
 }
 
 QString themedCss(const QString& rawCss) {
+    const auto cached = g_themedCssCache.constFind(rawCss);
+    if (cached != g_themedCssCache.constEnd()) return cached.value();
     QString out;
     out.reserve(rawCss.size() + 64);
     int i = 0;
@@ -1496,6 +1636,7 @@ QString themedCss(const QString& rawCss) {
         out += QLatin1Char('}');
         i = close + 1;
     }
+    g_themedCssCache.insert(rawCss, out);
     return out;
 }
 

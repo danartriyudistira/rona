@@ -124,6 +124,18 @@ void ClipCell::setClip(bool hasClip, const QString& name, const QString& kind,
     update();
 }
 
+void ClipCell::setThumbnail(const QPixmap& thumbnail) {
+    if (thumbnail_.cacheKey() == thumbnail.cacheKey()) return;
+    thumbnail_ = thumbnail;
+    if (hasClip_ && !thumbnail_.isNull()) {
+        scaledThumbnail_ = thumbnail_.scaled(QSize(metrics::kCellWidth, metrics::kThumbHeight),
+                                             Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    } else {
+        scaledThumbnail_ = QPixmap();
+    }
+    update();
+}
+
 void ClipCell::setState(bool active, bool queued, bool preview, bool selected, bool error) {
     if (active_ == active && queued_ == queued && preview_ == preview &&
         selected_ == selected && error_ == error)

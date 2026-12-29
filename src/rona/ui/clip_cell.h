@@ -35,6 +35,8 @@ public:
 
     void setClip(bool hasClip, const QString& name, const QString& kind,
                  const QPixmap& thumbnail);
+    /// Fast path used when only the clip's thumbnail arrived asynchronously.
+    void setThumbnail(const QPixmap& thumbnail);
     void setState(bool active, bool queued, bool preview, bool selected, bool error);
     void setDimmed(bool dimmed);
     void setColorTag(int color);

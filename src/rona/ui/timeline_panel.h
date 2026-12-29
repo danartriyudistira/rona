@@ -62,6 +62,8 @@ public:
     void setComposition(const core::Composition& composition);
     /// Current grid thumbnails keyed by clip id (shown in clip blocks, FilmCraft-style).
     void setClipThumbnails(const std::map<uint64_t, QPixmap>& thumbnails);
+    /// Fast path for a single asynchronously captured still: no composition refresh.
+    void updateClipThumbnail(uint64_t clipId, const QPixmap& pixmap);
     void setPlayheadTick(int64_t tick);
     void setPlaying(bool playing);
     bool playing() const { return playing_; }
@@ -204,6 +206,8 @@ private:
     std::map<uint64_t, int> waveformAttempts_;
     QTimer* waveformTimer_ = nullptr;
     std::vector<PageInfo> pages_;
+    std::vector<PageInfo> builtPages_;
+    bool builtPagesValid_ = false;
     QHBoxLayout* pageBar_ = nullptr;
     QWidget* headerRowWidget_ = nullptr;
     QWidget* pageBarWidget_ = nullptr;

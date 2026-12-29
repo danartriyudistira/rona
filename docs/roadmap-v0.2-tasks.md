@@ -947,3 +947,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   nilai >0.1); `TimelinePanel` mempertahankan layer terpilih saat rebuild baris (urutan
   bottom-up) dan saat toggle collapse/expand track (`selectedLayerHint_`).
 
+
+- **UI performance pass (29 Des, di atas 0.2.10):** hilangkan spike live trigger &
+  playhead: thumbnail PNG di-encode secara lazy saat save (bukan di tick), thumbnail hanya update
+  cell/strip/timeline block yang berubah (tanpa rebuild Timeline/inspector penuh), painter
+  Timeline cache font + partial repaint strip playhead, palette token & `themedCss` di-cache
+  per revisi tema, konfigurasi `SessionController`/timeline tidak dibangun ulang tiap tick.
+  Layout, tema, dan perilaku UI tidak berubah. Versi tetap 0.2.10; suite **16785 assertions
+  / 229 test cases**, `ctest` 2/2, release smoke lulus; benchmark UI p95 3.86 ms (budget 5 ms).

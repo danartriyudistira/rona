@@ -265,6 +265,10 @@ private:
     void buildUi();
     void rebuildGrid();
     void refreshGrid();
+    /// Thumbnail-only fast path: repaints just the cells/strip monitor that received stills.
+    void refreshGridThumbnails(const std::vector<uint64_t>& clipIds);
+    /// Lazily PNG-encodes thumbnails captured since the last save, off the live trigger path.
+    void encodePendingThumbnails();
     void addVideosDialog();
     void tick();
     void clearLayer(int layer);
@@ -569,6 +573,11 @@ private:
     core::Timeline timelineConfigured_;
     uint64_t timelineConfiguredPageId_ = 0;
     std::vector<uint64_t> timelineLayerIdsConfigured_;
+    /// Cached SessionController layer configs; rebuilt only when clip/layer config changes
+    /// instead of copying every cell on the 30 Hz UI tick.
+    std::vector<uint64_t> sessionConfiguredLayerIds_;
+    std::vector<core::SessionLayerConfig> sessionLayerConfigCache_;
+    bool sessionLayerConfigValid_ = false;
     double timelineMasterBeatLast_ = 0.0;
     render::MixState mix_;
     PreviewDisplay* preview_ = nullptr;
