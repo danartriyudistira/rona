@@ -961,6 +961,55 @@ TEST_CASE("Timeline pages migrate, edit, duplicate, switch and round-trip") {
     fs::remove_all(dir, ec);
 }
 
+TEST_CASE("Undo snapshot restores active Timeline page and its edits across pages") {
+    using namespace rona::core;
+    Composition comp = Composition::create_default();
+    comp.layers.resize(1);
+    ensureLayerIds(comp);
+    const uint64_t layerId = comp.layers[0].id;
+    ensureTimelinePages(comp);
+    const uint64_t page1 = comp.active_timeline_id;
+    Clip clip;
+    clip.id = 10;
+    clip.name = "Clip";
+    clip.source = json{{"id", "plasma"}};
+    comp.clips[10] = clip;
+    comp.timeline.placements = {Placement{1, 10, layerId, 0, 1920, 0, true, "A"}};
+    commitActiveTimeline(comp);
+    const uint64_t page2 = addTimelinePage(comp, "Page 2");
+    REQUIRE(page2 != 0);
+    CHECK(comp.active_timeline_id == page2);
+    CHECK(std::string(activeTimeline(comp).placements.size() == 0 ? "empty" : "not-empty") ==
+          "empty");
+
+    // Switch to page 1, then capture an undo snapshot with its placement.
+    REQUIRE(setActiveTimelinePage(comp, page1));
+    CHECK(activeTimeline(comp).placements.size() == 1);
+    UndoSnapshot snapshot = UndoSnapshot::capture(comp);
+
+    // Edit page 2 and leave it active (the state that should be undone).
+    REQUIRE(setActiveTimelinePage(comp, page2));
+    comp.timeline.placements.push_back(Placement{2, 10, layerId, 0, 1920, 0, true, "B"});
+    commitActiveTimeline(comp);
+    CHECK(comp.active_timeline_id == page2);
+    CHECK(activeTimeline(comp).placements.size() == 1);
+
+    // Undo: active page returns to page 1 and page 2's placement disappears.
+    Composition restored = snapshot.materialize();
+    CHECK(restored.active_timeline_id == page1);
+    CHECK(activeTimeline(restored).placements.size() == 1);
+    const TimelinePage* restoredPage2 = findTimelinePage(restored, page2);
+    REQUIRE(restoredPage2 != nullptr);
+    CHECK(restoredPage2->timeline.placements.empty());
+
+    // Re-applying the edited state (redo) switches back to page 2 with its placement.
+    UndoSnapshot redo = UndoSnapshot::capture(comp);
+    Composition redone = redo.materialize();
+    CHECK(redone.active_timeline_id == page2);
+    CHECK(activeTimeline(redone).placements.size() == 1);
+    CHECK(activeTimeline(redone).placements[0].id == 2);
+}
+
 TEST_CASE("Projects stay format v2 until timeline/pool is used, then save/load round-trip v3") {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "rona-timeline-project-test";
@@ -2938,6 +2987,24 @@ TEST_CASE("TimelinePlayback switches pages immediately, quantized at bar and loo
     cancel.requestPageSwitch(page2, true);
     cancel.seek(100);
     CHECK_FALSE(cancel.pageSwitchPending());
+    // Explicit cancel keeps the active page and playback position.
+    TimelinePlayback cancelPending;
+    cancelPending.configure(comp);
+    REQUIRE(cancelPending.play().size() == 1);
+    const uint64_t beforeCancelPage = cancelPending.pageId();
+    const int64_t beforeCancelTick = cancelPending.tick();
+    cancelPending.requestPageSwitch(page2, true);
+    CHECK(cancelPending.pageSwitchPending());
+    cancelPending.cancelPendingPageSwitch();
+    CHECK_FALSE(cancelPending.pageSwitchPending());
+    CHECK(cancelPending.pageId() == beforeCancelPage);
+    CHECK(cancelPending.tick() == beforeCancelTick);
+    // Re-selecting the active page while a switch is queued cancels the pending switch.
+    cancelPending.requestPageSwitch(page2, true);
+    CHECK(cancelPending.pageSwitchPending());
+    cancelPending.requestPageSwitch(beforeCancelPage, true);
+    CHECK_FALSE(cancelPending.pageSwitchPending());
+    CHECK(cancelPending.pageId() == beforeCancelPage);
 
     // TransportContext carries the page id through PlaybackTick.
     CHECK(PlaybackTick::fromPlayback(queued).pageId == page2);

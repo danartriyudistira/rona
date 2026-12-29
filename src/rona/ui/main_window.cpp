@@ -7819,6 +7819,9 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
         }
         if (change.kind == core::PlacementRuntimeChange::Kind::PageSwitched) {
             transportArbiter_.noteTimelineSeek();
+            if (change.fromPageId != 0)
+                timelinePagePlayheads_[change.fromPageId] =
+                    std::max<int64_t>(0, change.context.songTick);
             if (change.toPageId != 0) {
                 if (core::setActiveTimelinePage(comp_, change.toPageId)) {
                     timelineConfiguredPageId_ = comp_.active_timeline_id;
@@ -7826,6 +7829,7 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
                     timelinePanelDirty_ = true;
                 }
                 timelinePlayheadTick_ = timelinePlayback_.tick();
+                rememberTimelinePlayhead();
             }
             changed = true;
             continue;
@@ -7904,6 +7908,7 @@ void MainWindow::timelinePlay() {
         const auto events = timelinePlayback_.play();
         applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
         timelinePlayheadTick_ = timelinePlayback_.tick();
+        rememberTimelinePlayhead();
         publishSchedulerQueueLocked();
         if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
         (void)anyLaunched;
@@ -7920,11 +7925,18 @@ void MainWindow::timelineStop() {
         const auto events = timelinePlayback_.stop();
         applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
         timelinePlayheadTick_ = timelinePlayback_.tick();
+        rememberTimelinePlayhead();
         publishSchedulerQueueLocked();
         if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
     }
     if (changed) refreshGrid();
     refreshTimelinePanel();
+}
+
+void MainWindow::rememberTimelinePlayhead() {
+    if (comp_.active_timeline_id != 0)
+        timelinePagePlayheads_[comp_.active_timeline_id] =
+            std::max<int64_t>(0, timelinePlayheadTick_);
 }
 
 void MainWindow::timelineSeekTick(int64_t tick) {
@@ -7938,6 +7950,7 @@ void MainWindow::timelineSeekTick(int64_t tick) {
         transportArbiter_.noteTimelineSeek();
         const auto events = timelinePlayback_.seek(tick);
         timelinePlayheadTick_ = timelinePlayback_.tick();
+        rememberTimelinePlayhead();
         beat = timelinePlayback_.beat();
         clock_.setBeat(beat);
         auto& audio = render::AudioEngine::instance();
@@ -7955,6 +7968,7 @@ void MainWindow::timelineScrubBegin() {
     syncTimelinePlaybackConfigurationLocked();
     timelinePlayback_.beginScrub();
     timelinePlayheadTick_ = timelinePlayback_.tick();
+    rememberTimelinePlayhead();
 }
 
 void MainWindow::timelineScrubTick(int64_t tick) {
@@ -7967,6 +7981,7 @@ void MainWindow::timelineScrubTick(int64_t tick) {
         transportArbiter_.noteTimelineSeek();
         const auto events = timelinePlayback_.scrubTo(tick);
         timelinePlayheadTick_ = timelinePlayback_.tick();
+        rememberTimelinePlayhead();
         const double beat = timelinePlayback_.beat();
         clock_.setBeat(beat);
         auto& audio = render::AudioEngine::instance();
@@ -7993,6 +8008,7 @@ void MainWindow::timelineScrubEnd(int64_t tick) {
         }
         timelinePlayback_.endScrub();
         timelinePlayheadTick_ = timelinePlayback_.tick();
+        rememberTimelinePlayhead();
         const double beat = timelinePlayback_.beat();
         clock_.setBeat(beat);
         auto& audio = render::AudioEngine::instance();
@@ -8225,8 +8241,10 @@ void MainWindow::tick() {
     if (beatDelta < 0.0 || beatDelta > 4.0) beatDelta = 0.0;
     flushPendingNodeMidiGraphUpdate();
     if (timelinePanel_) {
-        if (timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty())
+        if (timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty()) {
             timelinePlayheadTick_ = timelinePlayback_.tick();
+            rememberTimelinePlayhead();
+        }
         timelinePanel_->setPlayheadTick(timelinePlayheadTick_);
     }
 
@@ -8312,6 +8330,7 @@ void MainWindow::tick() {
         }
         if (timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty())
             timelinePlayheadTick_ = timelinePlayback_.tick();
+            rememberTimelinePlayhead();
         for (size_t l = 0; l < mix_.layers.size(); ++l) {
             const auto& rt = mix_.layers[l];
             activeCount += (rt.active || rt.placement_id != 0) ? 1 : 0;
@@ -13330,6 +13349,8 @@ void MainWindow::resetProject() {
         timelineConfigured_ = {};
         timelineLayerIdsConfigured_.clear();
         timelineMasterBeatLast_ = 0.0;
+        timelinePagePlayheads_.clear();
+        timelinePlayheadTick_ = 0;
         mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
         lastLayerColumn_.assign(comp_.layers.size(), -1);
         pendingNodeMidiClipId_ = 0;
@@ -13533,6 +13554,8 @@ bool MainWindow::openProjectPath(const QString& path) {
         timelineConfigured_ = {};
         timelineLayerIdsConfigured_.clear();
         timelineMasterBeatLast_ = 0.0;
+        timelinePagePlayheads_.clear();
+        timelinePlayheadTick_ = 0;
         lastLayerColumn_.assign(comp_.layers.size(), -1);
         pendingNodeMidiClipId_ = 0;
         pendingNodeMidiData_.reset();
@@ -16784,6 +16807,7 @@ bool MainWindow::applyTimelineEditRequest(const TimelineEditRequest& request, st
             const auto stopped = timelinePlayback_.stop();
             applyTimelineEventsLocked(stopped, clock_.beat(), changed, triggeredNow);
             timelinePlayheadTick_ = timelinePlayback_.tick();
+            rememberTimelinePlayhead();
         }
         switch (request.action) {
             case TimelineEditAction::Move: {
@@ -17504,7 +17528,11 @@ void MainWindow::registerTimelineCommands() {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             syncTimelinePlaybackConfigurationLocked();
         }
-        if (resetPlayhead) timelinePlayheadTick_ = 0;
+        if (resetPlayhead) {
+            timelinePlayheadTick_ = 0;
+            if (comp_.active_timeline_id != 0)
+                timelinePagePlayheads_[comp_.active_timeline_id] = 0;
+        }
         refreshTimelinePanel();
         commitUndo(true);
         rebuildInspector();
@@ -17679,13 +17707,38 @@ void MainWindow::registerTimelineCommands() {
                 result.data = pageData();
                 return result;
             }
+            rememberTimelinePlayhead();
             if (!core::setActiveTimelinePage(comp_, pageId)) {
                 result.error = "timeline page tidak ditemukan";
                 return result;
             }
-            afterPageMutation();
+            afterPageMutation(false);
+            const auto savedTick = timelinePagePlayheads_.find(pageId);
+            const int64_t restoredTick =
+                savedTick != timelinePagePlayheads_.end() ? savedTick->second : 0;
+            timelineSeekTick(restoredTick);
             result.ok = true;
             result.data = pageData();
+            result.data["playheadTick"] = timelinePlayheadTick_;
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.page.cancel_switch";
+        spec.label = "Cancel Queued Page Switch";
+        spec.category = "page";
+        spec.description = "Cancel a queued (quantized) Timeline page switch";
+        spec.handler = [this, pageData](const core::json&) {
+            core::TimelineCommandResult result;
+            const bool hadPending = timelinePlayback_.pageSwitchPending();
+            timelinePlayback_.cancelPendingPageSwitch();
+            refreshTimelinePanel();
+            result.ok = true;
+            result.data = pageData();
+            result.data["cancelled"] = hadPending;
+            result.data["pending"] = false;
             return result;
         };
         add(std::move(spec));
@@ -18806,6 +18859,9 @@ void MainWindow::restoreUndoState(const UndoState& state) {
         timelineConfigured_ = {};
         timelineLayerIdsConfigured_.clear();
         timelineMasterBeatLast_ = 0.0;
+        // Undo restores the active page + placement state; transport is stopped, so keep
+        // the playhead at 0 until the next play/seek (matches timelinePlayback_.stop()).
+        timelinePlayheadTick_ = 0;
         if (state.layers.size() == comp_.layers.size())
             mix_.layers = state.layers;
         else

@@ -831,3 +831,14 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `trigger()`, `launchColumn()`, MCP/OSC/keyboard sudah melalui arbiter. Suite
   **9539 assertions / 226 test cases**, `ctest` 2/2, `ci-local-macos.sh` 8/8 PASS.
 
+- **P3 polish multi-timeline + tes kinerja (29 Des, di atas 0.2.10):** `MainWindow`
+  menyimpan playhead per page di `timelinePagePlayheads_` (play/stop/seek/scrub/tick/switch;
+  dibersihkan saat reset/load) dan restore posisi halaman target saat switch stopped;
+  `PageTabButton` drag-drop reorder tab (`timeline.page.move`); command/MCP
+  `timeline.page.cancel_switch`; memilih halaman aktif saat pending membatalkan queued
+  switch; test undo/redo lintas page + cancel pending. Benchmark Timeline ditambahkan ke
+  `benchmarks/rona_bench.cpp` (Release Apple Silicon): plan compile 1000× 4.186 ms,
+  playback seek/scrub 1000× 0.398 ms, placement apply seek 1000× 0.915 ms
+  (`artifacts/benchmarks/micro-20261229-150842.json`). Suite **9562 assertions / 227 test
+  cases**, `ctest` 2/2, `ci-local-macos.sh` 8/8 PASS.
+

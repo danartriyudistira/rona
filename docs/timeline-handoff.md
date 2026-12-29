@@ -202,14 +202,25 @@ graph lulus test & smoke Windows/Mac.
       locked tanpa menghentikan target lain.
 
 ### P3 polish multi-timeline
-- [ ] Simpan/restore posisi playhead per page di UI state (`MainWindow`/panel), tanpa
-      mengubah kontrak `TimelinePage` tersimpan.
-- [ ] Reorder tab via drag di panel (helper `moveTimelinePage` + command
-      `timeline.page.move` sudah ada; context menu Move Left/Right sudah ada).
-- [ ] Uji undo/redo lintas page: snapshot sudah membawa `timeline_pages` +
+- [x] Simpan/restore posisi playhead per page di UI state (`MainWindow`/panel), tanpa
+      mengubah kontrak `TimelinePage` tersimpan. **29 Des (Mac):**
+      `timelinePagePlayheads_` di `MainWindow` menyimpan tick aktif tiap halaman saat
+      play/stop/seek/scrub/tick/page-switch; switch stopped mengembalikan playhead halaman
+      target lewat `timelineSeekTick()`; map dibersihkan saat reset/load proyek.
+- [x] Reorder tab via drag di panel (helper `moveTimelinePage` + command
+      `timeline.page.move` sudah ada; context menu Move Left/Right sudah ada). **29 Des
+      (Mac):** `PageTabButton` drag-drop (`application/x-rona-timeline-page`) memanggil
+      `onPageMove` → command `timeline.page.move`.
+- [x] Uji undo/redo lintas page: snapshot sudah membawa `timeline_pages` +
       `active_timeline_id`; pastikan restore mengaktifkan page yang benar dan panel/playback
-      reconfigure.
-- [ ] (Opsional) cancel pending page switch / aksi “Switch Now”.
+      reconfigure. **29 Des (Mac):** test
+      `Undo snapshot restores active Timeline page and its edits across pages` (restore
+      halaman + edit, redo kembali ke halaman edit); `restoreUndoState` reset playhead ke 0
+      (transport stopped) agar konsisten dengan `timelinePlayback_.stop()`.
+- [x] (Opsional) cancel pending page switch / aksi “Switch Now”. **29 Des (Mac):**
+      command/MCP `timeline.page.cancel_switch`; memilih halaman aktif saat switch queued
+      otomatis membatalkan pending (`requestPageSwitch`); “Switch Now” via
+      `timeline.page.switch` dengan `quantized=false`.
 
 ### Node Editor & ClipGraph bridge
 - [ ] Hubungkan aksi edit ClipGraph/Node Editor/Clip panel ke adapter/command registry yang
@@ -228,6 +239,20 @@ graph lulus test & smoke Windows/Mac.
       compiler & waveform peaks; CPU repaint block thumbnail.
 - [ ] Acceptance bersama Windows + Mac; **baru setelah disetujui** bump versi/tag/GitHub
       Release v0.3.0. Selama pengembangan tetap `0.2.10`.
+
+### Tes kinerja Timeline (29 Des, Mac Apple Silicon, build Release)
+
+`benchmarks/rona_bench.cpp` menambah 3 kasus Timeline; hasil tersimpan di
+`artifacts/benchmarks/micro-20261229-150842.json`:
+
+| Kasus | Unit | Median | p95 |
+|---|---|---|---|
+| `timeline.plan_compile` | 1000 compile `ClipRuntimePlan` | 4.186 ms | 4.191 ms |
+| `timeline.playback_seek_scrub` | 1000 langkah seek/scrub `TimelinePlayback` | 0.398 ms | 0.401 ms |
+| `timeline.placement_apply_seek` | 1000 event seek + `PlacementRuntimeService` | 0.915 ms | 0.918 ms |
+
+Tidak ada lonjakan/retrigger di jalur murni; `ci-local-macos.sh` 8/8 PASS, `rona-tests`
+9562 assertions / 227 test cases.
 
 ## 6. File sentuh utama
 

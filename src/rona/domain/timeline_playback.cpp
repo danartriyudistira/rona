@@ -494,7 +494,13 @@ std::vector<TimelinePlaybackEvent> TimelinePlayback::performPageSwitch(
 
 std::vector<TimelinePlaybackEvent> TimelinePlayback::requestPageSwitch(uint64_t targetId,
                                                                        bool quantized) {
-    if (!findPage(targetId) || targetId == pageId_) return {};
+    if (!findPage(targetId)) return {};
+    if (targetId == pageId_) {
+        // Choosing the already-active page cancels a queued switch instead of leaving it
+        // pending to fire at the next bar boundary.
+        cancelPendingPageSwitch();
+        return {};
+    }
     if (quantized && clock_.playing() && !scrubbing_) {
         const int64_t tick = player_.tick();
         const int64_t barTicks = static_cast<int64_t>(kTimelinePpq) * 4;

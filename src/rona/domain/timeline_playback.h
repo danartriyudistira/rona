@@ -224,6 +224,11 @@ public:
     /// PageSwitched, and Started new page (when playing) from the new page start tick.
     std::vector<TimelinePlaybackEvent> requestPageSwitch(uint64_t pageId, bool quantized = true);
     std::vector<TimelinePlaybackEvent> switchPage(uint64_t pageId);
+    /// Cancels a queued (quantized) page switch without changing the active page.
+    void cancelPendingPageSwitch() {
+        pendingPageId_ = 0;
+        pendingBoundaryTick_ = 0;
+    }
 
     /// Interactive scrub (Timeline ruler drag). `beginScrub()` holds the song clock and
     /// remembers the playing state; `scrubTo(tick)` re-seats the active placement set at

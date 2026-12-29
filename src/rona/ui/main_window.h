@@ -194,6 +194,8 @@ private:
     void timelineScrubBegin();
     void timelineScrubTick(int64_t tick);
     void timelineScrubEnd(int64_t tick);
+    /// Remembers the active Timeline page playhead (UI state; not persisted in the project).
+    void rememberTimelinePlayhead();
     /// Manual Session launch on a layer takes over until the next Timeline boundary.
     void noteManualSessionOverrideLocked(int layer);
     /// Where a dragged panel dock/tab will land: tab with a target panel, split one side of
@@ -756,6 +758,7 @@ private:
     QDockWidget* timelineDock_ = nullptr;
     TimelinePanel* timelinePanel_ = nullptr;
     int64_t timelinePlayheadTick_ = 0;
+    std::unordered_map<uint64_t, int64_t> timelinePagePlayheads_;
     bool timelinePanelDirty_ = false;
     DashboardPanel* dashboardPanel_ = nullptr;
     QAction* dashboardPerformanceAction_ = nullptr;

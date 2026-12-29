@@ -13,7 +13,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include "rona/domain/clip_index.h"
+#include "rona/domain/clip_runtime_plan.h"
 #include "rona/domain/model.h"
+#include "rona/domain/placement_runtime.h"
+#include "rona/domain/timeline_playback.h"
 #include "rona/domain/undo_snapshot.h"
 #include "rona/domain/modulation.h"
 #include "rona/domain/transform.h"
@@ -496,6 +500,71 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(ec ? 0 : projectBytes));
         std::fflush(stdout);
         std::filesystem::remove_all(tmp, ec);
+    }
+
+    // 7. Timeline: runtime plan compile, seek/scrub playback, placement runtime apply.
+    {
+        rona::core::Composition comp = rona::core::Composition::create_default();
+        comp.layers.resize(4);
+        rona::core::ensureLayerIds(comp);
+        rona::core::Clip graphClip;
+        graphClip.id = 500;
+        graphClip.name = "Timeline Bench";
+        graphClip.source = json{{"id", "rona_media"}, {"path", "C:/media/clip.mp4"}};
+        graphClip.media_secs = 10.0;
+        rona::core::ensureClipGraph(graphClip);
+        rona::core::NodeGraphNode fx;
+        fx.id = graphClip.clip_graph ? graphClip.clip_graph->graph.nextNodeId() : 10;
+        fx.type = "gltf_mesh";
+        fx.params = json{{"path", "C:/media/model.glb"}};
+        if (graphClip.clip_graph) graphClip.clip_graph->graph.nodes.push_back(fx);
+        comp.clips[graphClip.id] = graphClip;
+        for (int l = 0; l < static_cast<int>(comp.layers.size()); ++l) {
+            for (int c = 0; c < static_cast<int>(comp.layers[static_cast<size_t>(l)].clips.size()); ++c)
+                comp.layers[static_cast<size_t>(l)].clips[static_cast<size_t>(c)] = graphClip;
+        }
+        int64_t nextPlacement = 1;
+        for (uint64_t layerId : {comp.layers[0].id, comp.layers[1].id, comp.layers[2].id,
+                                 comp.layers[3].id}) {
+            for (int k = 0; k < 4; ++k) {
+                comp.timeline.placements.push_back(rona::core::Placement{
+                    static_cast<uint64_t>(nextPlacement++), graphClip.id, layerId,
+                    static_cast<int64_t>(k) * 3840, 3840, 0, true, "P"});
+            }
+        }
+        rona::core::ensureTimelinePages(comp);
+        results.push_back(measure("timeline.plan_compile", "timeline", "1k plan compiles", 7,
+                                  [&] {
+            size_t sink = 0;
+            for (int i = 0; i < 1000; ++i)
+                sink += rona::core::compileClipRuntimePlan(comp, graphClip).lanes.size();
+            (void)sink;
+        }));
+        results.push_back(measure("timeline.playback_seek_scrub", "timeline",
+                                  "1k seek/scrub steps", 7, [&] {
+            rona::core::TimelinePlayback playback;
+            playback.configure(comp);
+            playback.play();
+            for (int i = 0; i < 1000; ++i) {
+                const int64_t tick = (i * 37) % 15360;
+                if (i % 2 == 0) playback.scrubTo(tick);
+                else playback.seek(tick);
+            }
+        }));
+        results.push_back(measure("timeline.placement_apply_seek", "timeline",
+                                  "1k seek events + placement service", 7, [&] {
+            rona::core::TimelinePlayback playback;
+            playback.configure(comp);
+            playback.play();
+            rona::core::PlacementRuntimeService service;
+            for (int i = 0; i < 1000; ++i) {
+                const int64_t tick = (i * 37) % 15360;
+                const auto events = playback.seek(tick);
+                (void)service.apply(comp, events,
+                                    rona::core::PlaybackTick::fromPlayback(playback));
+            }
+            service.reset();
+        }));
     }
 
     std::printf("BENCH_DONE cases=%zu\n", results.size());

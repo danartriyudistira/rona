@@ -1,7 +1,9 @@
 #include "rona/ui/timeline_panel.h"
 
 #include <QAction>
+#include <QApplication>
 #include <QContextMenuEvent>
+#include <QDrag>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
 #include <QDragMoveEvent>
@@ -40,6 +42,59 @@
 namespace rona::ui {
 
 namespace {
+constexpr char kTimelinePageMime[] = "application/x-rona-timeline-page";
+
+/// Page tab button that supports drag-to-reorder inside the Timeline page strip.
+class PageTabButton : public QPushButton {
+public:
+    using QPushButton::QPushButton;
+    QString pageId;
+    int pageIndex = -1;
+    std::function<void(const QString& pageId, int targetIndex)> onPageDropped;
+
+protected:
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) pressPos_ = event->pos();
+        QPushButton::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if (!(event->buttons() & Qt::LeftButton) || pageId.isEmpty()) {
+            QPushButton::mouseMoveEvent(event);
+            return;
+        }
+        if ((event->pos() - pressPos_).manhattanLength() <
+            QApplication::startDragDistance()) {
+            QPushButton::mouseMoveEvent(event);
+            return;
+        }
+        setDown(false);
+        auto* drag = new QDrag(this);
+        auto* mime = new QMimeData();
+        mime->setData(QString::fromLatin1(kTimelinePageMime), pageId.toUtf8());
+        drag->setMimeData(mime);
+        drag->exec(Qt::MoveAction);
+    }
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        if (event->mimeData() && event->mimeData()->hasFormat(QLatin1String(kTimelinePageMime)))
+            event->acceptProposedAction();
+    }
+    void dragMoveEvent(QDragMoveEvent* event) override {
+        if (event->mimeData() && event->mimeData()->hasFormat(QLatin1String(kTimelinePageMime)))
+            event->acceptProposedAction();
+    }
+    void dropEvent(QDropEvent* event) override {
+        if (!event->mimeData() || !event->mimeData()->hasFormat(QLatin1String(kTimelinePageMime)))
+            return;
+        const QString source =
+            QString::fromUtf8(event->mimeData()->data(QLatin1String(kTimelinePageMime)));
+        event->acceptProposedAction();
+        if (onPageDropped && source != pageId) onPageDropped(source, pageIndex);
+    }
+
+private:
+    QPoint pressPos_;
+};
+
 constexpr int kRulerHeight = 30;
 constexpr int kGutterWidth = 176;
 constexpr int kRowHeight = 50;
@@ -1804,8 +1859,19 @@ void TimelinePanel::rebuildPageStrip() {
     }
     auto addPageButton = [this](const QString& text, const QString& tip, bool checkable,
                                 bool checked, std::function<void()> onClick,
-                                uint64_t pageId = 0) {
-        auto* button = new QPushButton(text, this);
+                                uint64_t pageId = 0, int pageIndex = -1) {
+        auto* button = new PageTabButton(text, this);
+        if (pageId != 0) {
+            button->pageId = QString::number(pageId);
+            button->pageIndex = pageIndex;
+            button->setAcceptDrops(true);
+            button->onPageDropped = [this](const QString& source, int targetIndex) {
+                if (!onPageMove || targetIndex < 0) return;
+                bool ok = false;
+                const uint64_t sourceId = source.toULongLong(&ok);
+                if (ok && sourceId != 0) onPageMove(sourceId, targetIndex);
+            };
+        }
         button->setCheckable(checkable);
         button->setChecked(checked);
         button->setFixedHeight(20);
@@ -1859,17 +1925,18 @@ void TimelinePanel::rebuildPageStrip() {
         }
         pageBar_->addWidget(button);
     };
-    for (const PageInfo& page : pages_) {
+    for (size_t pageIdx = 0; pageIdx < pages_.size(); ++pageIdx) {
+        const PageInfo& page = pages_[pageIdx];
         const uint64_t id = page.id;
         const QString label =
             QString::fromStdString(page.name.empty() ? std::string("Timeline") : page.name);
         addPageButton(label,
-                      QStringLiteral("Pindah Timeline page (Ctrl+PageUp/PageDown)"), true,
-                      page.active,
+                      QStringLiteral("Pindah Timeline page (Ctrl+PageUp/PageDown, drag untuk urut ulang)"),
+                      true, page.active,
                       [this, id] {
                           if (onPageSwitch) onPageSwitch(id);
                       },
-                      id);
+                      id, static_cast<int>(pageIdx));
     }
     pageBar_->addStretch(1);
     addPageButton(QStringLiteral("+ Page"), QStringLiteral("Tambah Timeline page kosong"),

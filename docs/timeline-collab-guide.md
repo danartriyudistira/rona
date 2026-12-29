@@ -180,7 +180,7 @@ Aturan sinkronisasi:
 1. **Provider lane nyata di host**: `midi.clip` sudah aktif di `timeline_lanes.cpp`;
    lanjutkan `media.video`/`media.audio`/`graph.*`/`generic.visual` dan pindahkan cabang
    `syncAudioEngine()`/`enforceUiTransport()` secara bertahap ke provider.
-2. **Multi-timeline page/tab**: model + serialisasi + repair + undo + command `timeline.page.*` + switch quantized + tab strip UI sudah ada; sisa rename/reorder polish + simpan posisi playhead per page.
+2. **Multi-timeline page/tab**: model + serialisasi + repair + undo + command `timeline.page.*` + switch quantized + tab strip UI + rename/reorder + drag tab + simpan/restore playhead per page + cancel pending (`timeline.page.cancel_switch`) sudah ada di Mac (29 Des); sisa uji acceptance lintas OS.
 3. **Node Editor → command registry**: hubungkan aksi Node Editor/Clip panel ke command
    Timeline yang sama; ClipGraph tetap source of truth edit clip.
 4. **P2 sisa kecil**: tombol “Stop All Layers”, UI lock layer, badge ownership per layer.
