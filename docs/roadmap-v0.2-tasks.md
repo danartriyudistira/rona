@@ -872,3 +872,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   grid; state tersimpan di `layout.ini`. Suite 16782 assertions / 229 test cases, ctest
   2/2, `ci-local-macos.sh` 8/8 PASS.
 
+- **Timeline layer order bottom-up (29 Des, di atas 0.2.10):** `TimelinePanel::setComposition`
+  membangun `rows_` terbalik sehingga **Layer 1 di baris paling bawah** dan layer lebih
+  tinggi di atas (`LayerRow.layerIndex` menyimpan indeks asli); `setSelectedRow`, `Add at
+  Playhead`, dan `dropClip` memetakan baris tampilan ↔ indeks layer sehingga drop/command
+  layer lock tetap benar. Suite 16782 assertions / 229 test cases, ctest 2/2.
+

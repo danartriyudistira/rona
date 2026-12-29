@@ -132,6 +132,7 @@ private:
 
     struct LayerRow {
         uint64_t id = 0;
+        int layerIndex = 0; ///< 0-based index in Composition::layers (0 = Layer 1, bottom)
         std::string name;
         int color = 0;
     };

@@ -1267,7 +1267,12 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     connect(zoomIn, &QPushButton::clicked, this, [this] { setZoom(pxPerTick_ * 1.25); });
     connect(fit, &QPushButton::clicked, this, [this] { fitToWidth(); });
     connect(add, &QPushButton::clicked, this, [this] {
-        if (onAddAtPlayhead) onAddAtPlayhead(selectedRow_, playheadTick_);
+        if (!onAddAtPlayhead) return;
+        const int layerRow =
+            selectedRow_ >= 0 && selectedRow_ < static_cast<int>(rows_.size())
+                ? rows_[static_cast<size_t>(selectedRow_)].layerIndex
+                : selectedRow_;
+        onAddAtPlayhead(layerRow, playheadTick_);
     });
     connect(densityButton_, &QPushButton::clicked, this, [this] { cycleTrackDensity(); });
     connect(collapseButton_, &QPushButton::clicked, this,
@@ -1605,10 +1610,14 @@ void TimelinePanel::pollWaveforms() {
 
 void TimelinePanel::setComposition(const core::Composition& composition) {
     rows_.clear();
-    for (const core::Layer& layer : composition.layers) {
+    // Track order is bottom-to-top like a DAW timeline: Layer 1 (composition.layers[0])
+    // sits at the bottom row, higher layers stack above it.
+    for (int i = static_cast<int>(composition.layers.size()) - 1; i >= 0; --i) {
+        const core::Layer& layer = composition.layers[static_cast<size_t>(i)];
         LayerRow row;
         row.id = layer.id;
-        row.name = layer.name.empty() ? "Layer" : layer.name;
+        row.layerIndex = i;
+        row.name = layer.name.empty() ? "Layer " + std::to_string(i + 1) : layer.name;
         row.color = layer.color;
         rows_.push_back(std::move(row));
     }
@@ -1721,8 +1730,16 @@ int64_t TimelinePanel::durationTicks() const {
     return duration;
 }
 
-void TimelinePanel::setSelectedRow(int row) {
-    selectedRow_ = std::clamp(row, 0, std::max(0, static_cast<int>(rows_.size()) - 1));
+void TimelinePanel::setSelectedRow(int layerRow) {
+    int displayRow = -1;
+    for (int r = 0; r < static_cast<int>(rows_.size()); ++r) {
+        if (rows_[static_cast<size_t>(r)].layerIndex == layerRow) {
+            displayRow = r;
+            break;
+        }
+    }
+    if (displayRow < 0) displayRow = layerRow; // fallback: already a display row
+    selectedRow_ = std::clamp(displayRow, 0, std::max(0, static_cast<int>(rows_.size()) - 1));
     if (canvas_) canvas_->update();
     refreshCaption();
 }
@@ -1874,19 +1891,23 @@ void TimelinePanel::seekTo(int64_t tick) {
     if (onScrubEnd) onScrubEnd(tick);
 }
 
-void TimelinePanel::addAtFromCanvas(int layerRow, int64_t tick) {
-    if (layerRow < 0 || layerRow >= static_cast<int>(rows_.size())) return;
-    selectedRow_ = layerRow;
+void TimelinePanel::addAtFromCanvas(int displayRow, int64_t tick) {
+    if (displayRow < 0 || displayRow >= static_cast<int>(rows_.size())) return;
+    selectedRow_ = displayRow;
     playheadTick_ = std::max<int64_t>(0, tick);
     if (canvas_) canvas_->update();
-    if (onAddAtPlayhead) onAddAtPlayhead(layerRow, playheadTick_);
+    if (onAddAtPlayhead)
+        onAddAtPlayhead(rows_[static_cast<size_t>(displayRow)].layerIndex, playheadTick_);
 }
 
-void TimelinePanel::dropClip(int sessionLayer, int sessionColumn, int row, int64_t tick) {
-    if (row < 0 || row >= static_cast<int>(rows_.size())) return;
-    selectedRow_ = row;
+void TimelinePanel::dropClip(int sessionLayer, int sessionColumn, int displayRow,
+                             int64_t tick) {
+    if (displayRow < 0 || displayRow >= static_cast<int>(rows_.size())) return;
+    selectedRow_ = displayRow;
     if (onDropSessionClip)
-        onDropSessionClip(sessionLayer, sessionColumn, row, std::max<int64_t>(0, tick));
+        onDropSessionClip(sessionLayer, sessionColumn,
+                          rows_[static_cast<size_t>(displayRow)].layerIndex,
+                          std::max<int64_t>(0, tick));
 }
 
 void TimelinePanel::emitEdit(TimelineEditRequest request) {

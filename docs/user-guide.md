@@ -352,6 +352,9 @@ downscale, audio bukan 48 kHz, atau media missing.
   - **Slim** 28 px, gutter 112 px, ruler 22 px
 - Pilihan collapse & density disimpan di `layout.ini` (`timeline/headerCollapsed`,
   `timeline/trackDensity`) dan dipulihkan saat aplikasi dibuka.
+- **Urutan track Timeline dari bawah ke atas:** Layer 1 berada di baris paling bawah, layer
+  yang lebih tinggi ditumpuk di atasnya (seperti DAW/After Effects); drop Session clip dan
+  Add at Playhead tetap memetakan baris ke layer asalnya.
 
 ## Freeze / Cook Clip (visual + audio)
 
