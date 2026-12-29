@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "rona/domain/audio_edit.h"
@@ -68,6 +69,14 @@ struct AudioClipSpec {
     double warpBeats = 0.0;
     double projectBpm = 120.0;
     float warpPitch = 1.0f;
+    /// Timeline provider-owned placement offset is applied inside AudioEngine::setScene().
+    /// `timelineSourceStart` is the un-offset source start (for warp remapping) and
+    /// `timelineSourceDuration` clamps the resulting position to the media duration.
+    double timelineSourceStart = -1.0;
+    double timelineSourceDuration = 0.0;
+    /// Placement identity used to resolve the active/retired provider lane state; 0 for
+    /// Session clips and preview-only voices.
+    uint64_t timelinePlacementId = 0;
 };
 
 struct AudioClipStatus {
@@ -192,6 +201,17 @@ public:
     /// Replaces the set of stretches clips. Called from the UI thread every tick.
     void setScene(std::vector<AudioClipSpec> clips, float master);
 
+    /// Timeline ClipLane providers own placement transport actions. They publish the
+    /// active placement's clip offset, loop mode and seek serial per layer; setScene()
+    /// applies those values to matching AudioClipSpecs so the host does not read
+    /// placement bookkeeping from LayerRuntime.
+    void setTimelineClipState(uint64_t placementId, uint64_t clipId, double clipOffsetSeconds,
+                              bool placementLoop, int64_t seekSerial, bool active);
+    /// True when provider state changed since the last setScene(); host republishes its
+    /// base specs (e.g. after an in-place Timeline seek) so existing voices seek.
+    bool takeTimelineSceneDirty();
+    void clearTimelineClipStates();
+
     /// True when the engine has taken this clip's audio over, so the native source has to
     /// stay muted (otherwise the two paths would double up).
     bool ownsAudio(uint64_t clipId) const;
@@ -257,6 +277,16 @@ private:
     ~AudioEngine();
     AudioEngine(const AudioEngine&) = delete;
     AudioEngine& operator=(const AudioEngine&) = delete;
+
+    struct TimelineClipState {
+        uint64_t clipId = 0;
+        double offsetSeconds = 0.0;
+        bool placementLoop = false;
+        int64_t seekSerial = 0;
+        bool active = false;
+    };
+    std::unordered_map<uint64_t, TimelineClipState> timelineClipStates_;
+    bool timelineSceneDirty_ = false;
 };
 
 } // namespace rona::render

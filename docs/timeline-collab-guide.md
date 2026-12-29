@@ -177,9 +177,12 @@ Aturan sinkronisasi:
 
 ## 6. Gap yang masih perlu dilengkapi bersama
 
-1. **Provider lane nyata di host**: `midi.clip` sudah aktif di `timeline_lanes.cpp`;
-   lanjutkan `media.video`/`media.audio`/`graph.*`/`generic.visual` dan pindahkan cabang
-   `syncAudioEngine()`/`enforceUiTransport()` secara bertahap ke provider.
+1. **Provider lane nyata di host**: selesai (29 Des) — `midi.clip`, `media.video`,
+   `media.audio`, `graph.visual`, `graph.audio`, `generic.visual` aktif di
+   `timeline_lanes.cpp`; provider mempublikasikan `TimelineLaneState` (keyed placementId)
+   dan mengirim aksi ke `AudioEngine`/MIDI. `syncAudioEngine()` dan `enforceUiTransport()`
+   hanya membaca state generik provider; field placement duplikat di `LayerRuntime` sudah
+   dihapus, dan snapshot Studio memakai state provider retired lewat `placement_id`.
 2. **Multi-timeline page/tab**: model + serialisasi + repair + undo + command `timeline.page.*` + switch quantized + tab strip UI + rename/reorder + drag tab + simpan/restore playhead per page + cancel pending (`timeline.page.cancel_switch`) sudah ada di Mac (29 Des); sisa uji acceptance lintas OS.
 3. **Node Editor → command registry**: hubungkan aksi Node Editor/Clip panel ke command
    Timeline yang sama; ClipGraph tetap source of truth edit clip.

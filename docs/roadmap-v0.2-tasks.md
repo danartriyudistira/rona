@@ -965,3 +965,15 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   dan `executeTimelineCommand` menolak command `timeline.*` saat nonaktif. Suite 16785
   assertions / 229 test cases, ctest 2/2.
 
+
+- **P1 Timeline selesai — provider `ClipLane` nyata (29 Des, di atas 0.2.10):**
+  provider `media.video`, `media.audio`, `graph.visual`, `graph.audio`, `generic.visual`,
+  `midi.clip` mempublikasikan `TimelineLaneState` miliknya (keyed `placementId`) dan
+  menjalankan aksi engine langsung: `AudioEngine::setTimelineClipState()` menerapkan
+  offset/warp/loop/seek di `AudioEngine::setScene()`, `midi.clip` memanggil
+  `seekLayerClipBeat()`. `MainWindow::syncAudioEngine()` dan `enforceUiTransport()` tidak
+  lagi membaca `PlacementRuntimeService::activeContext()` atau field placement duplikat di
+  `LayerRuntime`/`program.layers`; `LayerRuntime::placement_clip_start_tick`,
+  `placement_seek_serial`, `placement_loop` dihapus. State retired dipertahankan agar
+  snapshot Studio tetap sinkron; dibersihkan saat reset/load/undo/Stop All. Layout/tema
+  tidak berubah; suite lulus, `ctest` 2/2, release smoke lulus.

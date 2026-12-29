@@ -2397,12 +2397,76 @@ float AudioEngine::fftGain() const {
 }
 
 void AudioEngine::setScene(std::vector<AudioClipSpec> clips, float master) {
+    timelineSceneDirty_ = false;
+    for (AudioClipSpec& spec : clips) {
+        if (spec.timelinePlacementId == 0) continue;
+        const auto it = timelineClipStates_.find(spec.timelinePlacementId);
+        if (it == timelineClipStates_.end() || it->second.clipId != spec.clipId) continue;
+        const TimelineClipState& state = it->second;
+        spec.seekSerial = state.seekSerial;
+        if (state.placementLoop)
+            spec.clockMode = static_cast<int>(syntetika::core::ClockMode::Loop);
+        if (state.offsetSeconds <= 0.0) continue;
+        if (spec.directPcm) {
+            spec.position += state.offsetSeconds;
+        } else if (spec.warpEnabled && spec.timelineSourceStart >= 0.0 &&
+                   spec.warpMarkers.size() >= 2) {
+            const double limit = spec.timelineSourceDuration > 0.0
+                                     ? spec.timelineSourceDuration
+                                     : spec.timelineSourceStart;
+            const double sourceStart = std::clamp(spec.timelineSourceStart + state.offsetSeconds,
+                                                  0.0, std::max(0.0, limit));
+            const double cacheStart = core::audioWarpCacheSecondsAtSource(
+                spec.warpMarkers, spec.warpPlayStart, spec.warpPlayEnd, spec.projectBpm,
+                sourceStart, 48000.0);
+            const double maxPos = spec.out > 0.0 ? spec.out : std::max(0.0, spec.out);
+            spec.position = std::clamp(cacheStart, 0.0, maxPos);
+        } else {
+            const double maxPos =
+                spec.out > 0.0 ? spec.out : std::max(spec.in, spec.timelineSourceDuration);
+            spec.position = std::clamp(spec.position + state.offsetSeconds, spec.in,
+                                       std::max(spec.in, maxPos));
+        }
+    }
 #if defined(RONA_HAVE_OBS)
     engine().setScene(std::move(clips), master);
 #else
     (void)clips;
     (void)master;
 #endif
+}
+
+void AudioEngine::setTimelineClipState(uint64_t placementId, uint64_t clipId,
+                                       double clipOffsetSeconds, bool placementLoop,
+                                       int64_t seekSerial, bool active) {
+    if (placementId == 0 || clipId == 0) return;
+    if (!active) {
+        const auto it = timelineClipStates_.find(placementId);
+        if (it != timelineClipStates_.end() && it->second.clipId == clipId) {
+            // Retain the placement timing for a Studio program snapshot; live layers
+            // clear placement_id before the next scene is built.
+            it->second.active = false;
+        }
+        return;
+    }
+    TimelineClipState& state = timelineClipStates_[placementId];
+    if (state.active && state.clipId == clipId &&
+        state.offsetSeconds == clipOffsetSeconds && state.placementLoop == placementLoop &&
+        state.seekSerial == seekSerial)
+        return;
+    state = TimelineClipState{clipId, clipOffsetSeconds, placementLoop, seekSerial, true};
+    timelineSceneDirty_ = true;
+}
+
+bool AudioEngine::takeTimelineSceneDirty() {
+    const bool dirty = timelineSceneDirty_;
+    timelineSceneDirty_ = false;
+    return dirty;
+}
+
+void AudioEngine::clearTimelineClipStates() {
+    timelineClipStates_.clear();
+    timelineSceneDirty_ = false;
 }
 
 bool AudioEngine::ownsAudio(uint64_t clipId) const {

@@ -157,25 +157,28 @@ Urutan disarankan; kerjakan satu paket per commit kecil + test + smoke. Update s
 bagian ini saat selesai agar tim Windows tahu progresnya.
 
 ### P1 sisa — provider `ClipLane` nyata & kurangi hardcode host
-- [~] Provider `media.video` + `media.audio` (engine/OBS native/ClipGraph lanes):
+- [x] Provider `media.video` + `media.audio` (engine/OBS native/ClipGraph lanes):
       **29 Des (Mac)** — factory `media.video`, `media.audio`, `graph.visual`, `graph.audio`,
-      `generic.visual`, `midi.clip` sudah terdaftar di `timeline_lanes.cpp`
-      (`TrackedTransportLane` menyimpan context/loop/playing; `timeline.lanes` melaporkan
-      6 provider). Engine seek/loop media masih lewat bridge `LayerRuntime` di host
-      (`needTimelineSeek`, `timelineSeekSerial`, `AudioClipSpec.seekSerial`) — pemindahan
-      aksi engine ke provider adalah langkah berikutnya.
-- [~] Provider `graph.visual` / `graph.audio` / `generic.visual`: terdaftar + compiler
-      `ClipRuntimePlan` mengklasifikasikan `rona_nodes` sebagai `graph.visual` (sebelumnya
-      fallback `generic.visual`); engine transport tetap bridge host sampai refactor selesai.
-- [~] Pindahkan cabang hardcode `MainWindow::syncAudioEngine()` dan
-      `MainWindow::enforceUiTransport()` secara bertahap ke provider. **29 Des (Mac):**
-      `PlacementRuntimeService::activeContext(layerId)` menyimpan `TransportContext` terakhir
-      yang dikirim ke `ClipLane` provider; loop live di `syncAudioEngine()` dan entry live di
-      `enforceUiTransport()` kini membaca `clipTick`/`seekSerial`/`placementLoop` dari
-      service ini (bukan duplikat field `LayerRuntime`); `Entry.timelineClipStartTick`
-      disnapshot sekali per pass. Studio program snapshot masih memakai bookkeeping
-      `program.layers`. Aksi engine seek/loop media tetap lewat bridge host sampai provider
-      mengambil alih langsung.
+      `generic.visual`, `midi.clip` terdaftar di `timeline_lanes.cpp`; `timeline.lanes`
+      melaporkan 6 provider. **29 Des (Windows):** provider mempublikasikan state transport
+      miliknya (`TimelineLaneState`, keyed `placementId`) dan menjalankan aksi engine
+      langsung: `AudioEngine::setTimelineClipState()` untuk offset/loop/seek audio
+      graph/media (diterapkan di `AudioEngine::setScene()`), `seekLayerClipBeat()` untuk
+      MIDI; `enforceUiTransport()` membaca state provider secara generik untuk transport
+      OBS native.
+- [x] Provider `graph.visual` / `graph.audio` / `generic.visual`: terdaftar + compiler
+      `ClipRuntimePlan` mengklasifikasikan `rona_nodes` sebagai `graph.visual`; seluruh lane
+      memakai kontrak state provider yang sama tanpa cabang tipe clip di host.
+- [x] Pindahkan cabang hardcode `MainWindow::syncAudioEngine()` dan
+      `MainWindow::enforceUiTransport()` ke provider. **29 Des (Mac):** `activeContext`
+      dipakai untuk live. **29 Des (Windows):** `syncAudioEngine()` dan
+      `enforceUiTransport()` tidak lagi membaca `placementRuntime_.activeContext()` atau
+      field placement di `LayerRuntime`/`program.layers`; field duplikat
+      `placement_clip_start_tick`/`placement_seek_serial`/`placement_loop` dihapus dari
+      `LayerRuntime`. Snapshot Studio memakai `placement_id` dan provider state retired
+      (dipertahankan saat placement stop, dibersihkan saat reset/load/undo/Stop All).
+      `AudioClipSpec` membawa `timelinePlacementId`; engine menerapkan offset/warp/loop/seek
+      dari state provider.
 - [x] Perluas test compiler `ClipRuntimePlan` per tipe clip (media/MIDI/generator/3D/HTML/
       ClipGraph) dan test bahwa plan menghasilkan `lanes[]` yang tepat
       (`ClipRuntimePlan lane providers cover media, MIDI, graph, 3D and HTML clips`).
