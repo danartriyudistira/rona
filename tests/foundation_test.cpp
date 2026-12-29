@@ -807,6 +807,154 @@ void writeProjectEntry(const std::string& path, const char* entry, const std::st
 }
 } // namespace
 
+TEST_CASE("Timeline pages migrate, edit, duplicate, switch and round-trip") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    Clip clip;
+    clip.id = 10;
+    clip.name = "Clip";
+    clip.source = {{"id", "plasma"}};
+    comp.layers[0].clips.resize(1);
+    comp.layers[0].clips[0] = clip;
+    comp.clips[10] = clip;
+    comp.next_id = 20;
+    comp.timeline.placements = {Placement{1, 10, layerA, 0, 3840, 0, true, "Intro"}};
+    comp.timeline.markers = {TimelineMarker{1, 1920, "Drop", 1}};
+    comp.timeline.loop = TimelineLoop{true, 0, 7680};
+    std::string error;
+
+    // Legacy single timeline validates as a single-page project.
+    CHECK(validateTimelinePages(comp, &error));
+    const uint64_t page1 = ensureTimelinePages(comp);
+    REQUIRE(page1 != 0);
+    REQUIRE(comp.timeline_pages.size() == 1);
+    CHECK(comp.active_timeline_id == page1);
+    CHECK(comp.timeline_pages[0].name == "Timeline 1");
+    CHECK(comp.timeline_pages[0].timeline == comp.timeline);
+    CHECK(comp.timeline_pages[0].timeline.placements.size() == 1);
+    CHECK(validateTimelinePages(comp, &error));
+
+    // New page becomes active; the original page keeps its placements/markers/loop.
+    const uint64_t page2 = addTimelinePage(comp, "Outro", 4);
+    REQUIRE(page2 != 0);
+    REQUIRE(comp.timeline_pages.size() == 2);
+    CHECK(comp.active_timeline_id == page2);
+    CHECK(comp.timeline.empty());
+    CHECK(findTimelinePage(comp, page1)->timeline.placements.size() == 1);
+    CHECK(findTimelinePage(comp, page2)->name == "Outro");
+    CHECK(findTimelinePage(comp, page2)->color == 4);
+
+    Placement page2Placement{30, 10, layerA, 0, 1920, 0, true, "OutroA"};
+    activeTimeline(comp).placements.push_back(page2Placement);
+    syncActiveTimeline(comp);
+    CHECK(comp.timeline.placements.size() == 1);
+    CHECK(comp.timeline.placements[0].label == "OutroA");
+
+    // Switching back commits the mirror and mirrors the selected page.
+    CHECK(setActiveTimelinePage(comp, page1));
+    CHECK(comp.active_timeline_id == page1);
+    CHECK(comp.timeline == findTimelinePage(comp, page1)->timeline);
+    CHECK(comp.timeline.placements[0].label == "Intro");
+    CHECK_FALSE(setActiveTimelinePage(comp, 999999));
+
+    // Editing the active mirror is committed into the page when switching away.
+    comp.timeline.markers.push_back(TimelineMarker{2, 3840, "Verse", 2});
+    CHECK(setActiveTimelinePage(comp, page2));
+    CHECK(findTimelinePage(comp, page1)->timeline.markers.size() == 2);
+    CHECK(comp.timeline.placements[0].label == "OutroA");
+
+    // Duplicate gets fresh page/placement/marker ids, inserts after source and activates.
+    const uint64_t page3 = duplicateTimelinePage(comp, page2, "Outro Copy");
+    REQUIRE(page3 != 0);
+    REQUIRE(comp.timeline_pages.size() == 3);
+    CHECK(comp.active_timeline_id == page3);
+    CHECK(comp.timeline_pages[1].id == page2);
+    CHECK(comp.timeline_pages[2].id == page3);
+    const TimelinePage* dup = findTimelinePage(comp, page3);
+    const TimelinePage* src = findTimelinePage(comp, page2);
+    REQUIRE(dup != nullptr);
+    REQUIRE(src != nullptr);
+    CHECK(dup->name == "Outro Copy");
+    REQUIRE(dup->timeline.placements.size() == 1);
+    CHECK(dup->timeline.placements[0].label == "OutroA");
+    CHECK(dup->timeline.placements[0].id != src->timeline.placements[0].id);
+    CHECK(dup->timeline == comp.timeline);
+    CHECK(validateTimelinePages(comp, &error));
+
+    // Reorder tabs without changing the active page.
+    CHECK(moveTimelinePage(comp, page1, 2));
+    CHECK(comp.timeline_pages[2].id == page1);
+    CHECK_FALSE(moveTimelinePage(comp, page1, 2));
+    CHECK(comp.active_timeline_id == page3);
+
+    // Removing the active page selects a neighbor and syncs the mirror.
+    CHECK(removeTimelinePage(comp, page3));
+    REQUIRE(comp.timeline_pages.size() == 2);
+    CHECK(comp.active_timeline_id != page3);
+    CHECK(findTimelinePage(comp, comp.active_timeline_id) != nullptr);
+    CHECK(comp.timeline == findTimelinePage(comp, comp.active_timeline_id)->timeline);
+    CHECK(validateTimelinePages(comp, &error));
+
+    // Repair fixes zero page id/name and assigns fresh cross-page placement ids.
+    TimelinePage broken;
+    broken.timeline.placements = {
+        Placement{0, 10, layerA, 3840, 1920, 0, false, "Broken"}};
+    comp.timeline_pages.push_back(broken);
+    CHECK_FALSE(validateTimelinePages(comp, &error));
+    std::vector<std::string> log;
+    repairTimelinePages(comp, &log);
+    CHECK(validateTimelinePages(comp, &error));
+    CHECK(comp.timeline_pages.back().id != 0);
+    CHECK_FALSE(comp.timeline_pages.back().name.empty());
+    CHECK_FALSE(log.empty());
+
+    // Remove until one page remains; the last page cannot be removed.
+    while (comp.timeline_pages.size() > 1) {
+        const uint64_t id = comp.timeline_pages.back().id;
+        CHECK(removeTimelinePage(comp, id));
+    }
+    CHECK_FALSE(removeTimelinePage(comp, comp.timeline_pages.front().id));
+    CHECK(comp.timeline_pages.size() == 1);
+
+    // Add a second page again for JSON/project roundtrip checks.
+    const uint64_t extra = addTimelinePage(comp, "Finale", 2);
+    REQUIRE(extra != 0);
+    const json encoded = comp;
+    REQUIRE(encoded.contains("timelinePages"));
+    REQUIRE(encoded.contains("activeTimelineId"));
+    REQUIRE(encoded["timelinePages"].is_array());
+    CHECK(encoded["timelinePages"].size() == comp.timeline_pages.size());
+    Composition decoded = encoded.get<Composition>();
+    CHECK(decoded.timeline_pages == comp.timeline_pages);
+    CHECK(decoded.active_timeline_id == comp.active_timeline_id);
+    CHECK(decoded.timeline == comp.timeline);
+    CHECK(validateTimelinePages(decoded, &error));
+
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "rona-timeline-pages-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path path = dir / "pages.rona";
+    REQUIRE(saveProject(path.string(), comp).ok);
+    Composition loaded;
+    REQUIRE(loadProject(path.string(), loaded).ok);
+    CHECK(loaded.timeline_pages.size() == comp.timeline_pages.size());
+    CHECK(loaded.active_timeline_id == comp.active_timeline_id);
+    CHECK(loaded.timeline_pages == comp.timeline_pages);
+    CHECK(loaded.timeline == comp.timeline);
+    CHECK(validateTimelinePages(loaded, &error));
+
+    // Undo snapshot keeps all pages and the active id.
+    UndoSnapshot snap = UndoSnapshot::capture(loaded);
+    Composition restored = snap.materialize();
+    CHECK(restored.timeline_pages == loaded.timeline_pages);
+    CHECK(restored.active_timeline_id == loaded.active_timeline_id);
+    fs::remove_all(dir, ec);
+}
+
 TEST_CASE("Projects stay format v2 until timeline/pool is used, then save/load round-trip v3") {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "rona-timeline-project-test";
@@ -849,6 +997,8 @@ TEST_CASE("Projects stay format v2 until timeline/pool is used, then save/load r
     const json v3Body = json::parse(readProjectEntry(v3Path.string(), "visuals/composition.json"));
     CHECK(v3Body.contains("clips"));
     CHECK(v3Body.contains("timeline"));
+    CHECK_FALSE(v3Body.contains("timelinePages"));
+    CHECK_FALSE(v3Body.contains("activeTimelineId"));
     CHECK(v3Body["clips"].contains("5"));
     CHECK(v3Body["timeline"]["placements"][0]["start_tick"] == 0);
     CHECK(v3Body["timeline"]["placements"][0]["length_ticks"] == 3840);
@@ -863,6 +1013,7 @@ TEST_CASE("Projects stay format v2 until timeline/pool is used, then save/load r
     CHECK(v3Loaded.timeline.loop.enabled);
     CHECK(v3Loaded.clips.count(5) == 1);
     CHECK(v3Loaded.clips.at(5).name == "Legacy");
+    CHECK(v3Loaded.timeline_pages.empty());
     std::string error;
     CHECK(validateTimeline(v3Loaded.timeline, v3Loaded, &error));
 

@@ -141,6 +141,8 @@ Composition copyCompositionMetadata(const Composition& src) {
     out.dashboard_panel = src.dashboard_panel;
     out.next_id = src.next_id;
     out.timeline = src.timeline;
+    out.timeline_pages = src.timeline_pages;
+    out.active_timeline_id = src.active_timeline_id;
     // Pool clips are independent definitions; copying them keeps undo snapshots complete
     // until v0.3 moves clip storage to shared pool references.
     out.clips = src.clips;
@@ -221,6 +223,16 @@ size_t estimateSnapshotMetadataBytes(const Composition& meta) {
         total += placement.label.capacity() + 16;
     for (const TimelineMarker& marker : meta.timeline.markers)
         total += marker.name.capacity() + 16;
+    total += meta.timeline_pages.capacity() * sizeof(TimelinePage);
+    for (const TimelinePage& page : meta.timeline_pages) {
+        total += page.name.capacity() + 16;
+        total += page.timeline.placements.capacity() * sizeof(Placement);
+        total += page.timeline.markers.capacity() * sizeof(TimelineMarker);
+        for (const Placement& placement : page.timeline.placements)
+            total += placement.label.capacity() + 16;
+        for (const TimelineMarker& marker : page.timeline.markers)
+            total += marker.name.capacity() + 16;
+    }
     for (const auto& [id, clip] : meta.clips) {
         (void)id;
         total += estimateClipBytes(clip);

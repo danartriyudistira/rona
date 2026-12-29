@@ -113,6 +113,23 @@ void from_json(const json& j, Timeline& v) {
             if (item.is_object()) v.placements.push_back(item.get<Placement>());
 }
 
+void to_json(json& j, const TimelinePage& v) {
+    j = json{{"id", v.id},
+             {"name", v.name},
+             {"color", v.color},
+             {"timeline", v.timeline}};
+}
+
+void from_json(const json& j, TimelinePage& v) {
+    v = TimelinePage{};
+    if (!j.is_object()) return;
+    v.id = getOr<uint64_t>(j, "id", 0);
+    v.name = getOr<std::string>(j, "name", std::string());
+    v.color = getOr<int>(j, "color", 0);
+    if (const auto it = j.find("timeline"); it != j.end() && it->is_object())
+        v.timeline = it->get<Timeline>();
+}
+
 int64_t Timeline::durationTicks() const {
     int64_t duration = 0;
     for (const Placement& placement : placements)
@@ -361,6 +378,300 @@ void repairTimeline(Timeline& timeline, Composition& composition,
     });
     timeline.placements = std::move(kept);
     composition.next_id = std::max(composition.next_id, next);
+}
+
+// --- Multi-timeline pages --------------------------------------------------
+
+namespace {
+
+uint64_t maxGlobalId(const Composition& composition) {
+    uint64_t maxId = composition.next_id > 0 ? composition.next_id - 1 : 0;
+    auto bump = [&](uint64_t id) {
+        if (id > maxId) maxId = id;
+    };
+    for (const auto& [id, clip] : composition.clips) {
+        (void)clip;
+        bump(id);
+    }
+    for (const TimelineMarker& marker : composition.timeline.markers) bump(marker.id);
+    for (const Placement& placement : composition.timeline.placements) bump(placement.id);
+    for (const TimelinePage& page : composition.timeline_pages) {
+        bump(page.id);
+        for (const TimelineMarker& marker : page.timeline.markers) bump(marker.id);
+        for (const Placement& placement : page.timeline.placements) bump(placement.id);
+    }
+    return maxId;
+}
+
+uint64_t allocateGlobalId(Composition& composition) {
+    const uint64_t id = maxGlobalId(composition) + 1;
+    composition.next_id = std::max(composition.next_id, id + 1);
+    return id;
+}
+
+} // namespace
+
+TimelinePage* findTimelinePage(Composition& composition, uint64_t pageId) {
+    if (pageId == 0) return nullptr;
+    for (TimelinePage& page : composition.timeline_pages)
+        if (page.id == pageId) return &page;
+    return nullptr;
+}
+
+const TimelinePage* findTimelinePage(const Composition& composition, uint64_t pageId) {
+    if (pageId == 0) return nullptr;
+    for (const TimelinePage& page : composition.timeline_pages)
+        if (page.id == pageId) return &page;
+    return nullptr;
+}
+
+TimelinePage* activeTimelinePage(Composition& composition) {
+    return findTimelinePage(composition, composition.active_timeline_id);
+}
+
+const TimelinePage* activeTimelinePage(const Composition& composition) {
+    return findTimelinePage(composition, composition.active_timeline_id);
+}
+
+Timeline& activeTimeline(Composition& composition) {
+    if (TimelinePage* page = activeTimelinePage(composition)) return page->timeline;
+    return composition.timeline;
+}
+
+const Timeline& activeTimeline(const Composition& composition) {
+    if (const TimelinePage* page = activeTimelinePage(composition)) return page->timeline;
+    return composition.timeline;
+}
+
+void commitActiveTimeline(Composition& composition) {
+    if (TimelinePage* page = activeTimelinePage(composition))
+        page->timeline = composition.timeline;
+}
+
+void syncActiveTimeline(Composition& composition) {
+    if (composition.timeline_pages.empty()) return;
+    if (const TimelinePage* page = activeTimelinePage(composition)) {
+        composition.timeline = page->timeline;
+        return;
+    }
+    composition.active_timeline_id = composition.timeline_pages.front().id;
+    composition.timeline = composition.timeline_pages.front().timeline;
+}
+
+uint64_t ensureTimelinePages(Composition& composition) {
+    if (composition.timeline_pages.empty()) {
+        TimelinePage page;
+        page.id = allocateGlobalId(composition);
+        page.name = "Timeline 1";
+        page.timeline = composition.timeline;
+        composition.timeline_pages.push_back(std::move(page));
+        composition.active_timeline_id = composition.timeline_pages.front().id;
+        return composition.active_timeline_id;
+    }
+    commitActiveTimeline(composition);
+    bool found = false;
+    for (const TimelinePage& page : composition.timeline_pages) {
+        if (page.id == composition.active_timeline_id) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) composition.active_timeline_id = composition.timeline_pages.front().id;
+    syncActiveTimeline(composition);
+    return composition.active_timeline_id;
+}
+
+bool validateTimelinePages(const Composition& composition, std::string* error) {
+    if (error) error->clear();
+    if (composition.timeline_pages.empty()) return true;
+    std::unordered_set<uint64_t> pageIds;
+    for (const TimelinePage& page : composition.timeline_pages) {
+        if (page.id == 0) {
+            if (error) *error = "timeline page has id 0";
+            return false;
+        }
+        if (!pageIds.insert(page.id).second) {
+            if (error) *error = "duplicate timeline page id " + std::to_string(page.id);
+            return false;
+        }
+    }
+    if (composition.active_timeline_id == 0 ||
+        !pageIds.count(composition.active_timeline_id)) {
+        if (error) *error = "active timeline page is missing";
+        return false;
+    }
+    for (const TimelinePage& page : composition.timeline_pages) {
+        std::string pageError;
+        if (!validateTimeline(page.timeline, composition, &pageError)) {
+            if (error) *error = "page " + std::to_string(page.id) + ": " + pageError;
+            return false;
+        }
+    }
+    return true;
+}
+
+void repairTimelinePages(Composition& composition, std::vector<std::string>* log) {
+    auto note = [&](const std::string& message) {
+        if (log) log->push_back(message);
+    };
+    if (composition.timeline_pages.empty()) {
+        TimelinePage page;
+        page.id = allocateGlobalId(composition);
+        page.name = "Timeline 1";
+        page.timeline = composition.timeline;
+        composition.timeline_pages.push_back(std::move(page));
+        composition.active_timeline_id = composition.timeline_pages.front().id;
+        note("timeline pages: migrated single timeline into page " +
+             std::to_string(composition.active_timeline_id));
+    }
+    std::unordered_set<uint64_t> usedPageIds;
+    for (TimelinePage& page : composition.timeline_pages) {
+        if (page.id == 0 || usedPageIds.count(page.id)) {
+            const uint64_t old = page.id;
+            page.id = allocateGlobalId(composition);
+            note("timeline page id " + std::to_string(old) + " -> " +
+                 std::to_string(page.id));
+        }
+        usedPageIds.insert(page.id);
+    }
+    for (size_t i = 0; i < composition.timeline_pages.size(); ++i) {
+        TimelinePage& page = composition.timeline_pages[i];
+        if (page.name.empty()) page.name = "Timeline " + std::to_string(i + 1);
+    }
+    if (!usedPageIds.count(composition.active_timeline_id)) {
+        const uint64_t old = composition.active_timeline_id;
+        composition.active_timeline_id = composition.timeline_pages.front().id;
+        note("timeline active page " + std::to_string(old) + " -> " +
+             std::to_string(composition.active_timeline_id));
+    }
+
+    ensureLayerIds(composition);
+    buildClipPool(composition);
+    for (TimelinePage& page : composition.timeline_pages) {
+        std::vector<std::string> pageLog;
+        repairTimeline(page.timeline, composition, &pageLog);
+        for (size_t i = 0; i < pageLog.size(); ++i)
+            note("page " + std::to_string(page.id) + ": " + pageLog[i]);
+    }
+
+    // Enforce global uniqueness of placement/marker ids across pages after per-page repair
+    // (a page copied from disk could carry ids that exist in another page).
+    std::unordered_set<uint64_t> markerIds;
+    std::unordered_set<uint64_t> placementIds;
+    uint64_t nextId = std::max(maxGlobalId(composition) + 1,
+                               composition.next_id > 0 ? composition.next_id : 1);
+    for (TimelinePage& page : composition.timeline_pages) {
+        for (TimelineMarker& marker : page.timeline.markers) {
+            if (!markerIds.insert(marker.id).second) {
+                marker.id = nextId++;
+                markerIds.insert(marker.id);
+                note("page " + std::to_string(page.id) + ": moved marker id to " +
+                     std::to_string(marker.id));
+            }
+        }
+        for (Placement& placement : page.timeline.placements) {
+            if (!placementIds.insert(placement.id).second) {
+                placement.id = nextId++;
+                placementIds.insert(placement.id);
+                note("page " + std::to_string(page.id) + ": moved placement id to " +
+                     std::to_string(placement.id));
+            }
+        }
+    }
+    composition.next_id = std::max(composition.next_id, nextId);
+    syncActiveTimeline(composition);
+}
+
+bool setActiveTimelinePage(Composition& composition, uint64_t pageId) {
+    if (!findTimelinePage(composition, pageId)) return false;
+    commitActiveTimeline(composition);
+    composition.active_timeline_id = pageId;
+    syncActiveTimeline(composition);
+    return true;
+}
+
+uint64_t addTimelinePage(Composition& composition, const std::string& name, int color) {
+    ensureTimelinePages(composition);
+    TimelinePage page;
+    page.id = allocateGlobalId(composition);
+    page.name = name.empty()
+                    ? "Timeline " + std::to_string(composition.timeline_pages.size() + 1)
+                    : name;
+    page.color = color;
+    const uint64_t id = page.id;
+    composition.timeline_pages.push_back(std::move(page));
+    composition.active_timeline_id = id;
+    syncActiveTimeline(composition);
+    return id;
+}
+
+uint64_t duplicateTimelinePage(Composition& composition, uint64_t sourcePageId,
+                               const std::string& name) {
+    ensureTimelinePages(composition);
+    if (sourcePageId == 0) sourcePageId = composition.active_timeline_id;
+    int sourceIndex = -1;
+    for (size_t i = 0; i < composition.timeline_pages.size(); ++i) {
+        if (composition.timeline_pages[i].id == sourcePageId) {
+            sourceIndex = static_cast<int>(i);
+            break;
+        }
+    }
+    if (sourceIndex < 0) return 0;
+    TimelinePage copy = composition.timeline_pages[static_cast<size_t>(sourceIndex)];
+    uint64_t nextId = maxGlobalId(composition) + 1;
+    copy.id = nextId++;
+    copy.name = name.empty() ? copy.name + " Copy" : name;
+    for (TimelineMarker& marker : copy.timeline.markers) marker.id = nextId++;
+    for (Placement& placement : copy.timeline.placements) placement.id = nextId++;
+    const uint64_t id = copy.id;
+    composition.next_id = std::max(composition.next_id, nextId);
+    composition.timeline_pages.insert(
+        composition.timeline_pages.begin() + sourceIndex + 1, std::move(copy));
+    composition.active_timeline_id = id;
+    syncActiveTimeline(composition);
+    return id;
+}
+
+bool removeTimelinePage(Composition& composition, uint64_t pageId) {
+    if (composition.timeline_pages.size() <= 1) return false;
+    int index = -1;
+    for (size_t i = 0; i < composition.timeline_pages.size(); ++i) {
+        if (composition.timeline_pages[i].id == pageId) {
+            index = static_cast<int>(i);
+            break;
+        }
+    }
+    if (index < 0) return false;
+    const bool removingActive = composition.active_timeline_id == pageId;
+    commitActiveTimeline(composition);
+    composition.timeline_pages.erase(composition.timeline_pages.begin() + index);
+    if (removingActive) {
+        const int nextIndex =
+            std::clamp(index, 0, static_cast<int>(composition.timeline_pages.size()) - 1);
+        composition.active_timeline_id =
+            composition.timeline_pages[static_cast<size_t>(nextIndex)].id;
+        syncActiveTimeline(composition);
+    }
+    return true;
+}
+
+bool moveTimelinePage(Composition& composition, uint64_t pageId, int newIndex) {
+    int index = -1;
+    for (size_t i = 0; i < composition.timeline_pages.size(); ++i) {
+        if (composition.timeline_pages[i].id == pageId) {
+            index = static_cast<int>(i);
+            break;
+        }
+    }
+    if (index < 0) return false;
+    const int target = std::clamp(newIndex, 0,
+                                  static_cast<int>(composition.timeline_pages.size()) - 1);
+    if (target == index) return false;
+    TimelinePage page = std::move(composition.timeline_pages[static_cast<size_t>(index)]);
+    composition.timeline_pages.erase(composition.timeline_pages.begin() + index);
+    composition.timeline_pages.insert(composition.timeline_pages.begin() + target,
+                                      std::move(page));
+    return true;
 }
 
 TimelineSnapshot timelineSnapshot(const Composition& composition, int64_t songTick) {

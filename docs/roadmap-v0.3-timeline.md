@@ -694,6 +694,22 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   `timeline.commands` lewat `MainWindow::executeTimelineCommand`). Panduan kerja bersama
   Windows-Mac ada di `docs/timeline-collab-guide.md`. Versi tetap 0.2.10; suite
   **9335 assertions / 222 test cases**, `ctest` 2/2, release smoke lulus.
+- **P3 multi-timeline core (29 Des):** model `TimelinePage { id, name, color, timeline }` +
+  `Composition.timeline_pages`/`active_timeline_id` dengan mirror `Composition.timeline`
+  untuk kompatibilitas kode/panel lama. Helper murni: `findTimelinePage`,
+  `activeTimelinePage`, `activeTimeline`, `commitActiveTimeline`, `syncActiveTimeline`,
+  `ensureTimelinePages`, `validateTimelinePages`, `repairTimelinePages`,
+  `setActiveTimelinePage`, `addTimelinePage`, `duplicateTimelinePage`,
+  `removeTimelinePage`, `moveTimelinePage`. Serialisasi additive v3 (`timelinePages` +
+  `activeTimelineId`; proyek satu page lama tetap hanya `timeline`), migrasi legacy ke
+  page 1 saat page dipakai, repair id page/placement/marker lintas page, dan undo snapshot
+  ikut menyimpan semua page + active id. Command registry/MCP: `timeline.page.list|add|
+  duplicate|remove|switch|move` (mutasi ditolak saat Timeline playing sampai switch
+  quantized tersedia); `syncTimelinePlaybackConfigurationLocked` membandingkan page id
+  sehingga switch stopped memuat page baru pada play berikutnya, dan edit Timeline
+  meng-commit mirror ke page aktif. Test suite **9413 assertions / 223 test cases**,
+  `ctest` 2/2, release smoke lulus.
+
 - **Belum (lanjutan P1-P4):** provider `ClipLane` engine nyata di host (refactor
   `syncAudioEngine()`/`enforceUiTransport()`), bridge Node Editor ke command registry,
   multi-timeline page/tab, autosave/recovery Timeline khusus, dan finalisasi rilis v0.3.0.

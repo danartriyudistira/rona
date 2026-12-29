@@ -553,6 +553,7 @@ private:
     core::TimelineCommandRegistry timelineCommands_;
     bool timelineConfigValid_ = false;
     core::Timeline timelineConfigured_;
+    uint64_t timelineConfiguredPageId_ = 0;
     std::vector<uint64_t> timelineLayerIdsConfigured_;
     double timelineMasterBeatLast_ = 0.0;
     render::MixState mix_;

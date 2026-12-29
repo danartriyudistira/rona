@@ -7717,10 +7717,12 @@ void MainWindow::syncTimelinePlaybackConfigurationLocked() {
         timelineConfigured_.placements != comp_.timeline.placements ||
         timelineConfigured_.version != comp_.timeline.version ||
         timelineConfigured_.ppq != comp_.timeline.ppq ||
+        comp_.active_timeline_id != timelineConfiguredPageId_ ||
         layerIds != timelineLayerIdsConfigured_;
     if (structureChanged) {
         timelinePlayback_.configure(comp_);
         timelineConfigured_ = comp_.timeline;
+        timelineConfiguredPageId_ = comp_.active_timeline_id;
         timelineLayerIdsConfigured_ = std::move(layerIds);
         timelineConfigValid_ = true;
         timelineMasterBeatLast_ = clock_.beat();
@@ -16947,6 +16949,7 @@ bool MainWindow::applyTimelineEditRequest(const TimelineEditRequest& request, st
             }
         }
         if (ok) {
+            core::commitActiveTimeline(comp_);
             syncTimelinePlaybackConfigurationLocked();
             if (structural) {
                 // Timeline transport was stopped above; nothing else to publish.
@@ -17284,6 +17287,194 @@ void MainWindow::registerTimelineCommands() {
         };
         add(std::move(spec));
     }
+
+    // Multi-timeline pages. Page mutations are rejected while Timeline is playing until
+    // quantized page switching lands; stopped switches reconfigure playback on next play.
+    auto pageReject = [this]() -> std::string {
+        if (timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty())
+            return "stop Timeline sebelum mengubah atau berpindah page";
+        return {};
+    };
+    auto pageData = [this]() {
+        core::json pages = core::json::array();
+        for (const core::TimelinePage& page : comp_.timeline_pages) {
+            pages.push_back(core::json{{"id", page.id},
+                                       {"name", page.name},
+                                       {"color", page.color},
+                                       {"active", page.id == comp_.active_timeline_id},
+                                       {"placements", page.timeline.placements.size()},
+                                       {"markers", page.timeline.markers.size()}});
+        }
+        return core::json{{"activeId", comp_.active_timeline_id}, {"pages", pages}};
+    };
+    auto afterPageMutation = [this]() {
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            syncTimelinePlaybackConfigurationLocked();
+        }
+        timelinePlayheadTick_ = 0;
+        refreshTimelinePanel();
+        commitUndo(true);
+        rebuildInspector();
+    };
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.page.list";
+        spec.label = "List Timeline Pages";
+        spec.category = "page";
+        spec.description = "List Timeline pages and the active page id";
+        spec.handler = [this, pageData](const core::json&) {
+            core::TimelineCommandResult result;
+            result.ok = true;
+            result.data = pageData();
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.page.add";
+        spec.label = "Add Timeline Page";
+        spec.category = "page";
+        spec.description = "Create an empty Timeline page and make it active";
+        spec.params = {
+            cmdParam("name", core::TimelineCommandParamType::String, false, "Page name"),
+            cmdParam("color", core::TimelineCommandParamType::Int, false, "Color tag")};
+        spec.handler = [this, pageReject, pageData, afterPageMutation](const core::json& params) {
+            core::TimelineCommandResult result;
+            const std::string reject = pageReject();
+            if (!reject.empty()) {
+                result.error = reject;
+                return result;
+            }
+            const uint64_t pageId =
+                core::addTimelinePage(comp_, jsonString(params, "name"),
+                                      jsonInt(params, "color", 0));
+            afterPageMutation();
+            result.ok = true;
+            result.data = pageData();
+            result.data["pageId"] = pageId;
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.page.duplicate";
+        spec.label = "Duplicate Timeline Page";
+        spec.category = "page";
+        spec.description = "Copy a Timeline page with fresh placement ids and make it active";
+        spec.params = {
+            cmdParam("pageId", core::TimelineCommandParamType::Id, false,
+                     "Source page id (default active)"),
+            cmdParam("name", core::TimelineCommandParamType::String, false, "Copy name")};
+        spec.handler = [this, pageReject, pageData, afterPageMutation](const core::json& params) {
+            core::TimelineCommandResult result;
+            const std::string reject = pageReject();
+            if (!reject.empty()) {
+                result.error = reject;
+                return result;
+            }
+            const uint64_t pageId = core::duplicateTimelinePage(
+                comp_, jsonU64(params, "pageId", 0), jsonString(params, "name"));
+            if (pageId == 0) {
+                result.error = "timeline page tidak ditemukan";
+                return result;
+            }
+            afterPageMutation();
+            result.ok = true;
+            result.data = pageData();
+            result.data["pageId"] = pageId;
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.page.remove";
+        spec.label = "Remove Timeline Page";
+        spec.category = "page";
+        spec.description = "Remove a Timeline page (at least one page remains)";
+        spec.params = {
+            cmdParam("pageId", core::TimelineCommandParamType::Id, true, "Page id")};
+        spec.handler = [this, pageReject, pageData, afterPageMutation](const core::json& params) {
+            core::TimelineCommandResult result;
+            const std::string reject = pageReject();
+            if (!reject.empty()) {
+                result.error = reject;
+                return result;
+            }
+            if (!core::removeTimelinePage(comp_, jsonU64(params, "pageId", 0))) {
+                result.error = "page tidak bisa dihapus (minimal satu page harus tersisa)";
+                return result;
+            }
+            afterPageMutation();
+            result.ok = true;
+            result.data = pageData();
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.page.switch";
+        spec.label = "Switch Timeline Page";
+        spec.category = "page";
+        spec.description = "Make another Timeline page active (stopped); playhead resets";
+        spec.params = {
+            cmdParam("pageId", core::TimelineCommandParamType::Id, true, "Target page id")};
+        spec.handler = [this, pageReject, pageData, afterPageMutation](const core::json& params) {
+            core::TimelineCommandResult result;
+            const std::string reject = pageReject();
+            if (!reject.empty()) {
+                result.error = reject;
+                return result;
+            }
+            const uint64_t pageId = jsonU64(params, "pageId", 0);
+            if (pageId == comp_.active_timeline_id) {
+                result.ok = true;
+                result.data = pageData();
+                return result;
+            }
+            if (!core::setActiveTimelinePage(comp_, pageId)) {
+                result.error = "timeline page tidak ditemukan";
+                return result;
+            }
+            afterPageMutation();
+            result.ok = true;
+            result.data = pageData();
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.page.move";
+        spec.label = "Move Timeline Page";
+        spec.category = "page";
+        spec.description = "Reorder a Timeline page tab";
+        spec.params = {
+            cmdParam("pageId", core::TimelineCommandParamType::Id, true, "Page id"),
+            cmdParam("index", core::TimelineCommandParamType::Int, true, "Target tab index")};
+        spec.handler = [this, pageReject, pageData, afterPageMutation](const core::json& params) {
+            core::TimelineCommandResult result;
+            const std::string reject = pageReject();
+            if (!reject.empty()) {
+                result.error = reject;
+                return result;
+            }
+            if (!core::moveTimelinePage(comp_, jsonU64(params, "pageId", 0),
+                                        jsonInt(params, "index", -1))) {
+                result.error = "page tidak ditemukan atau indeks sama";
+                return result;
+            }
+            afterPageMutation();
+            result.ok = true;
+            result.data = pageData();
+            return result;
+        };
+        add(std::move(spec));
+    }
 }
 
 bool MainWindow::executeTimelineCommand(const std::string& id, const std::string& paramsJson,
@@ -17420,6 +17611,7 @@ void MainWindow::addClipToTimeline(int sessionLayer, int sessionColumn, int laye
                 break;
             }
         }
+        core::commitActiveTimeline(comp_);
     }
     (void)placementId;
     if (timelinePanel_) timelinePanel_->setSelectedRow(layerRow);

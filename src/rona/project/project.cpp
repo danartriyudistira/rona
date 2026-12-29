@@ -602,12 +602,18 @@ ProjectResult saveProject(const std::string& path, const Composition& comp,
     ProjectSaveOptions opt;
     if (options) opt = *options;
 
-    const bool formatV3 = !comp.timeline.empty() || !comp.clips.empty();
+    const bool formatV3 =
+        !comp.timeline.empty() || !comp.clips.empty() || !comp.timeline_pages.empty();
     Composition serialized = comp;
     if (formatV3) {
         ensureLayerIds(serialized);
         buildClipPool(serialized);
-        repairTimeline(serialized.timeline, serialized, nullptr);
+        if (!serialized.timeline_pages.empty()) {
+            commitActiveTimeline(serialized);
+            repairTimelinePages(serialized, nullptr);
+        } else {
+            repairTimeline(serialized.timeline, serialized, nullptr);
+        }
     }
     json composition = serialized;
 

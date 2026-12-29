@@ -692,9 +692,14 @@ struct Composition {
     /// Format v3 clip pool (keyed by clip id). Session grid/deck clips stay embedded while
     /// v0.3 M1/M2 migrate references; Timeline placements reference pool clips.
     std::map<uint64_t, Clip> clips;
-    /// Single composition-level Timeline (v0.3). Empty for legacy v2 projects and omitted
-    /// from legacy serialization so old project JSON stays unchanged.
+    /// Active composition-level Timeline mirror (v0.3). Empty for legacy v2 projects and
+    /// omitted from legacy serialization so old project JSON stays unchanged. When
+    /// timeline_pages is non-empty this mirrors the active page.
     Timeline timeline;
+    /// Multi-timeline pages (additive v3 field "timelinePages"). Empty = legacy single page.
+    std::vector<TimelinePage> timeline_pages;
+    /// Active page id when timeline_pages is non-empty; 0 for legacy single timeline.
+    uint64_t active_timeline_id = 0;
     /// Internal audio buses. Layers route to one with Layer::audio_output (1-based).
     std::vector<AudioBus> audio_buses;
     /// Composition Master Audio FX chain processing the summed master output.

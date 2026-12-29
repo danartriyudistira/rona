@@ -91,6 +91,8 @@ Command yang sudah terdaftar di host:
 - `timeline.marker.add`
 - `timeline.loop.toggle|set`
 - `timeline.clip.add`
+- `timeline.page.list|add|duplicate|remove|switch|move` (multi-page core; mutasi ditolak
+  saat Timeline playing sampai switch quantized tersedia)
 
 Jalur pemakaian:
 - Panel Timeline → `MainWindow::onTimelineEdit()` → `TimelineCommandRegistry::execute()`.
@@ -98,6 +100,7 @@ Jalur pemakaian:
 - MCP (`src/rona/platform/mcp_server.cpp`):
   - `{"method":"timeline.commands"}` → katalog command + parameter typed.
   - `{"method":"timeline.command","id":"timeline.transport.seek","params":{"tick":3840}}`.
+  - `{"method":"timeline.command","id":"timeline.page.add","params":{"name":"Outro"}}`.
 - Node Editor bridge (belum diimplementasikan) cukup memanggil
   `MainWindow::executeTimelineCommand(id, paramsJson, &result, &error)`.
 
@@ -135,7 +138,7 @@ timelineCommands_.registerCommand(std::move(spec));
 ## 4. Baseline verifikasi bersama
 
 Baseline saat ini (commit setelah P1/P2 + fondasi kolaborasi):
-- `rona-tests`: **9335 assertions / 222 test cases**.
+- `rona-tests`: **9413 assertions / 223 test cases**.
 - `ctest`: **2/2** (termasuk `framework-boundaries`).
 - Release smoke Windows lulus; Mac menjalankan `./scripts/ci-local-macos.sh`.
 - Versi tetap **0.2.10 beku**; jangan bump versi/tag/GitHub Release sampai v0.3.0
@@ -145,6 +148,7 @@ Test baru yang menjaga kontrak:
 - `ClipRuntimePlan compiles lane providers and preview capabilities`
 - `PlacementRuntimeService creates lanes once and seeks without retrigger`
 - `TimelineCommandRegistry validates typed params and dispatches`
+- `Timeline pages migrate, edit, duplicate, switch and round-trip`
 - test lama Timeline/arbiter/playback tetap wajib hijau.
 
 ## 5. Pembagian kerja yang saling melengkapi
@@ -154,7 +158,7 @@ Pilih paket yang tidak bertabrakan file; koordinasikan lewat commit kecil + pesa
 | Paket | Fokus Windows | Fokus Mac | File utama |
 |---|---|---|---|
 | Lane provider runtime | Daftarkan provider OBS/AudioEngine/engine video/cooked/warped/node graph di host; pindahkan cabang `syncAudioEngine()`/`enforceUiTransport()` ke provider | Implementasi lane provider Mac (OBS/Syphon/VideoSync/Mac audio) memakai kontrak yang sama; validasi seek/scrub di Mac | `main_window.cpp`, `audio_engine.*`, lane provider baru |
-| Multi-page | Model `TimelinePage` + `Composition.timelines`/`active_timeline_id` + serialisasi additive + migrasi | UI tab strip page (tambah/hapus/duplikat/rename/reorder), shortcut pindah page, simpan playhead per page | `timeline.*`, `project.cpp`, `timeline_panel.*`, `main_window.*` |
+| Multi-page | Playback `pageId`/`PageSwitchEvent` + switch quantized saat playing; bridge Node Editor | UI tab strip page (tambah/hapus/duplikat/rename/reorder via command `timeline.page.*`), shortcut pindah page, simpan playhead per page | `timeline_playback.*`, `timeline_panel.*`, `main_window.*` |
 | Command & Node Editor | Bridge action Node Editor ke `TimelineCommandRegistry`; command `timeline.page.*`; perluas MCP | Command palette/help UI + shortcut binding konsisten Mac (Option/Command) | `timeline_commands.*`, `main_window.cpp`, `mcp_server.cpp`, `node_editor_window.*` |
 | Polish & acceptance | Performance seek/scrub, cache plan/waveform, user guide | Uji UI Mac, theme tokens, smoke/CI lokal, laporan gap | docs, `timeline_panel.*`, scripts |
 
@@ -171,10 +175,8 @@ Aturan sinkronisasi:
 1. **Provider lane nyata di host**: `timelineLaneRegistry_` belum diisi provider engine;
    `syncAudioEngine()`/`enforceUiTransport()` masih punya cabang media/MIDI/video legacy.
    Refactor bertahap ke `ClipLane` tanpa mengubah perilaku seek/scrub/loop yang sudah lulus.
-2. **Multi-timeline page/tab**: model, serialisasi, switching quantized, UI tab, undo lintas
-   page.
+2. **Multi-timeline page/tab**: model + serialisasi + repair + undo + command `timeline.page.*` sudah ada; sisa switching quantized saat playing dan UI tab strip.
 3. **Node Editor → command registry**: hubungkan aksi Node Editor/Clip panel ke command
    Timeline yang sama; ClipGraph tetap source of truth edit clip.
 4. **P2 sisa kecil**: tombol “Stop All Layers”, UI lock layer, badge ownership per layer.
-5. **P4**: user guide, benchmark performa, acceptance v0.3.0, baru bump/rilis setelah
-   approval bersama.
+5. **P4**: user guide, benchmark performa

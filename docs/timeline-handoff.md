@@ -37,7 +37,7 @@ Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push 
   Timeline lengkap dan disetujui.
 - UI Timeline tampil default (`kTimelineFeatureEnabled = true`), `RONA_TIMELINE_UI=0`
   menyembunyikannya. Jalankan build repo, bukan app v0.2.10 terinstal.
-- `rona-tests`: **9335 assertions / 222 test cases lulus**.
+- `rona-tests`: **9413 assertions / 223 test cases lulus**.
 - `ctest`: **2/2 lulus** (termasuk `framework-boundaries`).
 - Release smoke Windows + theme/update/cook smokes lulus.
 - Working tree bersih; file user-local tidak di-commit: `AGENTS.md`, `DESIGN.md`,
@@ -100,6 +100,17 @@ Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push 
 - Panduan kerja bersama Windows-Mac + resep menambah tipe node/command:
   `docs/timeline-collab-guide.md`.
 
+### Multi-timeline core (commit terbaru)
+- `TimelinePage` + `Composition.timeline_pages`/`active_timeline_id` dengan mirror
+  `Composition.timeline`; helper migrate/switch/add/duplicate/remove/move/validate/repair
+  di `timeline.{h,cpp}`; serialisasi additive v3 `timelinePages`/`activeTimelineId`
+  (proyek satu page lama tetap hanya `timeline`); undo snapshot menyimpan pages.
+- MCP/command registry: `timeline.page.list|add|duplicate|remove|switch|move`
+  (mutasi ditolak saat Timeline playing sampai switch quantized ada).
+- `MainWindow` meng-commit mirror ke page aktif setelah edit Timeline dan membandingkan
+  `active_timeline_id` saat konfigurasi playback, jadi switch page stopped memuat page
+  baru di play berikutnya.
+
 ### Dokumen riset/rencana
 - `docs/timeline-workflow-research.md` — riset lengkap 6 topik + prinsip modular Node
   Editor (`ClipRuntimePlan`, `ClipLane`, `TransportContext`, command registry), P0–P4,
@@ -114,7 +125,7 @@ Dari root repo (butuh Xcode CLT, Qt, OBS sudah di-bootstrap sesuai `docs/macos-p
 ```bash
 ./scripts/bootstrap-macos.sh          # sekali saja bila vendor belum ada
 ./scripts/build-macos.sh Release      # atau Debug; binary build/bin/rona*
-./scripts/test-macos.sh               # Catch2 tests (harus >= 9335 assertions / 222 cases)
+./scripts/test-macos.sh               # Catch2 tests (harus >= 9413 assertions / 223 cases)
 ctest --test-dir build --output-on-failure   # 2/2 termasuk framework-boundaries
 ./scripts/ci-local-macos.sh           # build + tests + semua smoke (OBS/theme/cook/update)
 ```
@@ -144,13 +155,14 @@ Checklist validasi khusus perubahan Windows terakhir di Mac:
    `timeline.command`/`timeline.commands`); lanjutkan:
    - Bridge aksi Node Editor/Clip panel ke `MainWindow::executeTimelineCommand`.
    - Tambahkan command `timeline.page.*` bersama P3; ClipGraph tetap source of truth.
-3. **P3 multi-timeline page/tab:**
-   - Model `TimelinePage` + `Composition.timelines`/`active_timeline_id`; serialisasi
-     additive format v3 (single-page tetap `timeline`); repair/migrasi load; test roundtrip.
-   - `TimelinePlayback`/`TimelinePlayer` + `pageId`/`PageSwitchEvent`; switch stopped dan
-     quantized di bar/loop boundary saat playing; override policy saat switch.
-   - UI tab strip (tambah/hapus/duplikat/rename/reorder), shortcut pindah page, simpan
-     posisi tab/playhead per page, undo entry membawa page id dan restore mengaktifkan page.
+3. **P3 multi-timeline page/tab (model core sudah selesai):**
+   - `TimelinePlayback`/`TimelinePlayer` + `pageId`/`PageSwitchEvent`; switch stopped
+     (sudah via command + reconfigure) dan quantized di bar/loop boundary saat playing;
+     override policy saat switch; `TransportContext.pageId` sudah tersedia.
+   - UI tab strip (tambah/hapus/duplikat/rename/reorder memakai helper
+     `add/duplicate/remove/moveTimelinePage` + command `timeline.page.*`), shortcut pindah
+     page, simpan posisi tab/playhead per page, undo entry membawa page id dan restore
+     mengaktifkan page.
 4. **P4 polish & rilis:** migrasi tipe legacy ke ClipGraph/provider, dokumentasi user-guide,
    performance/benchmark seek/scrub, acceptance v0.3.0, baru kemudian bump/rilis setelah
    approval bersama. Jangan ubah versi 0.2.10 selama pengembangan.

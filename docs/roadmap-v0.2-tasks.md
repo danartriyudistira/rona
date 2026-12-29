@@ -764,3 +764,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `docs/timeline-collab-guide.md`. Versi tetap 0.2.10; suite **9335 assertions / 222 test
   cases**, `ctest` 2/2, release smoke lulus. Belum: provider lane engine nyata di host,
   bridge Node Editor, multi-page.
+
+- **v0.3 Timeline multi-page core (29 Des, di atas 0.2.10):** `TimelinePage` +
+  `Composition.timeline_pages`/`active_timeline_id` (mirror `timeline`), helper
+  migrate/add/duplicate/remove/move/switch/validate/repair, serialisasi additive v3
+  `timelinePages`/`activeTimelineId` (single-page lama tetap `timeline`), repair lintas
+  page, undo snapshot menyimpan pages, command/MCP `timeline.page.*`; edit Timeline
+  meng-commit mirror ke page aktif dan playback config membandingkan page id. Versi tetap
+  0.2.10; suite **9413 assertions / 223 test cases**, `ctest` 2/2, release smoke lulus.
+  Belum: tab strip UI page, switch quantized saat playing, provider lane engine nyata.

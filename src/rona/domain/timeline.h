@@ -99,6 +99,21 @@ void from_json(const json& j, Placement& v);
 void to_json(json& j, const Timeline& v);
 void from_json(const json& j, Timeline& v);
 
+/// One named Timeline sequence (page/tab). Pages share Composition::clips (pool) and
+/// Composition::layers; each page owns placements/markers/loop. Order in
+/// Composition::timeline_pages is the tab order.
+struct TimelinePage {
+    uint64_t id = 0;
+    std::string name;
+    int color = 0;
+    Timeline timeline;
+
+    bool operator==(const TimelinePage&) const = default;
+};
+
+void to_json(json& j, const TimelinePage& v);
+void from_json(const json& j, TimelinePage& v);
+
 /// Half-open overlap test: [start, end).
 bool timelineRangesOverlap(int64_t aStart, int64_t aLength, int64_t bStart, int64_t bLength);
 /// True when both placements sit on the same layerId and their tick ranges intersect.
@@ -130,6 +145,45 @@ void repairTimeline(Timeline& timeline, Composition& composition,
 /// Copies every clip definition from Session layers/decks into `Composition::clips` (keyed
 /// by clip id). Existing pool entries are kept. Returns the number of added clips.
 size_t buildClipPool(Composition& composition);
+
+// --- Multi-timeline pages (additive; single-page projects stay compatible). ---
+// Invariants when timeline_pages is non-empty: active_timeline_id names an existing page,
+// and Composition::timeline mirrors the active page timeline. Helper functions below keep
+// the mirror consistent; UI/runtime edits should use commit/sync around page switches.
+
+TimelinePage* findTimelinePage(Composition& composition, uint64_t pageId);
+const TimelinePage* findTimelinePage(const Composition& composition, uint64_t pageId);
+TimelinePage* activeTimelinePage(Composition& composition);
+const TimelinePage* activeTimelinePage(const Composition& composition);
+/// Active page timeline when pages exist, otherwise the legacy Composition::timeline.
+Timeline& activeTimeline(Composition& composition);
+const Timeline& activeTimeline(const Composition& composition);
+/// Commits Composition::timeline edits into the active page (no-op without pages).
+void commitActiveTimeline(Composition& composition);
+/// Copies the active page timeline into Composition::timeline (no-op without pages).
+void syncActiveTimeline(Composition& composition);
+/// Migrates a legacy single timeline into page 1 when pages are empty. Returns active id.
+uint64_t ensureTimelinePages(Composition& composition);
+/// Validates page ids/active id and each page timeline; pages empty = legacy single page.
+bool validateTimelinePages(const Composition& composition, std::string* error = nullptr);
+/// Repairs page ids/names/active id and every page timeline (shared pool/layer ids), then
+/// syncs the active mirror. Empty pages migrate legacy Composition::timeline into page 1.
+void repairTimelinePages(Composition& composition, std::vector<std::string>* log = nullptr);
+/// Switches the active page (commits current mirror first, then syncs new page mirror).
+bool setActiveTimelinePage(Composition& composition, uint64_t pageId);
+/// Adds a new empty page with a fresh id, makes it active and returns its id.
+uint64_t addTimelinePage(Composition& composition, const std::string& name = {},
+                         int color = 0);
+/// Deep-copies a page (placements/markers get fresh global ids), inserts after the source
+/// page, makes the copy active and returns its id (0 if source is missing).
+uint64_t duplicateTimelinePage(Composition& composition, uint64_t sourcePageId,
+                               const std::string& name = {});
+/// Removes a page; at least one page always remains. Active page moves to a neighbor when
+/// the active page is removed. Returns false when the page is missing or is the last page.
+bool removeTimelinePage(Composition& composition, uint64_t pageId);
+/// Moves a page to a new tab index (clamped); returns false when the page is missing or the
+/// resulting index is unchanged.
+bool moveTimelinePage(Composition& composition, uint64_t pageId, int newIndex);
 
 /// One active placement at a song tick (pure data for scheduler/UI/scrub).
 struct TimelineSnapshotEntry {

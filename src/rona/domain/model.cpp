@@ -593,6 +593,10 @@ void to_json(json& j, const Composition& v) {
         j["clips"] = std::move(pool);
     }
     if (!v.timeline.empty()) j["timeline"] = v.timeline;
+    if (!v.timeline_pages.empty()) {
+        j["timelinePages"] = v.timeline_pages;
+        j["activeTimelineId"] = v.active_timeline_id;
+    }
 }
 
 void from_json(const json& j, Composition& v) {
@@ -662,6 +666,44 @@ void from_json(const json& j, Composition& v) {
         hasTimeline = true;
         v.timeline = it->get<Timeline>();
     }
+    bool hasTimelinePages = false;
+    if (const auto it = j.find("timelinePages"); it != j.end() && it->is_array()) {
+        for (const json& item : *it)
+            if (item.is_object()) v.timeline_pages.push_back(item.get<TimelinePage>());
+        if (!v.timeline_pages.empty()) hasTimelinePages = true;
+    }
+    if (const auto it = j.find("activeTimelineId"); it != j.end() && !it->is_null()) {
+        if (it->is_number_unsigned()) {
+            v.active_timeline_id = it->get<uint64_t>();
+        } else if (it->is_number_integer()) {
+            const auto value = it->get<int64_t>();
+            if (value > 0) v.active_timeline_id = static_cast<uint64_t>(value);
+        } else if (it->is_string()) {
+            try {
+                v.active_timeline_id = std::stoull(it->get<std::string>());
+            } catch (...) {
+                v.active_timeline_id = 0;
+            }
+        }
+    }
+    if (hasTimelinePages) {
+        // Multi-page JSON is canonical; old readers only see the mirrored `timeline`.
+        bool activeFound = false;
+        for (const TimelinePage& page : v.timeline_pages) {
+            if (v.active_timeline_id != 0 && page.id == v.active_timeline_id) {
+                activeFound = true;
+                break;
+            }
+        }
+        if (!activeFound) v.active_timeline_id = v.timeline_pages.front().id;
+        for (const TimelinePage& page : v.timeline_pages) {
+            if (page.id == v.active_timeline_id) {
+                v.timeline = page.timeline;
+                hasTimeline = true;
+                break;
+            }
+        }
+    }
 
     // Repair clip ids: must be unique and non-zero because the renderer keys its source
     // cache by clip id.
@@ -700,8 +742,13 @@ void from_json(const json& j, Composition& v) {
 
     // v3 additive sections. Legacy v2 projects (no clips/timeline keys) stay untouched so
     // save/load roundtrip JSON and equality remain identical.
-    if (hasPool || hasTimeline) {
-        if (hasTimeline) {
+    if (hasPool || hasTimeline || hasTimelinePages) {
+        if (hasTimelinePages) {
+            std::vector<std::string> repairLog;
+            repairTimelinePages(v, &repairLog);
+            for (const std::string& line : repairLog)
+                std::fprintf(stderr, "rona: %s\n", line.c_str());
+        } else if (hasTimeline) {
             std::vector<std::string> repairLog;
             repairTimeline(v.timeline, v, &repairLog);
             for (const std::string& line : repairLog)
