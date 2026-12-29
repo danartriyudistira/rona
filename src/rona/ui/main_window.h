@@ -217,10 +217,13 @@ private:
             DockLeft,
             DockRight,
             DockTop,
-            DockBottom
+            DockBottom,
+            ReorderTab
         };
         Mode mode = Mode::None;
         QDockWidget* target = nullptr;
+        QTabBar* tabBar = nullptr; ///< target tab bar for ReorderTab
+        int tabIndex = -1;         ///< target tab index for ReorderTab
         QRect previewRect; ///< local MainWindow coordinates
         QString action;    ///< short guide label shown in the preview/ghost pill
     };

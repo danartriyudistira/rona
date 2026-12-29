@@ -5644,7 +5644,64 @@ MainWindow::DockDropTarget MainWindow::computeDockDropTarget(QDockWidget* dock,
         return result;
     }
 
-    // Pressing/dragging within the panel's own dock (or its own tab bar) keeps it in place.
+    // Dragging a tab over its own tab bar reorders/swaps tab positions in that group.
+    if (dragTabBar_ && dragTabBar_->isVisible()) {
+        const QPoint barLocal = dragTabBar_->mapFromGlobal(globalPos);
+        if (dragTabBar_->rect().contains(barLocal)) {
+            const int targetIndex = dragTabBar_->tabAt(barLocal);
+            int sourceIndex = -1;
+            for (int i = 0; i < dragTabBar_->count(); ++i) {
+                if (dragTabBar_->tabText(i) == dock->windowTitle()) {
+                    sourceIndex = i;
+                    break;
+                }
+            }
+            if (targetIndex >= 0 && sourceIndex >= 0 && targetIndex != sourceIndex) {
+                result.mode = DockDropTarget::Mode::ReorderTab;
+                result.tabBar = dragTabBar_;
+                result.tabIndex = targetIndex;
+                const QRect tabRect = dragTabBar_->tabRect(targetIndex);
+                const QRect tabGlobal(dragTabBar_->mapToGlobal(tabRect.topLeft()), tabRect.size());
+                result.previewRect = QRect(mapFromGlobal(tabGlobal.topLeft()), tabGlobal.size());
+                result.action =
+                    QStringLiteral("Move tab to %1").arg(dragTabBar_->tabText(targetIndex));
+                return result;
+            }
+            result.mode = DockDropTarget::Mode::None;
+            result.action = QStringLiteral("Release to keep in place");
+            return result;
+        }
+    }
+
+    // Dragging onto another tabified group's header tabs into that group.
+    for (QTabBar* bar : findChildren<QTabBar*>()) {
+        if (!bar || !bar->isVisible() || bar == dragTabBar_ ||
+            bar->metaObject()->className() != QLatin1String("QMainWindowTabBar"))
+            continue;
+        const QPoint barLocal = bar->mapFromGlobal(globalPos);
+        if (!bar->rect().contains(barLocal)) continue;
+        int index = bar->tabAt(barLocal);
+        if (index < 0) index = bar->currentIndex();
+        if (index < 0) continue;
+        const QString tabTitle = bar->tabText(index);
+        QDockWidget* targetDock = nullptr;
+        for (QDockWidget* candidate : findChildren<QDockWidget*>()) {
+            if (!candidate || candidate == dock || candidate->isFloating()) continue;
+            if (candidate->windowTitle() == tabTitle) {
+                targetDock = candidate;
+                break;
+            }
+        }
+        if (!targetDock) continue;
+        const QRect targetGlobal(targetDock->mapToGlobal(QPoint(0, 0)), targetDock->size());
+        result.mode = DockDropTarget::Mode::Tab;
+        result.target = targetDock;
+        result.previewRect = QRect(mapFromGlobal(targetGlobal.topLeft()), targetGlobal.size());
+        result.action = QStringLiteral("Tab with %1").arg(targetDock->windowTitle());
+        return result;
+    }
+
+    // Pressing/dragging within the panel's own dock keeps it in place.
     bool overSelf =
         dock->isVisible() && dock->rect().contains(dock->mapFromGlobal(globalPos));
     if (dragTabBar_ && dragTabBar_->isVisible() &&
@@ -5805,6 +5862,25 @@ void MainWindow::applyDockDrop(QDockWidget* dock, const QPoint& globalPos,
             dock->raise();
             refreshDockHeaders();
             setStatusNotice(QStringLiteral("Panel %1 floated").arg(title), 2.0);
+            return;
+        }
+        case DockDropTarget::Mode::ReorderTab: {
+            QTabBar* bar = target.tabBar;
+            if (!bar) return;
+            int from = -1;
+            for (int i = 0; i < bar->count(); ++i) {
+                if (bar->tabText(i) == dock->windowTitle()) {
+                    from = i;
+                    break;
+                }
+            }
+            const int to = std::clamp(target.tabIndex, 0, std::max(0, bar->count() - 1));
+            if (from < 0 || from == to) return;
+            bar->moveTab(from, to);
+            dock->show();
+            dock->raise();
+            refreshDockHeaders();
+            setStatusNotice(QStringLiteral("Tab %1 moved").arg(title), 2.0);
             return;
         }
         case DockDropTarget::Mode::Tab: {

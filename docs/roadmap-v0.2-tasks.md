@@ -977,3 +977,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `placement_seek_serial`, `placement_loop` dihapus. State retired dipertahankan agar
   snapshot Studio tetap sinkron; dibersihkan saat reset/load/undo/Stop All. Layout/tema
   tidak berubah; suite lulus, `ctest` 2/2, release smoke lulus.
+
+- **Fix drag reorder tab panel bertumpuk (30 Des, di atas 0.2.10):** saat beberapa panel
+  menjadi multi-tab dalam satu dock group, drag tab ke tab lain kini menampilkan preview
+  posisi target dan memanggil `QTabBar::moveTab()` saat dilepas (urutan tab ikut tersimpan
+  di layout). Drag tab ke tab bar group lain menabify ke group tersebut. Build, suite,
+  `ctest` 2/2, dan release smoke lulus.
