@@ -31,9 +31,10 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
   bisa diatur lewat `View -> Layer Control Display`: toggle `Show Sliders (M/A/V)`,
   `Show X/B/S + Blend/Name/Lock` (kontrol kiri), dan `Show Monitor/SYNC/Transport/Transition`
   (kontrol kanan), plus preset `Full`, `Sliders + X/B/S/Blend`, `Cells + Sliders Only`,
-  `Cells + Controls Only`, dan `Cells Only`. `CLEAR ALL`, `MASTER`, dan crossfader A/B tetap
-  di header corner aslinya dan selalu tampil di semua preset dengan ukuran kontrol yang
-  dipadatkan otomatis saat strip sempit. Preferensi disimpan di `layout.ini`.
+  `Cells + Controls Only`, dan `Cells Only`. `CLEAR ALL` dan `MASTER` tetap di header corner
+  dengan ukuran adaptif; crossfader A/B ada di deck bar tepat di kiri tombol `+` deck.
+  Preset `Cells Only` menyembunyikan semua chrome (header, deck bar, strip) sehingga hanya
+  grid cell yang tampil. Preferensi disimpan di `layout.ini`.
 - **Preview & Program Monitor (kanan):** Preview menampilkan clip terpilih/terakhir;
   Program/Composition menampilkan output komposisi.
 - **Clip panel (bawah):** editor untuk clip terpilih (transport, trim, cue, audio, video,

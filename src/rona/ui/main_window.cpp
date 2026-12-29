@@ -3058,31 +3058,58 @@ void MainWindow::buildUi() {
     centralLayout->setContentsMargins(6, 6, 6, 0);
     centralLayout->setSpacing(6);
 
-    auto* deckBar = new QHBoxLayout();
-    deckTabsHost_ = new QWidget(central);
+    deckBarWidget_ = new QWidget(central);
+    auto* deckBar = new QHBoxLayout(deckBarWidget_);
+    deckBar->setContentsMargins(0, 0, 0, 0);
+    deckBar->setSpacing(6);
+    deckTabsHost_ = new QWidget(deckBarWidget_);
     deckTabsLayout_ = new QHBoxLayout(deckTabsHost_);
     deckTabsLayout_->setContentsMargins(0, 0, 0, 0);
     deckTabsLayout_->setSpacing(4);
     deckBar->addWidget(deckTabsHost_);
-    auto* addDeck = new QPushButton(QStringLiteral("+"), central);
+
+    // A/B crossfader sits in the deck bar immediately left of the deck "+" button so deck
+    // tabs and the crossfader track the same column row instead of living in the header.
+    auto* crossA = new QLabel(QStringLiteral("A"), deckBarWidget_);
+    ui::applyStoredStyle(crossA,
+        QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
+    deckBar->addWidget(crossA);
+    crossfader_ = new FlatSlider(Qt::Horizontal, deckBarWidget_);
+    crossfader_->setRange(0, 100);
+    crossfader_->setValue(static_cast<int>(comp_.crossfader.position * 100.0f));
+    crossfader_->setMinimumWidth(70);
+    crossfader_->setMaximumWidth(170);
+    crossfader_->setToolTip(QStringLiteral("A/B crossfader (double-click to centre)"));
+    connect(crossfader_, &QSlider::valueChanged, this, [this](int value) {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        comp_.crossfader.position = static_cast<float>(value) / 100.0f;
+    });
+    crossfader_->installEventFilter(this);
+    deckBar->addWidget(crossfader_, 1);
+    auto* crossB = new QLabel(QStringLiteral("B"), deckBarWidget_);
+    ui::applyStoredStyle(crossB,
+        QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
+    deckBar->addWidget(crossB);
+
+    auto* addDeck = new QPushButton(QStringLiteral("+"), deckBarWidget_);
     addDeck->setToolTip(QStringLiteral("Add a new Deck (right-click a Deck tab to Rename / Duplicate / Delete)"));
     addDeck->setFixedWidth(28);
     connect(addDeck, &QPushButton::clicked, this, [this] { addNewDeck(false); });
     deckBar->addWidget(addDeck);
     rebuildDeckBar();
     deckBar->addStretch();
-    auto* addLayerBottomBtn = new QPushButton(QStringLiteral("+ Layer"), central);
+    auto* addLayerBottomBtn = new QPushButton(QStringLiteral("+ Layer"), deckBarWidget_);
     addLayerBottomBtn->setToolTip(QStringLiteral("Add a new layer (Ctrl+Shift+N)"));
     connect(addLayerBottomBtn, &QPushButton::clicked, this, [this] { addLayer(-1); });
     deckBar->addWidget(addLayerBottomBtn);
-    auto* addColumnBottomBtn = new QPushButton(QStringLiteral("+ Column"), central);
+    auto* addColumnBottomBtn = new QPushButton(QStringLiteral("+ Column"), deckBarWidget_);
     addColumnBottomBtn->setToolTip(QStringLiteral("Add a new column (Ctrl+Shift+M)"));
     connect(addColumnBottomBtn, &QPushButton::clicked, this, [this] { addColumn(-1); });
     deckBar->addWidget(addColumnBottomBtn);
 
     gridHost_ = new QWidget(central);
     centralLayout->addWidget(gridHost_, 1);
-    centralLayout->addLayout(deckBar);
+    centralLayout->addWidget(deckBarWidget_);
 
     // The mixer itself (deck bar, layer strips, cells, column headers) is a dock too, so
     // the whole layer-control surface can be moved, floated or tabbed with the monitors.
@@ -7337,7 +7364,9 @@ void MainWindow::rebuildGrid() {
     const int dividerWidth = stripWidth > 0 ? metrics::kGridDividerWidth : 0;
     // The header corner always hosts CLEAR ALL / MASTER / crossfader; keep a small minimum
     // width (cells-only preset) so those controls remain visible in place.
-    const int gridStartX = std::max(stripWidth + dividerWidth, 80);
+    const bool cellsOnlyPreset =
+        !layerShowSliders_ && !layerShowLeft_ && !layerShowRight_;
+    const int gridStartX = cellsOnlyPreset ? 0 : std::max(stripWidth + dividerWidth, 80);
     const int contentWidth = gridStartX +
                              cols * metrics::kCellWidth +
                              (cols > 1 ? (cols - 1) * metrics::kGapX : 0);
@@ -7363,11 +7392,10 @@ void MainWindow::rebuildGrid() {
     headerLayout->setContentsMargins(0, 0, 0, 0);
     headerLayout->setSpacing(0);
 
-    // Top-left corner of the grid header: CLEAR ALL + live MASTER and A/B crossfader.
-    // Controls stay at their original location in every preset; labels/widths compact
-    // adaptively when the strip is narrow so header height/alignment stays unchanged.
+    // Top-left corner of the grid header: CLEAR ALL + live MASTER slider. The A/B
+    // crossfader lives in the deck bar immediately left of the deck "+" button.
     auto* corner = new QWidget(headerContent_);
-    corner->setFixedSize(gridStartX, metrics::kHeaderHeight);
+    corner->setFixedSize(std::max(gridStartX, 80), metrics::kHeaderHeight);
     ui::applyStoredStyle(corner,
                          QStringLiteral("background:%1;").arg(QLatin1String(resolume::kPanel)));
     auto* cornerLayout = new QHBoxLayout(corner);
@@ -7425,31 +7453,11 @@ void MainWindow::rebuildGrid() {
         QStringLiteral("color:#FFFFFF;font-size:9px;background:transparent;"));
     masterPct_->setVisible(wideCorner);
     cornerLayout->addWidget(masterPct_);
-
-    auto* crossA = new QLabel(QStringLiteral("A"), corner);
-    ui::applyStoredStyle(crossA,
-        QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
-    crossA->setVisible(!tinyCorner);
-    cornerLayout->addWidget(crossA);
-
-    crossfader_ = new FlatSlider(Qt::Horizontal, corner);
-    crossfader_->setRange(0, 100);
-    crossfader_->setValue(static_cast<int>(comp_.crossfader.position * 100.0f));
-    crossfader_->setMinimumWidth(wideCorner ? 50 : (compactCorner ? 28 : 16));
-    crossfader_->setToolTip(QStringLiteral("A/B crossfader (double-click to centre)"));
-    connect(crossfader_, &QSlider::valueChanged, this, [this](int value) {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        comp_.crossfader.position = static_cast<float>(value) / 100.0f;
-    });
-    crossfader_->installEventFilter(this);
-    cornerLayout->addWidget(crossfader_, 1);
-
-    auto* crossB = new QLabel(QStringLiteral("B"), corner);
-    ui::applyStoredStyle(crossB,
-        QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
-    crossB->setVisible(!tinyCorner);
-    cornerLayout->addWidget(crossB);
-    headerLayout->addWidget(corner);
+    if (!cellsOnlyPreset) {
+        headerLayout->addWidget(corner);
+    } else {
+        corner->hide();
+    }
 
     for (int c = 0; c < cols; ++c) {
         auto* header = new ColumnHeader(c, headerContent_);
@@ -7471,6 +7479,8 @@ void MainWindow::rebuildGrid() {
     headerLayout->activate();
     headerScroll_->setWidget(headerContent_);
     outer->addWidget(headerScroll_);
+    headerScroll_->setVisible(!cellsOnlyPreset);
+    if (deckBarWidget_) deckBarWidget_->setVisible(!cellsOnlyPreset);
 
     // Scrollable layer rows with a fixed height.
     bodyScroll_ = new QScrollArea(gridHost_);
@@ -7655,6 +7665,11 @@ void MainWindow::rebuildGrid() {
 
 void MainWindow::updateEdgeIndicators() {
     if (!bodyScroll_ || rowWidgets_.empty()) return;
+    if (!layerShowSliders_ && !layerShowLeft_ && !layerShowRight_) {
+        if (topIndicator_) topIndicator_->hide();
+        if (bottomIndicator_) bottomIndicator_->hide();
+        return;
+    }
     std::vector<uint8_t> activeRows(rowWidgets_.size(), 0);
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);

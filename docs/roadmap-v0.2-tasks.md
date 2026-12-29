@@ -927,3 +927,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `gridStartX` minimum 80 px dan cells-only memakai row spacer agar header kolom tetap
   sejajar dengan cell. Versi tetap 0.2.10; suite **16785 assertions / 229 test cases**,
   `ctest` 2/2.
+
+- **Layer Control crossfader di deck bar + Cells Only murni (29 Des, di atas 0.2.10):**
+  crossfader A/B dipindah dari header corner ke deck bar tepat di kiri tombol `+` deck
+  (deck tab + crossfader sejajar baris kolom); header corner tinggal `CLEAR ALL` +
+  `MASTER` adaptif. Preset `Cells Only` menyembunyikan header/column header, deck bar,
+  strip/divider, dan indikator edge sehingga hanya cell grid yang tampil (gridStartX=0).
+  Versi tetap 0.2.10; suite **16785 assertions / 229 test cases**, `ctest` 2/2, release
+  smoke lulus.
