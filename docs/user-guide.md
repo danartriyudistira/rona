@@ -736,9 +736,10 @@ Catatan:
 
 Tab **Video** di Preferences kini punya bagian **Composition Canvas**:
 
-- **Preset**: 16:9 Full HD 1920x1080, HD 1280x720, QHD 2560x1440, 4K UHD 3840x2160,
-  9:16 Vertical 1080x1920, 4:3 1440x1080, 1:1 Square 1080x1080, 21:9 Ultrawide 2560x1080,
-  dan Custom.
+- **Preset** (urutan): paling atas **RONA 1920x1080 (ikuti komposisi RONA)**, lalu
+  16:9 HD 1280x720, QHD 2560x1440, 4K UHD 3840x2160, 9:16 Vertical 1080x1920,
+  4:3 1440x1080, 1:1 Square 1080x1080, 21:9 Ultrawide 2560x1080, dan paling bawah
+  **Custom (input manual)** yang dipakai saat lebar/tinggi diisi manual.
 - **Resolution**: width (16–7680 px) dan height (16–4320 px) bisa diisi manual; preset otomatis
   menjadi *Custom* bila ukuran tidak cocok dengan preset.
 - Klik **Apply** atau **OK** untuk menerapkan ukuran ke canvas **project yang sedang aktif**

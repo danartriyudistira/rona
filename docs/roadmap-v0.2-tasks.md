@@ -1012,3 +1012,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   (`247 test cases`, `16977 assertions`). Build/link, suite, `ctest` 2/2, release smoke
   lulus. (Catatan: copy staging build sempat tertutup proses `rona-stage-mapping.exe`
   milik worktree lain; link `rona.exe` sukses dan smoke lulus.)
+
+- **Preset canvas RONA/Custom (30 Des):** dropdown Composition > Canvas dan Preferences >
+  Video > Composition Canvas kini berurutan dengan **RONA 1920x1080 (ikuti komposisi
+  RONA)** di paling atas, preset rasio di tengah, dan **Custom (input manual)** di paling
+  bawah (dipilih otomatis saat width/height diisi manual).
+
