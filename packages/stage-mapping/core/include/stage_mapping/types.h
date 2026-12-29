@@ -322,9 +322,10 @@ struct StageProject {
     bool showCalibration = true;
     bool holdLastFrameOnExit = true;
     /// Default Stage input toggles: Rona (default) stretches RONA output to the Stage
-    /// canvas; Test Card (Dummy) shows the built-in test card. Users uncheck Rona if they
-    /// want to use Add Source instead.
-    bool useRonaDefault = false;
+    /// canvas; Test Card (Dummy) shows the built-in test card. The RONA Output receiver
+    /// is enabled by default so Output to Stage is picked up immediately; users uncheck
+    /// Rona if they want to use Add Source instead.
+    bool useRonaDefault = true;
     bool useTestCard = false;
     /// Shared source pool (Dummy/Spout/NDI/Capture/Web/RTMP/Rona Output).
     std::vector<SourceDef> sources;

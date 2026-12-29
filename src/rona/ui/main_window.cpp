@@ -157,6 +157,7 @@
 #include "rona/ui/timeline_panel.h"
 #include "rona/platform/update_installer.h"
 #include "rona/ui/output_window.h"
+#include "stage_mapping/source.h"
 #include "stage_mapping_dialog.h"
 #include "rona/ui/preferences_dialog.h"
 #include "rona/ui/preview_display.h"
@@ -10830,6 +10831,14 @@ void MainWindow::showStageMappingDialog() {
         this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     stageMappingDialog_ = dialog;
+    // The embedded editor may disable the publisher when it closes; keep the global
+    // Preferences > Video > Output to Stage choice authoritative.
+    connect(dialog, &QDialog::finished, this, [this] {
+        QTimer::singleShot(0, this, [this] {
+            stage::RonaOutputPublisher::instance().configure(
+                Preferences::instance().video.stageOutputEnabled);
+        });
+    });
     dialog->show();
 }
 

@@ -87,6 +87,9 @@ void Preferences::load() {
                 audio.monitorInputs = monitor->get<bool>();
         }
         if (const auto it = root.find("video"); it != root.end() && it->is_object()) {
+            if (const auto stage = it->find("stageOutputEnabled");
+                stage != it->end() && stage->is_boolean())
+                video.stageOutputEnabled = stage->get<bool>();
             if (const auto spout = it->find("spoutEnabled");
                 spout != it->end() && spout->is_boolean())
                 video.spoutEnabled = spout->get<bool>();
@@ -164,6 +167,7 @@ bool Preferences::save() const {
     root["defaultProjectOpened"] = defaultProjectOpened;
     root["audio"] = std::move(audioJson);
     nlohmann::json videoJson = nlohmann::json::object();
+    videoJson["stageOutputEnabled"] = video.stageOutputEnabled;
     videoJson["spoutEnabled"] = video.spoutEnabled;
     videoJson["spoutSenderName"] =
         video.spoutSenderName.empty() ? std::string("Rona Output") : video.spoutSenderName;

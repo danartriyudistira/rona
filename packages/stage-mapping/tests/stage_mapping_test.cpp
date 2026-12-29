@@ -258,6 +258,7 @@ TEST_CASE("rsm v1 documents migrate into the three-stage v2 model") {
     REQUIRE(loaded.formatVersion == 3);
     REQUIRE(loaded.name == "Legacy Show");
     REQUIRE(loaded.showCalibration == false);
+    REQUIRE(loaded.useRonaDefault == true);
     REQUIRE(loaded.stages.size() == 1);
     REQUIRE(loaded.stages.front().canvasWidth == 1280);
     REQUIRE(loaded.stages.front().canvasHeight == 720);
@@ -450,6 +451,32 @@ TEST_CASE("shared memory Rona Output transport reports live stale disconnected a
     runtime.clearFrame(10);
     REQUIRE(runtime.effectiveFrame(10) == nullptr);
     writer.close();
+}
+
+TEST_CASE("RonaOutputPublisher toggles shared-memory output for Stage Mapping receivers") {
+    RonaOutputPublisher& publisher = RonaOutputPublisher::instance();
+    publisher.configure(false);
+    REQUIRE_FALSE(publisher.enabled());
+    publisher.configure(true);
+    REQUIRE(publisher.enabled());
+    Image frame;
+    frame.allocate(32, 18, 12, 34, 56, 255);
+    REQUIRE(publisher.publish(frame));
+    SharedFrameReader reader;
+    REQUIRE(reader.open(defaultRonaOutputChannel()));
+    Image received;
+    uint64_t sequence = 0;
+    uint64_t timestamp = 0;
+    REQUIRE(reader.poll(received, sequence, timestamp));
+    REQUIRE(received.width == 32);
+    REQUIRE(received.height == 18);
+    REQUIRE(received.rgba[0] == 12);
+    REQUIRE(received.rgba[1] == 34);
+    REQUIRE(received.rgba[2] == 56);
+    reader.close();
+    publisher.configure(false);
+    REQUIRE_FALSE(publisher.enabled());
+    publisher.close();
 }
 
 TEST_CASE("source adapter capabilities cover dummy Spout NDI Capture Web RTMP and Rona Output") {

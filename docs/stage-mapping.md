@@ -17,9 +17,12 @@ Display / Spout / NDI / Virtual Output
 
 Saat project baru dibuka, Stage **kosong** (tidak ada layer/source dummy bawaan). Tersedia
 dua centang input default di toolbar:
-- **Rona (default)** *(aktif saat project baru)* — input RONA Output via shared-memory IPC;
-  gambar di-**stretch** mengikuti ukuran canvas Stage bila aspect/resolusi berbeda. User
-  **uncheck Rona** bila ingin memakai **+ Add Source** (Spout/NDI/Media/Web/Rona).
+- **Rona (default)** *(aktif saat project baru dan default untuk `.rsm` lama tanpa field ini)*
+  — input RONA Output via shared-memory IPC; gambar di-**stretch** mengikuti ukuran canvas
+  Stage bila aspect/resolusi berbeda. User **uncheck Rona** bila ingin memakai
+  **+ Add Source** (Spout/NDI/Media/Web/Rona). Agar RONA mengirim output, aktifkan
+  **Edit → Settings → Video → Output to Stage** (di atas Spout2/Syphon); receiver Rona di
+  Stage Mapping (standalone maupun Advanced Display) langsung menangkap frame tersebut.
 - **Test Card (Dummy)** — test card bawaan untuk kondisi belum ada source.
 Keduanya saling eksklusif (mencentang salah satu mematikan yang lain). Saat tidak ada
 source dan Rona belum running, Stage menampilkan background kosong dengan status
@@ -124,6 +127,7 @@ Tes:
 packages/stage-mapping/
   core/include/stage_mapping/
     types.h              SourceDef, LayerDef, ScreenDef, SliceDef{input,output}, MaskDef
+    defaults.h           konstanta terpusat (canvas, clamp, IPC channel, preview/UI cadence)
     project.h            .rsm v2 JSON + migrasi v1, save atomik, resolve .rona
     source.h             shared-memory IPC, status/fallback, SourceRuntime
     compositor.h         renderStage -> renderScreen (Input + Output)
@@ -177,6 +181,10 @@ Dokumen lama tetap bisa dibaca dan otomatis dimigrasikan ke v3:
 
 Referensi `.rona`: field aditif `stage_mapping{project, advanced_display, auto_connect}` di
 `Composition`; path relatif `.rsm` di-resolve terhadap folder `.rona`.
+
+Preferensi global `video.stageOutputEnabled` (`preferences.json`) mengaktifkan **Output to
+Stage** di RONA: frame program dikirim lewat shared-memory channel Rona Output dan diterima
+oleh Stage Mapping tanpa perlu membuka Advanced Display.
 
 ## 5. Fase 2 (Stub)
 `ProjectorStackingConfig` + manual fine-tune/lock round-trip di `.rsm`;

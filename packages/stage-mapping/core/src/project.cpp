@@ -918,7 +918,7 @@ bool projectFromJson(const json& j, StageProject& out, std::string* error) {
     if (j.contains("settings") && j["settings"].is_object()) {
         p.showCalibration = valueOr<bool>(j["settings"], "showCalibration", true);
         p.holdLastFrameOnExit = valueOr<bool>(j["settings"], "holdLastFrameOnExit", true);
-        p.useRonaDefault = valueOr<bool>(j["settings"], "useRonaDefault", false);
+        p.useRonaDefault = valueOr<bool>(j["settings"], "useRonaDefault", true);
         p.useTestCard = valueOr<bool>(j["settings"], "useTestCard", false);
     }
 

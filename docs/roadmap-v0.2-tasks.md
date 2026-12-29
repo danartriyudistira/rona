@@ -1022,3 +1022,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `docs/stage-mapping.md`. Suite (**17034 assertions / 251 test cases**), `ctest` 2/2,
   release smoke lulus. Catatan: masih WIP untuk pengembangan fitur lanjutan; aturan
   `hardcode-guard`/budget `main_window.cpp` akan diterapkan setelah WIP ini stabil.
+
+- **Output to Stage + receiver Stage Mapping (30 Des, di atas 0.2.10):** preferensi
+  `video.stageOutputEnabled` ditambah di Preferences > Video sebagai centang **Output to
+  Stage** di atas Spout2/Syphon; `RonaOutputPublisher` di-configure saat startup dan Apply
+  sehingga frame program RONA dikirim via shared memory ke Rona Stage Mapping (standalone
+  maupun Advanced Display) tanpa membuka dialog. Receiver Rona di Stage Mapping aktif
+  default (`useRonaDefault = true`, termasuk `.rsm` lama tanpa field settings). Suite
+  **17046 assertions / 252 test cases**, `ctest` 2/2, release smoke lulus.

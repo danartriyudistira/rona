@@ -57,6 +57,8 @@ private:
     QTabWidget* tabs_ = nullptr;
     QWidget* featuresPage_ = nullptr;
     QWidget* videoPage_ = nullptr;
+    QCheckBox* stageOutputEnabled_ = nullptr;
+    QLabel* stageOutputStatus_ = nullptr;
     QCheckBox* spoutEnabled_ = nullptr;
     QLineEdit* spoutName_ = nullptr;
     QLabel* spoutStatus_ = nullptr;
