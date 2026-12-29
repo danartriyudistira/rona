@@ -921,8 +921,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   bool dan MCP `composition.trigger` melaporkan hasil sebenarnya (bukan selalu true), pesan
   notice membedakan layer terkunci vs Timeline Armed. Suite **16785 assertions / 229 test cases**, `ctest` 2/2, release smoke lulus.
 
-- **Layer Control persistent bar (29 Des, di atas 0.2.10):** `CLEAR ALL`, `MASTER`, dan
-  crossfader A/B dipindah ke bar persisten di atas grid sehingga selalu tampil di semua
-  preset (Full, Sliders + X/B/S/Blend, Cells + Sliders Only, Cells + Controls Only,
-  Cells Only). Header corner menjadi spacer agar header kolom tetap sejajar dengan cell.
-  Versi tetap 0.2.10; suite **16785 assertions / 229 test cases**, `ctest` 2/2.
+- **Layer Control controls di header corner (29 Des, di atas 0.2.10):** `CLEAR ALL`,
+  `MASTER`, dan crossfader A/B tetap di header corner aslinya (tanpa bar tambahan/extra
+  tinggi) dan selalu tampil di semua preset dengan layout adaptif wide/compact/tiny;
+  `gridStartX` minimum 80 px dan cells-only memakai row spacer agar header kolom tetap
+  sejajar dengan cell. Versi tetap 0.2.10; suite **16785 assertions / 229 test cases**,
+  `ctest` 2/2.

@@ -7335,20 +7335,12 @@ void MainWindow::rebuildGrid() {
     const int stripWidth =
         LayerStrip::preferredWidth(layerShowSliders_, layerShowLeft_, layerShowRight_);
     const int dividerWidth = stripWidth > 0 ? metrics::kGridDividerWidth : 0;
-    const int gridStartX = stripWidth + dividerWidth;
+    // The header corner always hosts CLEAR ALL / MASTER / crossfader; keep a small minimum
+    // width (cells-only preset) so those controls remain visible in place.
+    const int gridStartX = std::max(stripWidth + dividerWidth, 80);
     const int contentWidth = gridStartX +
                              cols * metrics::kCellWidth +
                              (cols > 1 ? (cols - 1) * metrics::kGapX : 0);
-
-    // Persistent Layer Control bar: CLEAR ALL, MASTER and A/B crossfader stay visible in
-    // every display preset (full, sliders-only, controls-only, cells-only).
-    auto* controlBar = new QWidget(gridHost_);
-    controlBar->setFixedHeight(28);
-    ui::applyStoredStyle(controlBar,
-                         QStringLiteral("background:%1;").arg(QLatin1String(resolume::kPanel)));
-    auto* controlBarLayout = new QHBoxLayout(controlBar);
-    controlBarLayout->setContentsMargins(6, 2, 6, 2);
-    controlBarLayout->setSpacing(6);
 
     // Sticky column header: outside the vertical scroll, horizontally synced.
     headerScroll_ = new QScrollArea(gridHost_);
@@ -7371,35 +7363,52 @@ void MainWindow::rebuildGrid() {
     headerLayout->setContentsMargins(0, 0, 0, 0);
     headerLayout->setSpacing(0);
 
-    // Blank corner spacer width matches the left strip so column headers stay aligned with
-    // the cells below; the actual master/crossfader/clear-all live in the persistent bar.
-    if (gridStartX > 0) {
-        auto* corner = new QWidget(headerContent_);
-        corner->setFixedSize(gridStartX, metrics::kHeaderHeight);
-        ui::applyStoredStyle(corner,
-                             QStringLiteral("background:%1;").arg(QLatin1String(resolume::kPanel)));
-        headerLayout->addWidget(corner);
-    }
+    // Top-left corner of the grid header: CLEAR ALL + live MASTER and A/B crossfader.
+    // Controls stay at their original location in every preset; labels/widths compact
+    // adaptively when the strip is narrow so header height/alignment stays unchanged.
+    auto* corner = new QWidget(headerContent_);
+    corner->setFixedSize(gridStartX, metrics::kHeaderHeight);
+    ui::applyStoredStyle(corner,
+                         QStringLiteral("background:%1;").arg(QLatin1String(resolume::kPanel)));
+    auto* cornerLayout = new QHBoxLayout(corner);
+    cornerLayout->setSizeConstraint(QLayout::SetNoConstraint);
+    const bool wideCorner = gridStartX >= 340;
+    const bool compactCorner = gridStartX >= 180 && !wideCorner;
+    const bool tinyCorner = !wideCorner && !compactCorner;
+    const int cornerMargin = wideCorner ? 6 : (compactCorner ? 4 : 2);
+    cornerLayout->setContentsMargins(cornerMargin, wideCorner ? 4 : 2, cornerMargin,
+                                     wideCorner ? 4 : 2);
+    cornerLayout->setSpacing(wideCorner ? 6 : (compactCorner ? 3 : 1));
 
-    auto* clearAll = new QPushButton(QStringLiteral("CLEAR ALL"), controlBar);
-    clearAll->setFixedSize(74, 22);
+    auto* clearAll = new QPushButton(
+        tinyCorner ? QStringLiteral("CLR") : QStringLiteral("CLEAR ALL"), corner);
+    if (tinyCorner)
+        clearAll->setFixedSize(24, 20);
+    else if (compactCorner)
+        clearAll->setFixedSize(70, 22);
+    else
+        clearAll->setFixedSize(74, 24);
     clearAll->setToolTip(QStringLiteral("Clear all layers (Esc x2)"));
     ui::applyStoredStyle(clearAll, QStringLiteral(
         "QPushButton{background:#2E2E2E;border:1px solid #4A4A4A;border-radius:3px;"
-        "color:#C8C8C8;font-size:9px;}"
-        "QPushButton:hover{background:#454545;color:#FFFFFF;}"));
+        "color:#C8C8C8;font-size:%1px;}"
+        "QPushButton:hover{background:#454545;color:#FFFFFF;}")
+            .arg(tinyCorner ? 7 : (compactCorner ? 8 : 9)));
     connect(clearAll, &QPushButton::clicked, this, &MainWindow::clearAllLayers);
-    controlBarLayout->addWidget(clearAll);
+    cornerLayout->addWidget(clearAll);
 
-    auto* masterLabel = new QLabel(QStringLiteral("MASTER"), controlBar);
+    auto* masterLabel =
+        new QLabel(tinyCorner ? QStringLiteral("M") : QStringLiteral("MASTER"), corner);
+    masterLabel->setToolTip(QStringLiteral("Composition master"));
     ui::applyStoredStyle(masterLabel,
-        QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
-    controlBarLayout->addWidget(masterLabel);
+        QStringLiteral("color:#C8C8C8;font-size:%1px;background:transparent;")
+            .arg(compactCorner ? 8 : 9));
+    cornerLayout->addWidget(masterLabel);
 
-    masterSlider_ = new FlatSlider(Qt::Horizontal, controlBar);
+    masterSlider_ = new FlatSlider(Qt::Horizontal, corner);
     masterSlider_->setRange(0, 100);
     masterSlider_->setValue(static_cast<int>(comp_.master * 100.0f));
-    masterSlider_->setMinimumWidth(50);
+    masterSlider_->setMinimumWidth(wideCorner ? 50 : (compactCorner ? 28 : 16));
     masterSlider_->setToolTip(QStringLiteral("Composition master (double-click to reset 100%)"));
     connect(masterSlider_, &QSlider::valueChanged, this, [this](int v) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -7407,35 +7416,40 @@ void MainWindow::rebuildGrid() {
         if (masterPct_) masterPct_->setText(QStringLiteral("%1%").arg(v));
     });
     masterSlider_->installEventFilter(this);
-    controlBarLayout->addWidget(masterSlider_, 1);
+    cornerLayout->addWidget(masterSlider_, 1);
 
-    masterPct_ = new QLabel(QStringLiteral("%1%").arg(masterSlider_->value()), controlBar);
+    masterPct_ = new QLabel(QStringLiteral("%1%").arg(masterSlider_->value()), corner);
     masterPct_->setMinimumWidth(30);
     masterPct_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     ui::applyStoredStyle(masterPct_,
         QStringLiteral("color:#FFFFFF;font-size:9px;background:transparent;"));
-    controlBarLayout->addWidget(masterPct_);
+    masterPct_->setVisible(wideCorner);
+    cornerLayout->addWidget(masterPct_);
 
-    auto* crossA = new QLabel(QStringLiteral("A"), controlBar);
-    ui::applyStoredStyle(crossA, QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
-    controlBarLayout->addWidget(crossA);
+    auto* crossA = new QLabel(QStringLiteral("A"), corner);
+    ui::applyStoredStyle(crossA,
+        QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
+    crossA->setVisible(!tinyCorner);
+    cornerLayout->addWidget(crossA);
 
-    crossfader_ = new FlatSlider(Qt::Horizontal, controlBar);
+    crossfader_ = new FlatSlider(Qt::Horizontal, corner);
     crossfader_->setRange(0, 100);
     crossfader_->setValue(static_cast<int>(comp_.crossfader.position * 100.0f));
-    crossfader_->setMinimumWidth(50);
+    crossfader_->setMinimumWidth(wideCorner ? 50 : (compactCorner ? 28 : 16));
     crossfader_->setToolTip(QStringLiteral("A/B crossfader (double-click to centre)"));
     connect(crossfader_, &QSlider::valueChanged, this, [this](int value) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_.crossfader.position = static_cast<float>(value) / 100.0f;
     });
     crossfader_->installEventFilter(this);
-    controlBarLayout->addWidget(crossfader_, 1);
+    cornerLayout->addWidget(crossfader_, 1);
 
-    auto* crossB = new QLabel(QStringLiteral("B"), controlBar);
-    ui::applyStoredStyle(crossB, QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
-    controlBarLayout->addWidget(crossB);
-    outer->addWidget(controlBar);
+    auto* crossB = new QLabel(QStringLiteral("B"), corner);
+    ui::applyStoredStyle(crossB,
+        QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
+    crossB->setVisible(!tinyCorner);
+    cornerLayout->addWidget(crossB);
+    headerLayout->addWidget(corner);
 
     for (int c = 0; c < cols; ++c) {
         auto* header = new ColumnHeader(c, headerContent_);
@@ -7498,6 +7512,10 @@ void MainWindow::rebuildGrid() {
             accent->setGeometry(4, 0, 2, metrics::kCellHeight);
             ui::applyStoredStyle(accent, QStringLiteral("background:#925372;"));
             rowLayout->addWidget(divider);
+        } else if (gridStartX > 0) {
+            // Keep cells aligned with column headers in cells-only mode where the header
+            // corner still hosts the compact CLEAR ALL / MASTER / crossfader controls.
+            rowLayout->addSpacing(gridStartX);
         }
 
         for (int c = 0; c < cols; ++c) {
