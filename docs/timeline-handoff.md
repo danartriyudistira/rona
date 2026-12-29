@@ -167,10 +167,15 @@ bagian ini saat selesai agar tim Windows tahu progresnya.
 - [~] Provider `graph.visual` / `graph.audio` / `generic.visual`: terdaftar + compiler
       `ClipRuntimePlan` mengklasifikasikan `rona_nodes` sebagai `graph.visual` (sebelumnya
       fallback `generic.visual`); engine transport tetap bridge host sampai refactor selesai.
-- [ ] Pindahkan cabang hardcode `MainWindow::syncAudioEngine()` dan
-      `MainWindow::enforceUiTransport()` secara bertahap ke provider. Jangan mengubah
-      perilaku seek/scrub/loop yang sudah lulus; verifikasi dengan `rona-tests`, release
-      smoke, dan uji manual Timeline media/MIDI/node graph.
+- [~] Pindahkan cabang hardcode `MainWindow::syncAudioEngine()` dan
+      `MainWindow::enforceUiTransport()` secara bertahap ke provider. **29 Des (Mac):**
+      `PlacementRuntimeService::activeContext(layerId)` menyimpan `TransportContext` terakhir
+      yang dikirim ke `ClipLane` provider; loop live di `syncAudioEngine()` dan entry live di
+      `enforceUiTransport()` kini membaca `clipTick`/`seekSerial`/`placementLoop` dari
+      service ini (bukan duplikat field `LayerRuntime`); `Entry.timelineClipStartTick`
+      disnapshot sekali per pass. Studio program snapshot masih memakai bookkeeping
+      `program.layers`. Aksi engine seek/loop media tetap lewat bridge host sampai provider
+      mengambil alih langsung.
 - [x] Perluas test compiler `ClipRuntimePlan` per tipe clip (media/MIDI/generator/3D/HTML/
       ClipGraph) dan test bahwa plan menghasilkan `lanes[]` yang tepat
       (`ClipRuntimePlan lane providers cover media, MIDI, graph, 3D and HTML clips`).

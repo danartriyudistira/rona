@@ -114,6 +114,13 @@ uint64_t PlacementRuntimeService::activePlacementId(uint64_t layerId) const {
     return it != active_.end() ? it->second.placementId : 0;
 }
 
+bool PlacementRuntimeService::activeContext(uint64_t layerId, TransportContext& out) const {
+    const auto it = active_.find(layerId);
+    if (it == active_.end()) return false;
+    out = it->second.context;
+    return true;
+}
+
 std::vector<uint64_t> PlacementRuntimeService::activeLayerIds() const {
     std::vector<uint64_t> out;
     out.reserve(active_.size());
@@ -197,6 +204,7 @@ std::vector<PlacementRuntimeChange> PlacementRuntimeService::apply(
             }
             const TransportContext ctx =
                 makeContext(active, playback, event.tick, layerIndex);
+            active.context = ctx;
             for (LaneInstance& instance : active.lanes) {
                 if (!instance.lane) continue;
                 instance.lane->setLoop(playback.loop, active.placementLoop);
@@ -236,6 +244,7 @@ std::vector<PlacementRuntimeChange> PlacementRuntimeService::apply(
             active.seekSerial++;
             const TransportContext ctx =
                 makeContext(active, playback, event.tick, layerIndex);
+            active.context = ctx;
             for (LaneInstance& instance : active.lanes) {
                 if (!instance.lane) continue;
                 instance.lane->setLoop(playback.loop, active.placementLoop);

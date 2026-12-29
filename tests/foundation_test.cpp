@@ -2312,6 +2312,14 @@ TEST_CASE("PlacementRuntimeService creates lanes once and seeks without retrigge
     CHECK(changes[0].context.playing);
     CHECK(service.activeCount() == 1);
     CHECK(service.activePlacementId(layerId) == 1);
+    {
+        TransportContext ctx;
+        REQUIRE(service.activeContext(layerId, ctx));
+        CHECK(ctx.placementId == 1);
+        CHECK(ctx.clipTick == 0);
+        CHECK(ctx.seekSerial == 0);
+        CHECK(ctx.placementLoop);
+    }
     CHECK(created == 2);
     CHECK(log->size() == 2);
     CHECK((*log)[0] == "video.start:0");
@@ -2326,6 +2334,13 @@ TEST_CASE("PlacementRuntimeService creates lanes once and seeks without retrigge
     CHECK(changes[0].seekSerial == 1);
     CHECK(changes[0].placementClipStartTick == 1920);
     CHECK(changes[0].context.clipSeconds == Catch::Approx(0.5));
+    {
+        TransportContext ctx;
+        REQUIRE(service.activeContext(layerId, ctx));
+        CHECK(ctx.clipTick == 1920);
+        CHECK(ctx.seekSerial == 1);
+        CHECK(ctx.clipSeconds == Catch::Approx(0.5));
+    }
     CHECK(created == 2);
     REQUIRE(log->size() == 4);
     CHECK((*log)[2] == "video.seek:1");
@@ -2337,6 +2352,10 @@ TEST_CASE("PlacementRuntimeService creates lanes once and seeks without retrigge
     REQUIRE(changes.size() == 1);
     CHECK(changes[0].kind == PlacementRuntimeChange::Kind::Stopped);
     CHECK(service.activeCount() == 0);
+    {
+        TransportContext ctx;
+        CHECK_FALSE(service.activeContext(layerId, ctx));
+    }
     CHECK((*log)[4] == "video.stop");
     CHECK((*log)[5] == "audio.stop");
 

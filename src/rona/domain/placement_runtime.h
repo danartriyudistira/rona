@@ -128,6 +128,10 @@ public:
 
     bool hasActivePlacement(uint64_t layerId) const;
     uint64_t activePlacementId(uint64_t layerId) const;
+    /// Latest TransportContext of the active placement on `layerId` (updated on Started and
+    /// Seeked). Hosts read Timeline clip tick/seek serial/loop from this service-owned state
+    /// instead of duplicating placement bookkeeping in engine layer runtime structs.
+    bool activeContext(uint64_t layerId, TransportContext& out) const;
     size_t activeCount() const { return active_.size(); }
     std::vector<uint64_t> activeLayerIds() const;
 
@@ -145,6 +149,7 @@ private:
         int64_t placementClipStartTick = 0;
         bool placementLoop = false;
         int64_t seekSerial = 0;
+        TransportContext context; ///< latest context delivered to the lane providers
         ClipRuntimePlan plan;
         std::vector<LaneInstance> lanes;
     };

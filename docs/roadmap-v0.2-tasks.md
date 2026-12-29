@@ -813,3 +813,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `ctest` 2/2, `ci-local-macos.sh` 8/8 PASS. Pemindahan aksi engine seek/loop media dari
   bridge `LayerRuntime` host ke provider masih lanjut.
 
+- **P1 lane context service (29 Des, di atas 0.2.10):** `PlacementRuntimeService::activeContext
+  (layerId)` mengembalikan `TransportContext` terakhir yang dikirim ke lane providers
+  (`clipTick`/`seekSerial`/`placementLoop`). `MainWindow::syncAudioEngine()` dan
+  `enforceUiTransport()` untuk layer live kini membaca state Timeline dari service ini
+  (bukan field duplikat `LayerRuntime`); `Entry.timelineClipStartTick` disnapshot sekali
+  per pass. Studio program snapshot tetap memakai bookkeeping program. Test `activeContext`
+  di `PlacementRuntimeService creates lanes...`; suite **9539 assertions / 226 test cases**,
+  `ctest` 2/2, `ci-local-macos.sh` 8/8 PASS.
+

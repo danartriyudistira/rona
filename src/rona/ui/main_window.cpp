@@ -11023,6 +11023,24 @@ void MainWindow::syncAudioEngine() {
             const auto& rt = (*audioLayers)[l];
             const core::Clip* slot = render::activeClipFor(*audioComp, rt, l);
             if (!slot) continue;
+            // Timeline transport values come from the PlacementRuntimeService context
+            // delivered to ClipLane providers (live composition). Studio program snapshots
+            // fall back to their own LayerRuntime placement bookkeeping.
+            int64_t timelineTick = rt.placement_id != 0 ? rt.placement_clip_start_tick : 0;
+            int64_t timelineSerial = rt.placement_id != 0 ? rt.placement_seek_serial : 0;
+            bool timelineLoop = rt.placement_id != 0 && rt.placement_loop;
+            if (audioComp == &comp_ && l < comp_.layers.size()) {
+                core::TransportContext laneCtx;
+                if (placementRuntime_.activeContext(comp_.layers[l].id, laneCtx)) {
+                    timelineTick = laneCtx.clipTick;
+                    timelineSerial = laneCtx.seekSerial;
+                    timelineLoop = laneCtx.placementLoop;
+                } else {
+                    timelineTick = 0;
+                    timelineSerial = 0;
+                    timelineLoop = false;
+                }
+            }
             uint64_t generation = rt.generation;
             // A retrigger of the same clip restarts the shared source, so the program video
             // restarts too; follow the live generation so the audio is re-seated with it.
@@ -11087,11 +11105,9 @@ void MainWindow::syncAudioEngine() {
                 entry.routeToLayerFx = layerHasActiveFx;
                 entry.directOutputPair = directPair;
                 entry.cookedAudioPath = cookedAudioPath;
-                entry.timelineClipStartTick =
-                    rt.placement_id != 0 ? rt.placement_clip_start_tick : 0;
-                entry.timelineSeekSerial =
-                    rt.placement_id != 0 ? rt.placement_seek_serial : 0;
-                entry.timelineLoop = rt.placement_id != 0 && rt.placement_loop;
+                entry.timelineClipStartTick = timelineTick;
+                entry.timelineSeekSerial = timelineSerial;
+                entry.timelineLoop = timelineLoop;
                 pending.push_back(std::move(entry));
             }
             if (!core::isPureMidiClipSource(slot->source) &&
@@ -11131,11 +11147,9 @@ void MainWindow::syncAudioEngine() {
                  entry.graphAudioLanes = hasGraphAudio ? &graphAudioLanes : nullptr;
                  entry.layerGainAudio = gain.audio;
                  entry.layerGainPan = gain.pan;
-                 entry.timelineClipStartTick =
-                     rt.placement_id != 0 ? rt.placement_clip_start_tick : 0;
-                 entry.timelineSeekSerial =
-                     rt.placement_id != 0 ? rt.placement_seek_serial : 0;
-                 entry.timelineLoop = rt.placement_id != 0 && rt.placement_loop;
+                 entry.timelineClipStartTick = timelineTick;
+                 entry.timelineSeekSerial = timelineSerial;
+                 entry.timelineLoop = timelineLoop;
                  pending.push_back(std::move(entry));
             }
         }
@@ -12186,6 +12200,7 @@ void MainWindow::enforceUiTransport() {
         const core::Clip* clip = nullptr;
         bool timelineLoop = false;
         int64_t timelineSeekSerial = 0;
+        int64_t timelineClipStartTick = 0;
     };
     std::vector<Entry> entries;
     entries.reserve(8);
@@ -12200,9 +12215,19 @@ void MainWindow::enforceUiTransport() {
             if (!slot) continue;
             const bool ready = l < mix_.readyLayerGenerations.size() &&
                                mix_.readyLayerGenerations[l] == rt.generation;
+            // Read Timeline placement state from the ClipLane provider context service.
+            int64_t placementTick = 0;
+            int64_t seekSerial = 0;
+            bool placementLoop = false;
+            core::TransportContext laneCtx;
+            if (l < comp_.layers.size() &&
+                placementRuntime_.activeContext(comp_.layers[l].id, laneCtx)) {
+                placementTick = laneCtx.clipTick;
+                seekSerial = laneCtx.seekSerial;
+                placementLoop = laneCtx.placementLoop;
+            }
             entries.push_back({static_cast<int>(l), false, rt.generation, ready, slot,
-                               rt.placement_id != 0 && rt.placement_loop,
-                               rt.placement_id != 0 ? rt.placement_seek_serial : 0});
+                               placementLoop, seekSerial, placementTick});
             outputIds.push_back(slot->id);
         }
         if (mix_.preview.clip) {
@@ -12229,7 +12254,8 @@ void MainWindow::enforceUiTransport() {
                 entries.push_back({static_cast<int>(l), false, rt.generation,
                                    mix_.readyProgramGeneration == mix_.program.generation,
                                    slot, rt.placement_id != 0 && rt.placement_loop,
-                                   rt.placement_id != 0 ? rt.placement_seek_serial : 0});
+                                   rt.placement_id != 0 ? rt.placement_seek_serial : 0,
+                                   rt.placement_id != 0 ? rt.placement_clip_start_tick : 0});
                 outputIds.push_back(slot->id);
             }
         }
@@ -12712,20 +12738,10 @@ void MainWindow::enforceUiTransport() {
         // Timeline placements offset the start by their current clip-local tick.
         const double start =
             std::clamp(core::clipPlayStartSeconds(*entry.clip, duration), in, out);
-        const double timelineOffsetSec = [&] {
-            int64_t startTick = 0;
-            {
-                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-                if (entry.layer >= 0 &&
-                    entry.layer < static_cast<int>(mix_.layers.size()) && !entry.preview) {
-                    const auto& candidate = mix_.layers[static_cast<size_t>(entry.layer)];
-                    if (candidate.placement_id != 0 && candidate.clip_id == entry.clip->id)
-                        startTick = candidate.placement_clip_start_tick;
-                }
-            }
-            if (startTick <= 0) return 0.0;
-            return core::timelineTicksToSeconds(startTick, bpm);
-        }();
+        const double timelineOffsetSec =
+            entry.timelineClipStartTick > 0
+                ? core::timelineTicksToSeconds(entry.timelineClipStartTick, bpm)
+                : 0.0;
         const bool hasTimelineOffset = timelineOffsetSec > 0.001;
         const bool hasCustomStart = std::fabs(start - in) > 0.015 || hasTimelineOffset;
         const bool nativeLoop = playMode == core::PlayMode::Loop &&
