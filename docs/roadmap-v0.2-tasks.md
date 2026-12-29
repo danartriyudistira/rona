@@ -894,3 +894,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   header kolom tetap sejajar. Preferensi disimpan di `layout.ini` (`layerControl/compact`).
   Versi tetap 0.2.10; suite tetap **16782 assertions / 229 test cases**, `ctest` 2/2,
   release smoke lulus.
+
+- **Layer Control display options (29 Des, di atas 0.2.10):** View -> `Layer Control
+  Display` dengan toggle independen `Show Sliders (M/A/V)` dan `Show Layer Controls` serta
+  preset `Full`, `Cells + Sliders Only`, `Cells + Controls Only`, `Cells Only`. Strip
+  mendukung 4 kombinasi (`LayerStrip::setDisplayOptions`, controls-only menyembunyikan
+  fader dan menggeser blok kanan; cells-only menyembunyikan strip+divider); pengaturan
+  disimpan di `layout.ini` (`layerControl/showSliders`, `layerControl/showControls`, migrasi
+  `layerControl/compact`). Versi tetap 0.2.10; suite **16782 assertions / 229 test cases**,
+  `ctest` 2/2, startup GUI untuk ketiga mode baru lulus.

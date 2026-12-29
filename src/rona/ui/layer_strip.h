@@ -29,13 +29,19 @@ public:
     explicit LayerStrip(int layer, QWidget* parent = nullptr);
 
     static constexpr int kCompactWidth = 70;
+    static constexpr int kFaderSectionWidth = 64;
+    static constexpr int kControlsOnlyWidth = 358;
 
     int layer() const { return layer_; }
     void setModel(const core::Layer& layer, bool selected, bool active, bool anySolo);
-    /// Compact "cells + sliders only" mode: hide clear/bypass/solo/blend/monitor/sync/
-    /// transport/transition/name/lock chrome and keep only the M/A/V faders.
-    void setCompactMode(bool compact);
-    bool compactMode() const { return compact_; }
+    /// Independent display options: M/A/V sliders and full layer strip controls
+    /// (clear/bypass/solo/blend/monitor/sync/buttons/transport/transition/name/lock/bus).
+    void setDisplayOptions(bool showSliders, bool showControls);
+    bool showSliders() const { return showSliders_; }
+    bool showControls() const { return showControls_; }
+    /// Compatibility wrapper: compact = sliders only (controls hidden).
+    void setCompactMode(bool compact) { setDisplayOptions(true, !compact); }
+    bool compactMode() const { return !showControls_ && showSliders_; }
     void setMonitorPixmap(const QPixmap& pixmap);
     /// Transport ownership badge (Timeline/Override) and lock toggle shown on the strip.
     void setTransportBadge(bool locked, const QString& badge, const QColor& badgeColor);
@@ -103,6 +109,7 @@ private:
 
     Region regionAt(const QPoint& point) const;
     QString tooltipFor(Region region) const;
+    QRect adjustedRect(const QRect& base) const;
     void openBlendMenu();
     void openTransitionTimeMenu();
     void openTransitionMenu();
@@ -116,7 +123,8 @@ private:
     bool active_ = false;
     bool anySolo_ = false;
     bool locked_ = false;
-    bool compact_ = false;
+    bool showSliders_ = true;
+    bool showControls_ = true;
     QString ownerBadge_;
     QColor ownerBadgeColor_;
     bool hover_ = false;

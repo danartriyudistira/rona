@@ -2502,8 +2502,21 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                            QSettings::IniFormat);
         projectAutoPack_ =
             settings.value(QStringLiteral("project/autoPack"), false).toBool();
-        layerCompactMode_ =
-            settings.value(QStringLiteral("layerControl/compact"), false).toBool();
+        const bool hasNewLayerKeys =
+            settings.contains(QStringLiteral("layerControl/showSliders")) ||
+            settings.contains(QStringLiteral("layerControl/showControls"));
+        if (hasNewLayerKeys) {
+            layerShowSliders_ =
+                settings.value(QStringLiteral("layerControl/showSliders"), true).toBool();
+            layerShowControls_ =
+                settings.value(QStringLiteral("layerControl/showControls"), true).toBool();
+        } else if (settings.contains(QStringLiteral("layerControl/compact"))) {
+            // Migrate the earlier single compact toggle (cells + sliders only).
+            const bool compact =
+                settings.value(QStringLiteral("layerControl/compact"), false).toBool();
+            layerShowSliders_ = true;
+            layerShowControls_ = !compact;
+        }
     }
 
     mix_.comp = &comp_;
@@ -5177,16 +5190,41 @@ void MainWindow::buildUi() {
     dashboardPerformanceAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")));
     connect(dashboardPerformanceAction_, &QAction::triggered, this,
             [this](bool on) { setDashboardPerformanceMode(on); });
-    layerCompactAction_ =
-        viewMenu->addAction(QStringLiteral("Layer Control: Cells + Sliders Only"));
-    layerCompactAction_->setObjectName(QStringLiteral("layerCompactAction"));
-    layerCompactAction_->setCheckable(true);
-    layerCompactAction_->setChecked(layerCompactMode_);
-    layerCompactAction_->setToolTip(QStringLiteral(
-        "Sembunyikan X/B/S, monitor, SYNC/tombol, transport, transition, nama & lock layer; "
-        "Layer Control hanya menampilkan cell dan slider M/A/V."));
-    connect(layerCompactAction_, &QAction::triggered, this,
-            [this](bool on) { setLayerCompactMode(on); });
+    auto* layerDisplayMenu = viewMenu->addMenu(QStringLiteral("Layer Control Display"));
+    layerDisplayMenu->setObjectName(QStringLiteral("layerControlDisplayMenu"));
+    layerSlidersAction_ = layerDisplayMenu->addAction(QStringLiteral("Show Sliders (M/A/V)"));
+    layerSlidersAction_->setObjectName(QStringLiteral("layerShowSlidersAction"));
+    layerSlidersAction_->setCheckable(true);
+    layerSlidersAction_->setChecked(layerShowSliders_);
+    layerSlidersAction_->setToolTip(QStringLiteral("Tampilkan/sembunyikan slider layer M, A, V."));
+    connect(layerSlidersAction_, &QAction::triggered, this, [this](bool on) {
+        setLayerDisplayOptions(on, layerShowControls_);
+    });
+    layerControlsAction_ = layerDisplayMenu->addAction(QStringLiteral("Show Layer Controls"));
+    layerControlsAction_->setObjectName(QStringLiteral("layerShowControlsAction"));
+    layerControlsAction_->setCheckable(true);
+    layerControlsAction_->setChecked(layerShowControls_);
+    layerControlsAction_->setToolTip(QStringLiteral(
+        "Tampilkan/sembunyikan X/B/S, blend, monitor, SYNC/tombol, transport, transition, "
+        "nama/lock/bus layer."));
+    connect(layerControlsAction_, &QAction::triggered, this, [this](bool on) {
+        setLayerDisplayOptions(layerShowSliders_, on);
+    });
+    layerDisplayMenu->addSeparator();
+    auto* layerFullPreset = layerDisplayMenu->addAction(QStringLiteral("Preset: Full"));
+    connect(layerFullPreset, &QAction::triggered, this,
+            [this] { setLayerDisplayOptions(true, true); });
+    auto* layerSlidersPreset =
+        layerDisplayMenu->addAction(QStringLiteral("Preset: Cells + Sliders Only"));
+    connect(layerSlidersPreset, &QAction::triggered, this,
+            [this] { setLayerDisplayOptions(true, false); });
+    auto* layerControlsPreset =
+        layerDisplayMenu->addAction(QStringLiteral("Preset: Cells + Controls Only"));
+    connect(layerControlsPreset, &QAction::triggered, this,
+            [this] { setLayerDisplayOptions(false, true); });
+    auto* layerCellsPreset = layerDisplayMenu->addAction(QStringLiteral("Preset: Cells Only"));
+    connect(layerCellsPreset, &QAction::triggered, this,
+            [this] { setLayerDisplayOptions(false, false); });
     auto* saveLayoutAct = viewMenu->addAction(QStringLiteral("Save Layout"));
     saveLayoutAct->setObjectName(QStringLiteral("saveLayoutAction"));
     saveLayoutAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+L")));
@@ -5847,18 +5885,27 @@ void MainWindow::refreshDockHeaders() {
 
 bool MainWindow::clipPanelVisible() const { return clipDock_ && clipDock_->isVisible(); }
 
-void MainWindow::setLayerCompactMode(bool compact) {
-    if (layerCompactMode_ == compact) {
-        if (layerCompactAction_) {
-            const QSignalBlocker block(layerCompactAction_);
-            layerCompactAction_->setChecked(compact);
+void MainWindow::setLayerDisplayOptions(bool showSliders, bool showControls) {
+    if (layerShowSliders_ == showSliders && layerShowControls_ == showControls) {
+        if (layerSlidersAction_) {
+            const QSignalBlocker block(layerSlidersAction_);
+            layerSlidersAction_->setChecked(showSliders);
+        }
+        if (layerControlsAction_) {
+            const QSignalBlocker block(layerControlsAction_);
+            layerControlsAction_->setChecked(showControls);
         }
         return;
     }
-    layerCompactMode_ = compact;
-    if (layerCompactAction_) {
-        const QSignalBlocker block(layerCompactAction_);
-        layerCompactAction_->setChecked(compact);
+    layerShowSliders_ = showSliders;
+    layerShowControls_ = showControls;
+    if (layerSlidersAction_) {
+        const QSignalBlocker block(layerSlidersAction_);
+        layerSlidersAction_->setChecked(showSliders);
+    }
+    if (layerControlsAction_) {
+        const QSignalBlocker block(layerControlsAction_);
+        layerControlsAction_->setChecked(showControls);
     }
     {
         QSettings settings(QString::fromStdString(
@@ -5866,14 +5913,23 @@ void MainWindow::setLayerCompactMode(bool compact) {
                                 "layout.ini")
                                    .string()),
                            QSettings::IniFormat);
-        settings.setValue(QStringLiteral("layerControl/compact"), compact);
+        settings.setValue(QStringLiteral("layerControl/showSliders"), showSliders);
+        settings.setValue(QStringLiteral("layerControl/showControls"), showControls);
+        settings.setValue(QStringLiteral("layerControl/compact"),
+                          !showControls && showSliders);
         settings.sync();
     }
     rebuildGrid();
-    setStatusNotice(
-        compact ? QStringLiteral("Layer Control: cell + slider saja")
-                : QStringLiteral("Layer Control: kontrol lengkap"),
-        2.0);
+    QString mode;
+    if (showSliders && showControls)
+        mode = QStringLiteral("slider + layer controls");
+    else if (showSliders)
+        mode = QStringLiteral("cell + slider saja");
+    else if (showControls)
+        mode = QStringLiteral("cell + layer controls");
+    else
+        mode = QStringLiteral("cell saja");
+    setStatusNotice(QStringLiteral("Layer Control: %1").arg(mode), 2.0);
 }
 
 void MainWindow::saveLayout() {
@@ -5886,7 +5942,10 @@ void MainWindow::saveLayout() {
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
     settings.setValue(QStringLiteral("stateVersion"), kLayoutStateVersion);
     settings.setValue(QStringLiteral("state"), saveState(kLayoutStateVersion));
-    settings.setValue(QStringLiteral("layerControl/compact"), layerCompactMode_);
+    settings.setValue(QStringLiteral("layerControl/showSliders"), layerShowSliders_);
+    settings.setValue(QStringLiteral("layerControl/showControls"), layerShowControls_);
+    settings.setValue(QStringLiteral("layerControl/compact"),
+                      !layerShowControls_ && layerShowSliders_);
     settings.sync();
 }
 
@@ -5918,11 +5977,18 @@ void MainWindow::resetLayout() {
     settings.remove(QStringLiteral("state"));
     settings.remove(QStringLiteral("stateVersion"));
     settings.remove(QStringLiteral("layerControl/compact"));
-    if (layerCompactMode_) {
-        layerCompactMode_ = false;
-        if (layerCompactAction_) {
-            const QSignalBlocker block(layerCompactAction_);
-            layerCompactAction_->setChecked(false);
+    settings.remove(QStringLiteral("layerControl/showSliders"));
+    settings.remove(QStringLiteral("layerControl/showControls"));
+    if (!layerShowSliders_ || !layerShowControls_) {
+        layerShowSliders_ = true;
+        layerShowControls_ = true;
+        if (layerSlidersAction_) {
+            const QSignalBlocker block(layerSlidersAction_);
+            layerSlidersAction_->setChecked(true);
+        }
+        if (layerControlsAction_) {
+            const QSignalBlocker block(layerControlsAction_);
+            layerControlsAction_->setChecked(true);
         }
         rebuildGrid();
     }
@@ -7222,9 +7288,19 @@ void MainWindow::rebuildGrid() {
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(metrics::kGapY);
 
-    const int stripWidth =
-        layerCompactMode_ ? LayerStrip::kCompactWidth : metrics::kStripWidth;
-    const int gridStartX = stripWidth + metrics::kGridDividerWidth;
+    int stripWidth = 0;
+    int dividerWidth = 0;
+    if (layerShowSliders_ && layerShowControls_) {
+        stripWidth = metrics::kStripWidth;
+        dividerWidth = metrics::kGridDividerWidth;
+    } else if (layerShowSliders_) {
+        stripWidth = LayerStrip::kCompactWidth;
+        dividerWidth = metrics::kGridDividerWidth;
+    } else if (layerShowControls_) {
+        stripWidth = LayerStrip::kControlsOnlyWidth;
+        dividerWidth = metrics::kGridDividerWidth;
+    }
+    const int gridStartX = stripWidth + dividerWidth;
     const int contentWidth = gridStartX +
                              cols * metrics::kCellWidth +
                              (cols > 1 ? (cols - 1) * metrics::kGapX : 0);
@@ -7258,9 +7334,10 @@ void MainWindow::rebuildGrid() {
     ui::applyStoredStyle(corner, QStringLiteral("background:%1;").arg(QLatin1String(resolume::kPanel)));
     auto* cornerLayout = new QHBoxLayout(corner);
     cornerLayout->setSizeConstraint(QLayout::SetNoConstraint);
-    cornerLayout->setContentsMargins(layerCompactMode_ ? 0 : 6, layerCompactMode_ ? 0 : 4,
-                                     layerCompactMode_ ? 0 : 6, layerCompactMode_ ? 0 : 4);
-    cornerLayout->setSpacing(layerCompactMode_ ? 0 : 6);
+    const bool hideCornerControls = !layerShowControls_;
+    cornerLayout->setContentsMargins(hideCornerControls ? 0 : 6, hideCornerControls ? 0 : 4,
+                                     hideCornerControls ? 0 : 6, hideCornerControls ? 0 : 4);
+    cornerLayout->setSpacing(hideCornerControls ? 0 : 6);
 
     auto* clearAll = new QPushButton(QStringLiteral("CLEAR ALL"), corner);
     clearAll->setFixedSize(74, 24);
@@ -7316,7 +7393,7 @@ void MainWindow::rebuildGrid() {
     auto* crossB = new QLabel(QStringLiteral("B"), corner);
     ui::applyStoredStyle(crossB, QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
     cornerLayout->addWidget(crossB);
-    if (layerCompactMode_) {
+    if (hideCornerControls) {
         for (QWidget* w : {static_cast<QWidget*>(clearAll),
                            static_cast<QWidget*>(masterLabel),
                            static_cast<QWidget*>(masterSlider_),
@@ -7326,8 +7403,10 @@ void MainWindow::rebuildGrid() {
                            static_cast<QWidget*>(crossB)})
             w->hide();
     }
-
-    headerLayout->addWidget(corner);
+    if (gridStartX > 0)
+        headerLayout->addWidget(corner);
+    else
+        corner->hide();
 
     for (int c = 0; c < cols; ++c) {
         auto* header = new ColumnHeader(c, headerContent_);
@@ -7375,19 +7454,22 @@ void MainWindow::rebuildGrid() {
         rowLayout->setSizeConstraint(QLayout::SetMinimumSize);
         rowLayout->setContentsMargins(0, 0, 0, 0);
         rowLayout->setSpacing(0);
-        LayerStrip* strip = makeLayerStrip(layer);
-        strip->setParent(row);
-        strip->setCompactMode(layerCompactMode_);
-        strips_[layer] = strip;
-        rowLayout->addWidget(strip);
+        if (stripWidth > 0) {
+            LayerStrip* strip = makeLayerStrip(layer);
+            strip->setParent(row);
+            strip->setDisplayOptions(layerShowSliders_, layerShowControls_);
+            if (stripWidth == 0) strip->hide();
+            strips_[layer] = strip;
+            rowLayout->addWidget(strip);
 
-        auto* divider = new QWidget(row);
-        divider->setFixedSize(metrics::kGridDividerWidth, metrics::kCellHeight);
-        ui::applyStoredStyle(divider, QStringLiteral("background:#000000;"));
-        auto* accent = new QWidget(divider);
-        accent->setGeometry(4, 0, 2, metrics::kCellHeight);
-        ui::applyStoredStyle(accent, QStringLiteral("background:#925372;"));
-        rowLayout->addWidget(divider);
+            auto* divider = new QWidget(row);
+            divider->setFixedSize(dividerWidth, metrics::kCellHeight);
+            ui::applyStoredStyle(divider, QStringLiteral("background:#000000;"));
+            auto* accent = new QWidget(divider);
+            accent->setGeometry(4, 0, 2, metrics::kCellHeight);
+            ui::applyStoredStyle(accent, QStringLiteral("background:#925372;"));
+            rowLayout->addWidget(divider);
+        }
 
         for (int c = 0; c < cols; ++c) {
             auto* cell = new ClipCell(row);

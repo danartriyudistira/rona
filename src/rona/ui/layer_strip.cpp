@@ -130,36 +130,68 @@ LayerStrip::LayerStrip(int layer, QWidget* parent) : QWidget(parent), layer_(lay
     });
 }
 
-void LayerStrip::setCompactMode(bool compact) {
-    if (compact_ == compact) return;
-    compact_ = compact;
+QRect LayerStrip::adjustedRect(const QRect& base) const {
+    if (!showSliders_ && base.left() >= 209) return base.translated(-kFaderSectionWidth, 0);
+    return base;
+}
+
+void LayerStrip::setDisplayOptions(bool showSliders, bool showControls) {
+    if (showSliders_ == showSliders && showControls_ == showControls) return;
+    showSliders_ = showSliders;
+    showControls_ = showControls;
     const int totalHeight = metrics::kStripControlHeight + 1 + metrics::kStripNameHeight;
-    if (compact_) {
-        setFixedSize(kCompactWidth, totalHeight);
+    if (showSliders && showControls) {
+        setFixedSize(metrics::kStripWidth, totalHeight);
+        for (MiniFader* fader : {masterFader_, audioFader_, videoFader_}) {
+            fader->setFixedHeight(metrics::kStripControlHeight);
+            fader->show();
+        }
+        masterFader_->setGeometry(145, 0, 20, metrics::kStripControlHeight);
+        audioFader_->setGeometry(167, 0, 19, metrics::kStripControlHeight);
+        videoFader_->setGeometry(188, 0, 19, metrics::kStripControlHeight);
+    } else if (!showSliders && showControls) {
+        setFixedSize(kControlsOnlyWidth, totalHeight);
         for (MiniFader* fader : {masterFader_, audioFader_, videoFader_})
+            fader->hide();
+    } else if (showSliders && !showControls) {
+        setFixedSize(kCompactWidth, totalHeight);
+        for (MiniFader* fader : {masterFader_, audioFader_, videoFader_}) {
             fader->setFixedHeight(totalHeight);
+            fader->show();
+        }
         masterFader_->setGeometry(2, 0, 20, totalHeight);
         audioFader_->setGeometry(24, 0, 20, totalHeight);
         videoFader_->setGeometry(46, 0, 20, totalHeight);
-        for (IconButton* button : {gear_, autopilot_, prev_, playPause_, next_})
+    } else {
+        setFixedSize(0, totalHeight);
+        for (MiniFader* fader : {masterFader_, audioFader_, videoFader_})
+            fader->hide();
+    }
+    const bool showChrome = showControls_;
+    for (IconButton* button : {gear_, autopilot_, prev_, playPause_, next_}) {
+        if (showChrome)
+            button->show();
+        else
             button->hide();
+    }
+    if (showChrome) {
+        const int dx = showSliders ? 0 : -kFaderSectionWidth;
+        gear_->setGeometry(316 + dx, 27, 12, 12);
+        autopilot_->setGeometry(361 + dx, 27, 12, 12);
+        prev_->setGeometry(310 + dx, 50, 12, 12);
+        playPause_->setGeometry(338 + dx, 50, 12, 12);
+        next_->setGeometry(366 + dx, 50, 12, 12);
+    }
+    if (!showControls) {
         renaming_ = false;
         dragReady_ = false;
         suppressClick_ = false;
         nameEdit_->hide();
-        hovered_ = Region::None;
-        pressed_ = Region::None;
-    } else {
-        setFixedSize(metrics::kStripWidth, totalHeight);
-        for (MiniFader* fader : {masterFader_, audioFader_, videoFader_})
-            fader->setFixedHeight(metrics::kStripControlHeight);
-        masterFader_->setGeometry(145, 0, 20, metrics::kStripControlHeight);
-        audioFader_->setGeometry(167, 0, 19, metrics::kStripControlHeight);
-        videoFader_->setGeometry(188, 0, 19, metrics::kStripControlHeight);
-        for (IconButton* button : {gear_, autopilot_, prev_, playPause_, next_})
-            button->show();
-        if (!renaming_) nameEdit_->hide();
+    } else if (!renaming_) {
+        nameEdit_->hide();
     }
+    hovered_ = Region::None;
+    pressed_ = Region::None;
     update();
 }
 
@@ -220,18 +252,18 @@ void LayerStrip::setMonitorPixmap(const QPixmap& pixmap) {
 }
 
 LayerStrip::Region LayerStrip::regionAt(const QPoint& point) const {
-    if (compact_) return Region::None;
+    if (!showControls_) return Region::None;
     if (kClearRect.contains(point)) return Region::Clear;
     if (kBypassRect.contains(point)) return Region::Bypass;
     if (kSoloRect.contains(point)) return Region::Solo;
     if (kBlendRect.contains(point)) return Region::Blend;
-    if (kMonitorRect.contains(point)) return Region::Monitor;
-    if (kSyncRect.contains(point)) return Region::Sync;
-    if (kGearRect.contains(point)) return Region::Gear;
-    if (kAutopilotRect.contains(point)) return Region::Autopilot;
-    if (kTransportRect.contains(point)) return Region::Transport;
-    if (kTransitionRect.contains(point)) return Region::Transition;
-    if (kTransitionBlendRect.contains(point)) return Region::TransitionBlend;
+    if (adjustedRect(kMonitorRect).contains(point)) return Region::Monitor;
+    if (adjustedRect(kSyncRect).contains(point)) return Region::Sync;
+    if (adjustedRect(kGearRect).contains(point)) return Region::Gear;
+    if (adjustedRect(kAutopilotRect).contains(point)) return Region::Autopilot;
+    if (adjustedRect(kTransportRect).contains(point)) return Region::Transport;
+    if (adjustedRect(kTransitionRect).contains(point)) return Region::Transition;
+    if (adjustedRect(kTransitionBlendRect).contains(point)) return Region::TransitionBlend;
     if (kLockRect.contains(point)) return Region::Lock;
     if (kNameRect.contains(point)) return point.x() < 14 ? Region::Color : Region::Name;
     if (kBusARect.contains(point)) return Region::BusA;
@@ -270,17 +302,26 @@ void LayerStrip::paintEvent(QPaintEvent*) {
     const QColor accent = token("accent");
     const QColor text = token("text.primary");
     painter.fillRect(rect(), bg);
-    if (compact_) return; // cells + sliders only: child MiniFaders paint themselves
+    if (!showControls_) return; // sliders only: child MiniFaders paint themselves
 
-    // Black gaps between the controls.
+    // Black gaps between the controls (right block shifts left when sliders are hidden).
     painter.fillRect(QRect(45, 0, 2, metrics::kStripControlHeight), Qt::black);
     painter.fillRect(QRect(94, 0, 2, metrics::kStripControlHeight), Qt::black);
     painter.fillRect(QRect(143, 0, 2, metrics::kStripControlHeight), Qt::black);
-    painter.fillRect(QRect(165, 0, 2, metrics::kStripControlHeight), Qt::black);
-    painter.fillRect(QRect(186, 0, 2, metrics::kStripControlHeight), Qt::black);
-    painter.fillRect(QRect(207, 0, 2, metrics::kStripControlHeight), Qt::black);
-    painter.fillRect(QRect(299, 0, 1, metrics::kStripControlHeight), Qt::black);
-    painter.fillRect(QRect(389, 0, 2, metrics::kStripControlHeight), Qt::black);
+    if (showSliders_) {
+        painter.fillRect(QRect(165, 0, 2, metrics::kStripControlHeight), Qt::black);
+        painter.fillRect(QRect(186, 0, 2, metrics::kStripControlHeight), Qt::black);
+        painter.fillRect(QRect(207, 0, 2, metrics::kStripControlHeight), Qt::black);
+    }
+    const QRect monitorRect = adjustedRect(kMonitorRect);
+    const QRect syncRect = adjustedRect(kSyncRect);
+    const QRect gearRect = adjustedRect(kGearRect);
+    const QRect autopilotRect = adjustedRect(kAutopilotRect);
+    const QRect transportRect = adjustedRect(kTransportRect);
+    const QRect transitionRect = adjustedRect(kTransitionRect);
+    const QRect transitionBlendRect = adjustedRect(kTransitionBlendRect);
+    painter.fillRect(adjustedRect(QRect(299, 0, 1, metrics::kStripControlHeight)), Qt::black);
+    painter.fillRect(adjustedRect(QRect(389, 0, 2, metrics::kStripControlHeight)), Qt::black);
     painter.fillRect(QRect(0, 44, 143, 1), Qt::black);
     painter.fillRect(QRect(0, metrics::kStripControlHeight, width(), 1), Qt::black);
 
@@ -317,10 +358,10 @@ void LayerStrip::paintEvent(QPaintEvent*) {
                      QString::fromLatin1(kBlendNames[std::clamp(static_cast<int>(model_.blend), 0, 8)]));
     drawCaret(painter, kBlendRect, token("text.dim"));
 
-    painter.fillRect(kMonitorRect, token("bg.cell"));
+    painter.fillRect(monitorRect, token("bg.cell"));
     if (!scaledMonitor_.isNull()) {
-        painter.drawPixmap(kMonitorRect.x() + (kMonitorRect.width() - scaledMonitor_.width()) / 2,
-                           kMonitorRect.y() + (kMonitorRect.height() - scaledMonitor_.height()) / 2,
+        painter.drawPixmap(monitorRect.x() + (monitorRect.width() - scaledMonitor_.width()) / 2,
+                           monitorRect.y() + (monitorRect.height() - scaledMonitor_.height()) / 2,
                            scaledMonitor_);
     }
     if (!ownerBadge_.isEmpty() || locked_) {
@@ -331,8 +372,8 @@ void LayerStrip::paintEvent(QPaintEvent*) {
         badgeFont.setBold(true);
         painter.setFont(badgeFont);
         const QFontMetrics bfm(badgeFont);
-        const int bw = std::min(kMonitorRect.width() - 4, bfm.horizontalAdvance(badge) + 8);
-        const QRect badgeRect(kMonitorRect.left() + 3, kMonitorRect.top() + 3, bw, 12);
+        const int bw = std::min(monitorRect.width() - 4, bfm.horizontalAdvance(badge) + 8);
+        const QRect badgeRect(monitorRect.left() + 3, monitorRect.top() + 3, bw, 12);
         const QColor badgeColor = locked_ ? ui::themedColor("#FF9F0A") : ownerBadgeColor_;
         painter.setPen(Qt::NoPen);
         painter.setBrush(tint(badgeColor.isValid() ? badgeColor : accent, 210));
@@ -343,23 +384,23 @@ void LayerStrip::paintEvent(QPaintEvent*) {
     }
 
     // Right block: sync / autopilot / transport.
-    if (hovered_ == Region::Sync) painter.fillRect(kSyncRect, bg.lighter(112));
+    if (hovered_ == Region::Sync) painter.fillRect(syncRect, bg.lighter(112));
     QFont syncFont = font;
     syncFont.setPixelSize(metrics::kFontSm);
     syncFont.setBold(true);
     painter.setFont(syncFont);
     painter.setPen(hovered_ == Region::Sync ? accent : token("text.dim"));
-    painter.drawText(kSyncRect, Qt::AlignCenter, QStringLiteral("SYNC"));
+    painter.drawText(syncRect, Qt::AlignCenter, QStringLiteral("SYNC"));
     painter.setFont(font);
 
-    painter.fillRect(kGearRect, hovered_ == Region::Gear ? bg.lighter(112) : bg);
-    painter.fillRect(kAutopilotRect, hovered_ == Region::Autopilot ? bg.lighter(112) : bg);
-    painter.fillRect(kTransportRect, bg);
+    painter.fillRect(gearRect, hovered_ == Region::Gear ? bg.lighter(112) : bg);
+    painter.fillRect(autopilotRect, hovered_ == Region::Autopilot ? bg.lighter(112) : bg);
+    painter.fillRect(transportRect, bg);
 
-    painter.fillRect(kTransitionRect, token("bg.cell"));
-    painter.fillRect(kTransitionBlendRect, token("bg.cell"));
+    painter.fillRect(transitionRect, token("bg.cell"));
+    painter.fillRect(transitionBlendRect, token("bg.cell"));
     painter.setPen(text);
-    painter.drawText(kTransitionRect, Qt::AlignCenter, QStringLiteral("T"));
+    painter.drawText(transitionRect, Qt::AlignCenter, QStringLiteral("T"));
     QFont small = painter.font();
     small.setPixelSize(metrics::kFontSm);
     painter.setFont(small);
@@ -373,7 +414,7 @@ void LayerStrip::paintEvent(QPaintEvent*) {
             default: break;
         }
     }
-    painter.drawText(kTransitionBlendRect, Qt::AlignCenter, transitionText);
+    painter.drawText(transitionBlendRect, Qt::AlignCenter, transitionText);
     painter.setFont(font);
 
     // Bottom name bar, colour tag and crossfader bus.
@@ -507,7 +548,7 @@ void LayerStrip::mouseReleaseEvent(QMouseEvent* event) {
         case Region::Gear: emit gearClicked(); break;
         case Region::Autopilot: emit autopilotClicked(); break;
         case Region::Transport: {
-            const int offset = event->pos().x() - kTransportRect.left();
+            const int offset = event->pos().x() - adjustedRect(kTransportRect).left();
             if (offset < 30)
                 emit transportPrevious();
             else if (offset < 60)
@@ -676,7 +717,7 @@ void LayerStrip::openTransitionTimeMenu() {
             2, &ok);
         if (ok) emit transitionSecsChanged(static_cast<float>(value));
     });
-    menu.exec(mapToGlobal(kTransitionRect.bottomLeft()));
+    menu.exec(mapToGlobal(adjustedRect(kTransitionRect).bottomLeft()));
 }
 
 void LayerStrip::openTransitionMenu() {
@@ -693,7 +734,7 @@ void LayerStrip::openTransitionMenu() {
         action->setChecked(checked);
         connect(action, &QAction::triggered, this, [this, i] { emit transitionBlendChanged(i); });
     }
-    menu.exec(mapToGlobal(kTransitionBlendRect.bottomLeft()));
+    menu.exec(mapToGlobal(adjustedRect(kTransitionBlendRect).bottomLeft()));
 }
 
 void LayerStrip::openColorMenu(const QPoint& globalPos) {
