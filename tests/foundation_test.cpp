@@ -883,6 +883,12 @@ TEST_CASE("Timeline pages migrate, edit, duplicate, switch and round-trip") {
     CHECK(dup->timeline == comp.timeline);
     CHECK(validateTimelinePages(comp, &error));
 
+    // Rename keeps ids stable and rejects empty/missing names.
+    CHECK(renameTimelinePage(comp, page2, "Outro Renamed"));
+    CHECK(findTimelinePage(comp, page2)->name == "Outro Renamed");
+    CHECK_FALSE(renameTimelinePage(comp, page2, ""));
+    CHECK_FALSE(renameTimelinePage(comp, 999999, "Nope"));
+
     // Reorder tabs without changing the active page.
     CHECK(moveTimelinePage(comp, page1, 2));
     CHECK(comp.timeline_pages[2].id == page1);

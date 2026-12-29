@@ -632,6 +632,14 @@ uint64_t duplicateTimelinePage(Composition& composition, uint64_t sourcePageId,
     return id;
 }
 
+bool renameTimelinePage(Composition& composition, uint64_t pageId, const std::string& name) {
+    if (name.empty()) return false;
+    TimelinePage* page = findTimelinePage(composition, pageId);
+    if (!page) return false;
+    page->name = name;
+    return true;
+}
+
 bool removeTimelinePage(Composition& composition, uint64_t pageId) {
     if (composition.timeline_pages.size() <= 1) return false;
     int index = -1;

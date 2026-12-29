@@ -782,3 +782,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   pending, dan tab strip halaman di panel Timeline (`+ Page`/`Dup`/`Del`/klik tab/
   `Ctrl+Cmd+PageUp/Down`). Versi tetap 0.2.10; suite **9482 assertions / 224 test cases**,
   `ctest` 2/2, release smoke lulus. Belum: provider lane engine nyata, bridge Node Editor.
+
+- **v0.3 Timeline P3 polish (29 Des, di atas 0.2.10):** `renameTimelinePage` + command
+  `timeline.page.rename`; context menu page tab (Rename/Duplicate/Move Left/Move
+  Right/Remove); badge pending switch di caption panel; rename/move tidak reset playhead;
+  Add at Playhead/drop Session lewat command `timeline.clip.add`. Versi tetap 0.2.10;
+  suite **9486 assertions / 224 test cases**, `ctest` 2/2, release smoke lulus.

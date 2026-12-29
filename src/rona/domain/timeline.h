@@ -178,6 +178,8 @@ uint64_t addTimelinePage(Composition& composition, const std::string& name = {},
 /// page, makes the copy active and returns its id (0 if source is missing).
 uint64_t duplicateTimelinePage(Composition& composition, uint64_t sourcePageId,
                                const std::string& name = {});
+/// Renames a page; rejects empty names/missing pages.
+bool renameTimelinePage(Composition& composition, uint64_t pageId, const std::string& name);
 /// Removes a page; at least one page always remains. Active page moves to a neighbor when
 /// the active page is removed. Returns false when the page is missing or is the last page.
 bool removeTimelinePage(Composition& composition, uint64_t pageId);

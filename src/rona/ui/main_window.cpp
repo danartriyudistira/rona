@@ -4941,6 +4941,16 @@ void MainWindow::buildUi() {
         timelinePanel_->onPageRemove = [runTimelinePageCommand](uint64_t pageId) {
             runTimelinePageCommand("timeline.page.remove", core::json{{"pageId", pageId}});
         };
+        timelinePanel_->onPageRename =
+            [runTimelinePageCommand](uint64_t pageId, const std::string& name) {
+                runTimelinePageCommand(
+                    "timeline.page.rename",
+                    core::json{{"pageId", pageId}, {"name", name}});
+            };
+        timelinePanel_->onPageMove = [runTimelinePageCommand](uint64_t pageId, int index) {
+            runTimelinePageCommand("timeline.page.move",
+                                   core::json{{"pageId", pageId}, {"index", index}});
+        };
         timelinePanel_->onPageSwitchDelta = [this, runTimelinePageCommand](int delta) {
             if (comp_.timeline_pages.empty()) return;
             const int count = static_cast<int>(comp_.timeline_pages.size());
@@ -16647,6 +16657,9 @@ void MainWindow::refreshTimelinePanel() {
         timelinePanel_->setPlayheadTick(timelinePlayheadTick_);
         timelinePanel_->setPlaying(timelinePlayback_.playing());
         timelinePanel_->setArmed(transportArbiter_.timelineArmed());
+        timelinePanel_->setPendingPageSwitch(
+            timelinePlayback_.pageSwitchPending() ? timelinePlayback_.pendingPageId() : 0,
+            timelinePlayback_.pendingPageSwitchTick());
     }
 }
 
@@ -17361,12 +17374,12 @@ void MainWindow::registerTimelineCommands() {
         }
         return core::json{{"activeId", comp_.active_timeline_id}, {"pages", pages}};
     };
-    auto afterPageMutation = [this]() {
+    auto afterPageMutation = [this](bool resetPlayhead = true) {
         {
             std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
             syncTimelinePlaybackConfigurationLocked();
         }
-        timelinePlayheadTick_ = 0;
+        if (resetPlayhead) timelinePlayheadTick_ = 0;
         refreshTimelinePanel();
         commitUndo(true);
         rebuildInspector();
@@ -17573,7 +17586,37 @@ void MainWindow::registerTimelineCommands() {
                 result.error = "page tidak ditemukan atau indeks sama";
                 return result;
             }
-            afterPageMutation();
+            afterPageMutation(false);
+            result.ok = true;
+            result.data = pageData();
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.page.rename";
+        spec.label = "Rename Timeline Page";
+        spec.category = "page";
+        spec.description = "Rename a Timeline page";
+        spec.params = {
+            cmdParam("pageId", core::TimelineCommandParamType::Id, false,
+                     "Page id (default active)"),
+            cmdParam("name", core::TimelineCommandParamType::String, true, "New page name")};
+        spec.handler = [this, pageReject, pageData, afterPageMutation](const core::json& params) {
+            core::TimelineCommandResult result;
+            const std::string reject = pageReject();
+            if (!reject.empty()) {
+                result.error = reject;
+                return result;
+            }
+            uint64_t pageId = jsonU64(params, "pageId", 0);
+            if (pageId == 0) pageId = comp_.active_timeline_id;
+            if (!core::renameTimelinePage(comp_, pageId, jsonString(params, "name"))) {
+                result.error = "page tidak ditemukan atau nama kosong";
+                return result;
+            }
+            afterPageMutation(false);
             result.ok = true;
             result.data = pageData();
             return result;
@@ -17635,7 +17678,18 @@ void MainWindow::onTimelineAddClip(int layerRow, int64_t tick) {
             QStringLiteral("Clip dikunci ke layer asalnya — ditempatkan di Layer %1").arg(sl + 1),
             3.0);
     }
-    addClipToTimeline(sl, sc, layerRow, tick);
+    std::string error;
+    if (!executeTimelineCommand(
+            "timeline.clip.add",
+            core::json{{"sessionLayer", sl},
+                       {"sessionColumn", sc},
+                       {"layerRow", layerRow},
+                       {"tick", tick}}
+                .dump(),
+            nullptr, &error) &&
+        !error.empty()) {
+        setStatusNotice(QStringLiteral("Timeline: %1").arg(QString::fromStdString(error)), 3.0);
+    }
 }
 
 void MainWindow::onTimelineDropClip(int sessionLayer, int sessionColumn, int layerRow,
@@ -17647,7 +17701,18 @@ void MainWindow::onTimelineDropClip(int sessionLayer, int sessionColumn, int lay
             3.0);
         return;
     }
-    addClipToTimeline(sessionLayer, sessionColumn, layerRow, tick);
+    std::string error;
+    if (!executeTimelineCommand(
+            "timeline.clip.add",
+            core::json{{"sessionLayer", sessionLayer},
+                       {"sessionColumn", sessionColumn},
+                       {"layerRow", layerRow},
+                       {"tick", tick}}
+                .dump(),
+            nullptr, &error) &&
+        !error.empty()) {
+        setStatusNotice(QStringLiteral("Timeline: %1").arg(QString::fromStdString(error)), 3.0);
+    }
 }
 
 void MainWindow::addClipToTimeline(int sessionLayer, int sessionColumn, int layerRow,

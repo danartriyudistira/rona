@@ -37,7 +37,7 @@ Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push 
   Timeline lengkap dan disetujui.
 - UI Timeline tampil default (`kTimelineFeatureEnabled = true`), `RONA_TIMELINE_UI=0`
   menyembunyikannya. Jalankan build repo, bukan app v0.2.10 terinstal.
-- `rona-tests`: **9482 assertions / 224 test cases lulus**.
+- `rona-tests`: **9486 assertions / 224 test cases lulus**.
 - `ctest`: **2/2 lulus** (termasuk `framework-boundaries`).
 - Release smoke Windows + theme/update/cook smokes lulus.
 - Working tree bersih; file user-local tidak di-commit: `AGENTS.md`, `DESIGN.md`,
@@ -123,6 +123,10 @@ Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push 
 - Panel Timeline punya tab strip page (`+ Page`, `Dup`, `Del`, klik tab,
   `Ctrl/Cmd+PageUp/PageDown`) yang memanggil command `timeline.page.*`.
 
+### P3 page polish (commit terbaru)
+- `renameTimelinePage` + `timeline.page.rename`; context menu page tab (Rename/Duplicate/
+  Move Left/Move Right/Remove), caption badge pending switch; Add at Playhead/drop kini
+  lewat command `timeline.clip.add`.
 ### Dokumen riset/rencana
 - `docs/timeline-workflow-research.md` — riset lengkap 6 topik + prinsip modular Node
   Editor (`ClipRuntimePlan`, `ClipLane`, `TransportContext`, command registry), P0–P4,
@@ -137,7 +141,7 @@ Dari root repo (butuh Xcode CLT, Qt, OBS sudah di-bootstrap sesuai `docs/macos-p
 ```bash
 ./scripts/bootstrap-macos.sh          # sekali saja bila vendor belum ada
 ./scripts/build-macos.sh Release      # atau Debug; binary build/bin/rona*
-./scripts/test-macos.sh               # Catch2 tests (harus >= 9482 assertions / 224 cases)
+./scripts/test-macos.sh               # Catch2 tests (harus >= 9486 assertions / 224 cases)
 ctest --test-dir build --output-on-failure   # 2/2 termasuk framework-boundaries
 ./scripts/ci-local-macos.sh           # build + tests + semua smoke (OBS/theme/cook/update)
 ```

@@ -725,6 +725,13 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   `Ctrl/Cmd+PageUp/PageDown`) yang memanggil command yang sama. Test suite **9482 assertions
   / 224 test cases**, `ctest` 2/2, release smoke lulus.
 
+- **P3 page polish (29 Des):** helper `renameTimelinePage` + command
+  `timeline.page.rename`; tab page punya context menu (Rename/Duplicate/Move Left/Move
+  Right/Remove), caption menampilkan badge `Switch queued: <page> @ Bar N` selama pending;
+  `timeline.page.move`/rename tidak mereset playhead; aksi UI `Add at Playhead` dan drop
+  clip Session kini juga lewat command `timeline.clip.add` (bukan jalur langsung). Suite
+  **9486 assertions / 224 test cases**, `ctest` 2/2, release smoke lulus.
+
 - **Belum (lanjutan P1-P4):** provider `ClipLane` engine nyata di host (refactor
   `syncAudioEngine()`/`enforceUiTransport()`), bridge Node Editor ke command registry,
   multi-timeline page/tab, autosave/recovery Timeline khusus, dan finalisasi rilis v0.3.0.

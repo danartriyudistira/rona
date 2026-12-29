@@ -103,7 +103,11 @@ public:
     std::function<void()> onPageAdd;
     std::function<void(uint64_t pageId)> onPageDuplicate;
     std::function<void(uint64_t pageId)> onPageRemove;
+    std::function<void(uint64_t pageId, const std::string& name)> onPageRename;
+    std::function<void(uint64_t pageId, int newIndex)> onPageMove;
     std::function<void(int delta)> onPageSwitchDelta;
+    /// Shows a queued page switch (0 pageId clears) in the caption.
+    void setPendingPageSwitch(uint64_t pageId, int64_t tick);
 
     // Visual test hook: optional standalone capture target.
     QSize sizeHint() const override { return QSize(720, 240); }
@@ -191,6 +195,8 @@ private:
     double scrollPx_ = 0.0;
     bool playing_ = false;
     bool armed_ = false;
+    uint64_t pendingPageId_ = 0;
+    int64_t pendingSwitchTick_ = 0;
     bool draggingPlayhead_ = false;
     bool snapEnabled_ = true;
     bool razorMode_ = false;

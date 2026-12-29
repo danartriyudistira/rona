@@ -9,7 +9,9 @@
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QLabel>
 #include <QMenu>
 #include <QMimeData>
@@ -1801,7 +1803,8 @@ void TimelinePanel::rebuildPageStrip() {
         delete item;
     }
     auto addPageButton = [this](const QString& text, const QString& tip, bool checkable,
-                                bool checked, std::function<void()> onClick) {
+                                bool checked, std::function<void()> onClick,
+                                uint64_t pageId = 0) {
         auto* button = new QPushButton(text, this);
         button->setCheckable(checkable);
         button->setChecked(checked);
@@ -1813,6 +1816,47 @@ void TimelinePanel::rebuildPageStrip() {
         connect(button, &QPushButton::clicked, this, [onClick] {
             if (onClick) onClick();
         });
+        if (checkable) {
+            button->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(button, &QWidget::customContextMenuRequested, this,
+                    [this, button, text, pageId](const QPoint& pos) {
+                        if (pageId == 0) return;
+                        QMenu menu(this);
+                        QAction* renameAction = menu.addAction(QStringLiteral("Rename..."));
+                        QAction* duplicateAction = menu.addAction(QStringLiteral("Duplicate"));
+                        QAction* leftAction = menu.addAction(QStringLiteral("Move Left"));
+                        QAction* rightAction = menu.addAction(QStringLiteral("Move Right"));
+                        QAction* removeAction = menu.addAction(QStringLiteral("Remove"));
+                        removeAction->setEnabled(pages_.size() > 1);
+                        QAction* chosen = menu.exec(button->mapToGlobal(pos));
+                        if (!chosen) return;
+                        int index = -1;
+                        for (size_t i = 0; i < pages_.size(); ++i) {
+                            if (pages_[i].id == pageId) {
+                                index = static_cast<int>(i);
+                                break;
+                            }
+                        }
+                        if (index < 0) return;
+                        if (chosen == renameAction) {
+                            bool ok = false;
+                            const QString next = QInputDialog::getText(
+                                this, QStringLiteral("Rename Timeline Page"),
+                                QStringLiteral("Page name:"), QLineEdit::Normal, text, &ok);
+                            if (ok && !next.trimmed().isEmpty() && onPageRename)
+                                onPageRename(pageId, next.trimmed().toStdString());
+                        } else if (chosen == duplicateAction) {
+                            if (onPageDuplicate) onPageDuplicate(pageId);
+                        } else if (chosen == leftAction || chosen == rightAction) {
+                            const int target = index + (chosen == leftAction ? -1 : 1);
+                            if (target >= 0 &&
+                                target < static_cast<int>(pages_.size()) && onPageMove)
+                                onPageMove(pageId, target);
+                        } else if (chosen == removeAction) {
+                            if (onPageRemove) onPageRemove(pageId);
+                        }
+                    });
+        }
         pageBar_->addWidget(button);
     };
     for (const PageInfo& page : pages_) {
@@ -1821,9 +1865,11 @@ void TimelinePanel::rebuildPageStrip() {
             QString::fromStdString(page.name.empty() ? std::string("Timeline") : page.name);
         addPageButton(label,
                       QStringLiteral("Pindah Timeline page (Ctrl+PageUp/PageDown)"), true,
-                      page.active, [this, id] {
+                      page.active,
+                      [this, id] {
                           if (onPageSwitch) onPageSwitch(id);
-                      });
+                      },
+                      id);
     }
     pageBar_->addStretch(1);
     addPageButton(QStringLiteral("+ Page"), QStringLiteral("Tambah Timeline page kosong"),
@@ -1854,6 +1900,13 @@ void TimelinePanel::rebuildPageStrip() {
     }
 }
 
+void TimelinePanel::setPendingPageSwitch(uint64_t pageId, int64_t tick) {
+    if (pendingPageId_ == pageId && pendingSwitchTick_ == tick) return;
+    pendingPageId_ = pageId;
+    pendingSwitchTick_ = tick;
+    refreshCaption();
+}
+
 void TimelinePanel::refreshCaption() {
     if (timecodeLabel_)
         timecodeLabel_->setText(timecodeLabelText(playheadTick_, bpm_));
@@ -1867,11 +1920,23 @@ void TimelinePanel::refreshCaption() {
         state += QStringLiteral(" · %1 selected").arg(selectedIds_.size());
     const int64_t bar = playheadTick_ / kBarTicks + 1;
     const int64_t beat = (playheadTick_ % kBarTicks) / kBeatTicks + 1;
-        QString pageSuffix;
+    QString pageSuffix;
     for (const PageInfo& page : pages_) {
         if (!page.active) continue;
-        if (!page.name.empty()) pageSuffix = QStringLiteral(" · Page %1").arg(QString::fromStdString(page.name));
+        if (!page.name.empty())
+            pageSuffix = QStringLiteral(" · Page %1").arg(QString::fromStdString(page.name));
         break;
+    }
+    if (pendingPageId_ != 0) {
+        QString pendingName;
+        for (const PageInfo& page : pages_) {
+            if (page.id != pendingPageId_) continue;
+            pendingName = QString::fromStdString(page.name);
+            break;
+        }
+        state += QStringLiteral(" · Switch queued: %1 @ Bar %2")
+                     .arg(pendingName.isEmpty() ? QStringLiteral("Page") : pendingName)
+                     .arg(pendingSwitchTick_ / kBarTicks + 1);
     }
     caption_->setText(QStringLiteral("Bar %1 · Beat %2 · %3%4").arg(bar).arg(beat).arg(state).arg(pageSuffix));
 }
