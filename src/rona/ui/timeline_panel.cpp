@@ -577,11 +577,24 @@ protected:
             }
         }
 
-        // Header corner label.
-        p.setPen(ui::token("text.muted"));
-        p.setFont(QFont(font().family(), 7, QFont::DemiBold));
-        p.drawText(QRect(10, 0, owner_->gutterWidth() - 14, owner_->rulerHeight()),
-                   Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("TRACKS"));
+        // Header corner button: click to toggle multitrack <-> single Composition row.
+        {
+            const QRectF trackBtn(6.0, 4.0, owner_->gutterWidth() - 12.0,
+                                  owner_->rulerHeight() - 8.0);
+            QColor btnBg = owner_->tracksCollapsed_ ? ui::token("accent")
+                                                    : ui::token("bg.panel");
+            btnBg.setAlpha(owner_->tracksCollapsed_ ? 42 : 220);
+            p.setPen(QPen(owner_->tracksCollapsed_ ? ui::token("accent") : ui::token("border"),
+                          1.0));
+            p.setBrush(btnBg);
+            p.drawRoundedRect(trackBtn, 3.0, 3.0);
+            p.setPen(owner_->tracksCollapsed_ ? ui::token("accent") : ui::token("text.primary"));
+            p.setFont(QFont(font().family(), 7, QFont::DemiBold));
+            const QString trackLabel = owner_->tracksCollapsed_
+                                           ? QStringLiteral("COMPOSITION  \u25B8")
+                                           : QStringLiteral("TRACKS  \u25BE");
+            p.drawText(trackBtn, Qt::AlignCenter, trackLabel);
+        }
 
         // Track headers + row dividers.
         const QFontMetrics metrics(font());
@@ -766,7 +779,12 @@ protected:
         setFocus(Qt::MouseFocusReason);
         const QPointF pos = event->position();
         if (pos.y() < owner_->rulerHeight()) {
-            if (pos.x() < owner_->gutterWidth()) return;
+            if (pos.x() < owner_->gutterWidth()) {
+                // "TRACKS / COMPOSITION" corner button collapses/expands all tracks.
+                owner_->setTracksCollapsed(!owner_->tracksCollapsed_);
+                event->accept();
+                return;
+            }
             if (owner_->loop_.enabled && owner_->loop_.endTick > owner_->loop_.startTick) {
                 const double x0 = tickToX(owner_->loop_.startTick);
                 const double x1 = tickToX(owner_->loop_.endTick);
@@ -1263,11 +1281,6 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
                                  QStringLiteral("Collapse header Timeline (sembunyikan timecode & tab page)"));
     collapseButton_->setObjectName(QStringLiteral("timelineHeaderCollapse"));
     collapseButton_->setFixedWidth(24);
-    tracksButton_ = makeButton(QStringLiteral("Tracks"),
-                               QStringLiteral("Collapse semua track menjadi satu baris Composition"));
-    tracksButton_->setObjectName(QStringLiteral("timelineTracksCollapse"));
-    tracksButton_->setFixedWidth(76);
-    bar->addWidget(tracksButton_);
     bar->addWidget(densityButton_);
     bar->addWidget(collapseButton_);
     root->addWidget(toolBarWidget_);
@@ -1320,8 +1333,6 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
                 : selectedRow_;
         onAddAtPlayhead(layerRow, playheadTick_);
     });
-    connect(tracksButton_, &QPushButton::clicked, this,
-            [this] { setTracksCollapsed(!tracksCollapsed_); });
     connect(densityButton_, &QPushButton::clicked, this, [this] { cycleTrackDensity(); });
     connect(collapseButton_, &QPushButton::clicked, this,
             [this] { setHeaderCollapsed(!headerCollapsed_); });
@@ -1436,14 +1447,6 @@ void TimelinePanel::applyHeaderCollapsed() {
 }
 
 void TimelinePanel::applyTracksCollapsed() {
-    if (tracksButton_) {
-        tracksButton_->setText(tracksCollapsed_ ? QStringLiteral("Composition")
-                                                : QStringLiteral("Tracks"));
-        tracksButton_->setToolTip(
-            tracksCollapsed_
-                ? QStringLiteral("Expand semua track layer Timeline")
-                : QStringLiteral("Collapse semua track menjadi satu baris Composition"));
-    }
     if (tracksCollapsed_) selectedRow_ = 0;
     else selectedRow_ = std::clamp(selectedRow_, 0,
                                    std::max(0, static_cast<int>(rows_.size()) - 1));

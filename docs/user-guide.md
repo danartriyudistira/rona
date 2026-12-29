@@ -355,10 +355,11 @@ downscale, audio bukan 48 kHz, atau media missing.
 - **Urutan track Timeline dari bawah ke atas:** Layer 1 berada di baris paling bawah, layer
   yang lebih tinggi ditumpuk di atasnya (seperti DAW/After Effects); drop Session clip dan
   Add at Playhead tetap memetakan baris ke layer asalnya.
-- **Collapse track:** tombol **Tracks / Composition** di toolbar Timeline meng-collapse semua
-  track layer menjadi **satu baris "Composition"** (semua placement dari semua layer
-  ditampilkan di baris itu; badge `ALL`), tombol berubah menjadi **Composition** dan klik
-  lagi untuk expand. Pilihan disimpan di `layout.ini` (`timeline/tracksCollapsed`).
+- **Collapse track:** klik tombol **TRACKS ▾** di kiri atas gutter track (tulisan "TRACKS"
+  di atas daftar layer) untuk meng-collapse semua track layer menjadi **satu baris
+  "COMPOSITION ▸"** (semua placement dari semua layer ditampilkan di baris itu; badge
+  `ALL`); klik lagi untuk expand. Pilihan disimpan di `layout.ini`
+  (`timeline/tracksCollapsed`).
 
 ## Freeze / Cook Clip (visual + audio)
 

@@ -210,7 +210,6 @@ private:
     QWidget* toolBarWidget_ = nullptr;
     QPushButton* densityButton_ = nullptr;
     QPushButton* collapseButton_ = nullptr;
-    QPushButton* tracksButton_ = nullptr;
     TrackDensity trackDensity_ = TrackDensity::Normal;
     bool headerCollapsed_ = false;
     bool tracksCollapsed_ = false;
