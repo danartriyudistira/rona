@@ -26793,7 +26793,9 @@ bool MainWindow::applyDashboardTargetLocked(const std::string& target, float val
             comp_.crossfader.position = v;
             if (crossfader_) {
                 const QSignalBlocker block(crossfader_);
-                crossfader_->setValue(std::clamp(static_cast<int>(std::lround(v * 1000.0f)), 0, 1000));
+                // Slider range is 0..100 (percent), same as the toolbar/deck crossfader.
+                crossfader_->setValue(
+                    std::clamp(static_cast<int>(std::lround(v * 100.0f)), 0, 100));
             }
             return true;
         }

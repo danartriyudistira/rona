@@ -1447,9 +1447,23 @@ void TimelinePanel::applyHeaderCollapsed() {
 }
 
 void TimelinePanel::applyTracksCollapsed() {
-    if (tracksCollapsed_) selectedRow_ = 0;
-    else selectedRow_ = std::clamp(selectedRow_, 0,
-                                   std::max(0, static_cast<int>(rows_.size()) - 1));
+    if (tracksCollapsed_) {
+        if (selectedRow_ >= 0 && selectedRow_ < static_cast<int>(rows_.size()))
+            selectedLayerHint_ = rows_[static_cast<size_t>(selectedRow_)].layerIndex;
+        selectedRow_ = 0;
+    } else {
+        int restoredRow = -1;
+        for (int r = 0; r < static_cast<int>(rows_.size()); ++r) {
+            if (rows_[static_cast<size_t>(r)].layerIndex == selectedLayerHint_) {
+                restoredRow = r;
+                break;
+            }
+        }
+        selectedRow_ = restoredRow >= 0
+                           ? restoredRow
+                           : std::clamp(selectedRow_, 0,
+                                        std::max(0, static_cast<int>(rows_.size()) - 1));
+    }
     if (canvas_) {
         canvas_->setMinimumHeight(std::max(48, rowHeight() + 28));
         canvas_->update();
@@ -1695,6 +1709,10 @@ void TimelinePanel::pollWaveforms() {
 }
 
 void TimelinePanel::setComposition(const core::Composition& composition) {
+    int previousLayerIndex =
+        (selectedRow_ >= 0 && selectedRow_ < static_cast<int>(rows_.size()))
+            ? rows_[static_cast<size_t>(selectedRow_)].layerIndex
+            : selectedLayerHint_;
     rows_.clear();
     // Track order is bottom-to-top like a DAW timeline: Layer 1 (composition.layers[0])
     // sits at the bottom row, higher layers stack above it.
@@ -1775,6 +1793,17 @@ void TimelinePanel::setComposition(const core::Composition& composition) {
         if (!audioPaths_.count(it->first)) it = waveformAttempts_.erase(it);
         else ++it;
     }
+    if (!tracksCollapsed_ && previousLayerIndex >= 0) {
+        int preservedRow = -1;
+        for (int r = 0; r < static_cast<int>(rows_.size()); ++r) {
+            if (rows_[static_cast<size_t>(r)].layerIndex == previousLayerIndex) {
+                preservedRow = r;
+                break;
+            }
+        }
+        if (preservedRow >= 0) selectedRow_ = preservedRow;
+        selectedLayerHint_ = previousLayerIndex;
+    }
     selectedRow_ = std::clamp(selectedRow_, 0, std::max(0, static_cast<int>(rows_.size()) - 1));
     selectedIds_.erase(std::remove_if(selectedIds_.begin(), selectedIds_.end(),
                                       [this](uint64_t id) { return findPlacement(id) == nullptr; }),
@@ -1817,6 +1846,7 @@ int64_t TimelinePanel::durationTicks() const {
 }
 
 void TimelinePanel::setSelectedRow(int layerRow) {
+    selectedLayerHint_ = layerRow;
     if (tracksCollapsed_) {
         selectedRow_ = 0;
         if (canvas_) canvas_->update();

@@ -213,6 +213,7 @@ private:
     TrackDensity trackDensity_ = TrackDensity::Normal;
     bool headerCollapsed_ = false;
     bool tracksCollapsed_ = false;
+    int selectedLayerHint_ = 0; ///< layer index remembered across track collapse/rebuild
     core::TimelineLoop loop_;
     float bpm_ = 120.0f;
     int64_t playheadTick_ = 0;

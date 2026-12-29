@@ -941,3 +941,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   + gap 2 px dan mulai di offset `gridStartX` yang sama dengan Column 1; area crossfader
   mengisi offset kiri tersebut (lebar `gridStartX`, tersembunyi di Cells Only). Versi tetap
   0.2.10; suite **16785 assertions / 229 test cases**, `ctest` 2/2, release smoke lulus.
+
+- **Bugfix UI (29 Des, di atas 0.2.10):** dashboard target `comp.crossfader` mengonversi
+  nilai 0..1 ke slider 0..100 (sebelumnya ×1000 sehingga slider langsung mentok 100 untuk
+  nilai >0.1); `TimelinePanel` mempertahankan layer terpilih saat rebuild baris (urutan
+  bottom-up) dan saat toggle collapse/expand track (`selectedLayerHint_`).
+
