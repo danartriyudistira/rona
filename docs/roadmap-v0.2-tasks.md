@@ -878,3 +878,10 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Playhead`, dan `dropClip` memetakan baris tampilan ↔ indeks layer sehingga drop/command
   layer lock tetap benar. Suite 16782 assertions / 229 test cases, ctest 2/2.
 
+- **Timeline collapse track (29 Des, di atas 0.2.10):** tombol **Tracks / Composition** di
+  toolbar Timeline (`timeline/tracksCollapsed` di `layout.ini`) meng-collapse multitrack
+  menjadi satu baris **Composition** (badge `ALL`) yang menampilkan seluruh placement dari
+  semua layer; expand mengembalikan baris per layer (Layer 1 tetap di bawah). Drop Session
+  clip pada mode collapsed dipetakan ke layer asal clip. Suite 16782 assertions / 229 test
+  cases, ctest 2/2, `ci-local-macos.sh` 8/8 PASS.
+

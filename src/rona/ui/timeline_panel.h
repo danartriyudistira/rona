@@ -80,6 +80,10 @@ public:
     /// Collapses the timecode/caption row and page strip to a single toolbar row.
     void setHeaderCollapsed(bool collapsed);
     bool headerCollapsed() const { return headerCollapsed_; }
+    /// Collapses the multitrack view into a single "Composition" summary row (all
+    /// placements of every layer overlaid in one track) to save vertical space.
+    void setTracksCollapsed(bool collapsed);
+    bool tracksCollapsed() const { return tracksCollapsed_; }
     int rowHeight() const;
     int gutterWidth() const;
     int rulerHeight() const;
@@ -183,6 +187,7 @@ private:
     void rebuildPageStrip();
     void applyTrackDensity();
     void applyHeaderCollapsed();
+    void applyTracksCollapsed();
     void refreshCaption();
     void updatePlayButton();
     void updateToolButtons();
@@ -205,8 +210,10 @@ private:
     QWidget* toolBarWidget_ = nullptr;
     QPushButton* densityButton_ = nullptr;
     QPushButton* collapseButton_ = nullptr;
+    QPushButton* tracksButton_ = nullptr;
     TrackDensity trackDensity_ = TrackDensity::Normal;
     bool headerCollapsed_ = false;
+    bool tracksCollapsed_ = false;
     core::TimelineLoop loop_;
     float bpm_ = 120.0f;
     int64_t playheadTick_ = 0;

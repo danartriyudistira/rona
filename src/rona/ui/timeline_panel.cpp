@@ -182,7 +182,14 @@ public:
 protected:
     enum class DragKind { None, Move, TrimStart, TrimEnd };
 
-    int rowCount() const { return std::max(1, static_cast<int>(owner_->rows_.size())); }
+    int rowCount() const {
+        if (owner_->tracksCollapsed_) return 1;
+        return std::max(1, static_cast<int>(owner_->rows_.size()));
+    }
+    int displayRowForLayer(uint64_t layerId) const {
+        if (owner_->tracksCollapsed_) return 0;
+        return owner_->rowForLayer(layerId);
+    }
     int contentHeight() const { return owner_->rulerHeight() + rowCount() * owner_->rowHeight(); }
     int64_t xToTick(double x) const {
         return std::max<int64_t>(
@@ -196,6 +203,7 @@ protected:
     int yToRow(double y) const {
         if (y < owner_->rulerHeight() || owner_->rows_.empty()) return -1;
         const int row = static_cast<int>((y - owner_->rulerHeight()) / owner_->rowHeight());
+        if (owner_->tracksCollapsed_) return row == 0 ? 0 : -1;
         return row >= 0 && row < static_cast<int>(owner_->rows_.size()) ? row : -1;
     }
     int64_t snapTick(int64_t tick) const { return owner_->snapValue(tick); }
@@ -579,6 +587,39 @@ protected:
         const QFontMetrics metrics(font());
         for (int r = 0; r < rowCount(); ++r) {
             const int y = owner_->rulerHeight() + r * owner_->rowHeight();
+            if (owner_->tracksCollapsed_) {
+                if (r == owner_->selectedRow_) {
+                    QColor sel = ui::token("accent");
+                    sel.setAlpha(16);
+                    p.fillRect(QRect(owner_->gutterWidth(), y, w - owner_->gutterWidth(),
+                                     owner_->rowHeight()), sel);
+                    QColor edge = ui::token("accent");
+                    edge.setAlpha(170);
+                    p.fillRect(QRect(0, y, 2, owner_->rowHeight()), edge);
+                }
+                p.setPen(QPen(ui::token("border"), 1.0));
+                p.drawLine(QPointF(0, y + owner_->rowHeight()), QPointF(w, y + owner_->rowHeight()));
+                p.setPen(Qt::NoPen);
+                p.setBrush(ui::token("accent"));
+                p.drawRoundedRect(QRectF(9.0, y + 10.0, 4.0, std::max(6.0, owner_->rowHeight() - 20.0)),
+                                  2.0, 2.0);
+                p.setPen(ui::token("text.primary"));
+                p.setFont(QFont(font().family(), 8, QFont::DemiBold));
+                const QString name = metrics.elidedText(QStringLiteral("Composition"), Qt::ElideRight,
+                                                        owner_->gutterWidth() - 58);
+                p.drawText(QRect(21, y + 4, owner_->gutterWidth() - 58, owner_->rowHeight() - 8),
+                           Qt::AlignVCenter | Qt::AlignLeft, name);
+                const QRectF badge(owner_->gutterWidth() - 30.0,
+                                   y + (owner_->rowHeight() - 16.0) / 2.0, 20.0, 16.0);
+                p.setPen(QPen(ui::token("border"), 1.0));
+                p.setBrush(ui::token("bg.panel"));
+                p.drawRoundedRect(badge, 3.0, 3.0);
+                p.setPen(ui::token("text.muted"));
+                p.setFont(QFont(font().family(), 7, QFont::DemiBold));
+                p.drawText(badge, Qt::AlignCenter, QStringLiteral("ALL"));
+                p.setFont(font());
+                continue;
+            }
             if (r >= static_cast<int>(owner_->rows_.size())) break;
             const TimelinePanel::LayerRow& row = owner_->rows_[static_cast<size_t>(r)];
             if (r == owner_->selectedRow_) {
@@ -617,7 +658,7 @@ protected:
         // Placements.
         for (const core::Placement& placement : owner_->placements_) {
             if (owner_->dragActive_ && previewFor(placement.id)) continue;
-            const int row = owner_->rowForLayer(placement.layerId);
+            const int row = displayRowForLayer(placement.layerId);
             if (row < 0) continue;
             QString label = QString::fromStdString(placement.label);
             if (label.isEmpty()) {
@@ -631,7 +672,7 @@ protected:
                        owner_->isSelected(placement.id), placement.loop, label, false);
         }
         for (const auto& preview : owner_->previewBlocks_) {
-            const int row = owner_->rowForLayer(preview.layerId);
+            const int row = displayRowForLayer(preview.layerId);
             if (row < 0) continue;
             const core::Placement* p0 = owner_->findPlacement(preview.id);
             QString label = p0 ? QString::fromStdString(p0->label) : QString();
@@ -1222,6 +1263,11 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
                                  QStringLiteral("Collapse header Timeline (sembunyikan timecode & tab page)"));
     collapseButton_->setObjectName(QStringLiteral("timelineHeaderCollapse"));
     collapseButton_->setFixedWidth(24);
+    tracksButton_ = makeButton(QStringLiteral("Tracks"),
+                               QStringLiteral("Collapse semua track menjadi satu baris Composition"));
+    tracksButton_->setObjectName(QStringLiteral("timelineTracksCollapse"));
+    tracksButton_->setFixedWidth(76);
+    bar->addWidget(tracksButton_);
     bar->addWidget(densityButton_);
     bar->addWidget(collapseButton_);
     root->addWidget(toolBarWidget_);
@@ -1274,6 +1320,8 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
                 : selectedRow_;
         onAddAtPlayhead(layerRow, playheadTick_);
     });
+    connect(tracksButton_, &QPushButton::clicked, this,
+            [this] { setTracksCollapsed(!tracksCollapsed_); });
     connect(densityButton_, &QPushButton::clicked, this, [this] { cycleTrackDensity(); });
     connect(collapseButton_, &QPushButton::clicked, this,
             [this] { setHeaderCollapsed(!headerCollapsed_); });
@@ -1300,11 +1348,14 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
         trackDensity_ = static_cast<TrackDensity>(density);
         headerCollapsed_ =
             settings.value(QStringLiteral("timeline/headerCollapsed"), true).toBool();
+        tracksCollapsed_ =
+            settings.value(QStringLiteral("timeline/tracksCollapsed"), false).toBool();
     }
     updatePlayButton();
     updateToolButtons();
     applyTrackDensity();
     applyHeaderCollapsed();
+    applyTracksCollapsed();
     refreshCaption();
 }
 
@@ -1382,6 +1433,38 @@ void TimelinePanel::applyHeaderCollapsed() {
                 : QStringLiteral("Collapse header Timeline (sembunyikan timecode & tab page)"));
     }
     if (layout()) layout()->activate();
+}
+
+void TimelinePanel::applyTracksCollapsed() {
+    if (tracksButton_) {
+        tracksButton_->setText(tracksCollapsed_ ? QStringLiteral("Composition")
+                                                : QStringLiteral("Tracks"));
+        tracksButton_->setToolTip(
+            tracksCollapsed_
+                ? QStringLiteral("Expand semua track layer Timeline")
+                : QStringLiteral("Collapse semua track menjadi satu baris Composition"));
+    }
+    if (tracksCollapsed_) selectedRow_ = 0;
+    else selectedRow_ = std::clamp(selectedRow_, 0,
+                                   std::max(0, static_cast<int>(rows_.size()) - 1));
+    if (canvas_) {
+        canvas_->setMinimumHeight(std::max(48, rowHeight() + 28));
+        canvas_->update();
+    }
+    updateScrollRange();
+    refreshCaption();
+}
+
+void TimelinePanel::setTracksCollapsed(bool collapsed) {
+    if (tracksCollapsed_ == collapsed) return;
+    tracksCollapsed_ = collapsed;
+    QSettings settings(QString::fromStdString(
+                           (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
+                            "layout.ini")
+                               .string()),
+                       QSettings::IniFormat);
+    settings.setValue(QStringLiteral("timeline/tracksCollapsed"), tracksCollapsed_);
+    applyTracksCollapsed();
 }
 
 void TimelinePanel::setHeaderCollapsed(bool collapsed) {
@@ -1731,6 +1814,12 @@ int64_t TimelinePanel::durationTicks() const {
 }
 
 void TimelinePanel::setSelectedRow(int layerRow) {
+    if (tracksCollapsed_) {
+        selectedRow_ = 0;
+        if (canvas_) canvas_->update();
+        refreshCaption();
+        return;
+    }
     int displayRow = -1;
     for (int r = 0; r < static_cast<int>(rows_.size()); ++r) {
         if (rows_[static_cast<size_t>(r)].layerIndex == layerRow) {
@@ -1902,6 +1991,13 @@ void TimelinePanel::addAtFromCanvas(int displayRow, int64_t tick) {
 
 void TimelinePanel::dropClip(int sessionLayer, int sessionColumn, int displayRow,
                              int64_t tick) {
+    if (tracksCollapsed_ && displayRow == 0) {
+        selectedRow_ = 0;
+        if (onDropSessionClip)
+            onDropSessionClip(sessionLayer, sessionColumn, sessionLayer,
+                              std::max<int64_t>(0, tick));
+        return;
+    }
     if (displayRow < 0 || displayRow >= static_cast<int>(rows_.size())) return;
     selectedRow_ = displayRow;
     if (onDropSessionClip)
