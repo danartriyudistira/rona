@@ -931,7 +931,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
 - **Layer Control crossfader di deck bar + Cells Only murni (29 Des, di atas 0.2.10):**
   crossfader A/B dipindah dari header corner ke sisi paling kiri deck bar (`A [crossfader] B ->
   deck tabs / tombol +`); header corner tinggal `CLEAR ALL` +
-  `MASTER` adaptif. Preset `Cells Only` menyembunyikan header/column header, deck bar,
-  strip/divider, dan indikator edge sehingga hanya cell grid yang tampil (gridStartX=0).
+  `MASTER` adaptif. Preset `Cells Only` menyembunyikan strip/divider dan kontrol corner,
+  tetapi column header dan deck bar tetap tampil (gridStartX=0, selaras dengan header).
   Versi tetap 0.2.10; suite **16785 assertions / 229 test cases**, `ctest` 2/2, release
   smoke lulus.

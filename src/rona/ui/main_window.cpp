@@ -7479,8 +7479,8 @@ void MainWindow::rebuildGrid() {
     headerLayout->activate();
     headerScroll_->setWidget(headerContent_);
     outer->addWidget(headerScroll_);
-    headerScroll_->setVisible(!cellsOnlyPreset);
-    if (deckBarWidget_) deckBarWidget_->setVisible(!cellsOnlyPreset);
+    // Column headers and the deck bar stay visible in Cells Only; that preset hides only
+    // the layer strips and the header corner layer controls.
 
     // Scrollable layer rows with a fixed height.
     bodyScroll_ = new QScrollArea(gridHost_);
@@ -7665,11 +7665,6 @@ void MainWindow::rebuildGrid() {
 
 void MainWindow::updateEdgeIndicators() {
     if (!bodyScroll_ || rowWidgets_.empty()) return;
-    if (!layerShowSliders_ && !layerShowLeft_ && !layerShowRight_) {
-        if (topIndicator_) topIndicator_->hide();
-        if (bottomIndicator_) bottomIndicator_->hide();
-        return;
-    }
     std::vector<uint8_t> activeRows(rowWidgets_.size(), 0);
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);

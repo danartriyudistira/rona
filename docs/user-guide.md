@@ -33,8 +33,8 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
   (kontrol kanan), plus preset `Full`, `Sliders + X/B/S/Blend`, `Cells + Sliders Only`,
   `Cells + Controls Only`, dan `Cells Only`. `CLEAR ALL` dan `MASTER` tetap di header corner
   dengan ukuran adaptif; crossfader A/B ada di sisi paling kiri deck bar (`A [crossfader] B -> deck tabs / +`).
-  Preset `Cells Only` menyembunyikan semua chrome (header, deck bar, strip) sehingga hanya
-  grid cell yang tampil. Preferensi disimpan di `layout.ini`.
+  Preset `Cells Only` menyembunyikan strip layer dan kontrol corner, tetapi column header
+  dan deck bar tetap tampil. Preferensi disimpan di `layout.ini`.
 - **Preview & Program Monitor (kanan):** Preview menampilkan clip terpilih/terakhir;
   Program/Composition menampilkan output komposisi.
 - **Clip panel (bawah):** editor untuk clip terpilih (transport, trim, cue, audio, video,
