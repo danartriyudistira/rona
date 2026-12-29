@@ -3066,10 +3066,9 @@ void MainWindow::buildUi() {
     deckTabsLayout_ = new QHBoxLayout(deckTabsHost_);
     deckTabsLayout_->setContentsMargins(0, 0, 0, 0);
     deckTabsLayout_->setSpacing(4);
-    deckBar->addWidget(deckTabsHost_);
 
-    // A/B crossfader sits in the deck bar immediately left of the deck "+" button so deck
-    // tabs and the crossfader track the same column row instead of living in the header.
+    // A/B crossfader sits at the far left of the deck bar (A [crossfader] B -> deck tabs /
+    // deck "+" button) so the deck row and crossfader share the column alignment row.
     auto* crossA = new QLabel(QStringLiteral("A"), deckBarWidget_);
     ui::applyStoredStyle(crossA,
         QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
@@ -3090,6 +3089,7 @@ void MainWindow::buildUi() {
     ui::applyStoredStyle(crossB,
         QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
     deckBar->addWidget(crossB);
+    deckBar->addWidget(deckTabsHost_);
 
     auto* addDeck = new QPushButton(QStringLiteral("+"), deckBarWidget_);
     addDeck->setToolTip(QStringLiteral("Add a new Deck (right-click a Deck tab to Rename / Duplicate / Delete)"));
