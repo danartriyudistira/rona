@@ -130,6 +130,36 @@ LayerStrip::LayerStrip(int layer, QWidget* parent) : QWidget(parent), layer_(lay
     });
 }
 
+void LayerStrip::setCompactMode(bool compact) {
+    if (compact_ == compact) return;
+    compact_ = compact;
+    const int totalHeight = metrics::kStripControlHeight + 1 + metrics::kStripNameHeight;
+    if (compact_) {
+        setFixedSize(kCompactWidth, totalHeight);
+        for (MiniFader* fader : {masterFader_, audioFader_, videoFader_})
+            fader->setFixedHeight(totalHeight);
+        masterFader_->setGeometry(2, 0, 20, totalHeight);
+        audioFader_->setGeometry(24, 0, 20, totalHeight);
+        videoFader_->setGeometry(46, 0, 20, totalHeight);
+        for (IconButton* button : {gear_, autopilot_, prev_, playPause_, next_})
+            button->hide();
+        nameEdit_->hide();
+        hovered_ = Region::None;
+        pressed_ = Region::None;
+    } else {
+        setFixedSize(metrics::kStripWidth, totalHeight);
+        for (MiniFader* fader : {masterFader_, audioFader_, videoFader_})
+            fader->setFixedHeight(metrics::kStripControlHeight);
+        masterFader_->setGeometry(145, 0, 20, metrics::kStripControlHeight);
+        audioFader_->setGeometry(167, 0, 19, metrics::kStripControlHeight);
+        videoFader_->setGeometry(188, 0, 19, metrics::kStripControlHeight);
+        for (IconButton* button : {gear_, autopilot_, prev_, playPause_, next_})
+            button->show();
+        if (!renaming_) nameEdit_->hide();
+    }
+    update();
+}
+
 void LayerStrip::setModel(const core::Layer& layer, bool selected, bool active, bool anySolo) {
     // The grid refreshes every strip on every state change; only repaint when something the
     // strip shows actually changed.
@@ -187,6 +217,7 @@ void LayerStrip::setMonitorPixmap(const QPixmap& pixmap) {
 }
 
 LayerStrip::Region LayerStrip::regionAt(const QPoint& point) const {
+    if (compact_) return Region::None;
     if (kClearRect.contains(point)) return Region::Clear;
     if (kBypassRect.contains(point)) return Region::Bypass;
     if (kSoloRect.contains(point)) return Region::Solo;
@@ -236,6 +267,7 @@ void LayerStrip::paintEvent(QPaintEvent*) {
     const QColor accent = token("accent");
     const QColor text = token("text.primary");
     painter.fillRect(rect(), bg);
+    if (compact_) return; // cells + sliders only: child MiniFaders paint themselves
 
     // Black gaps between the controls.
     painter.fillRect(QRect(45, 0, 2, metrics::kStripControlHeight), Qt::black);

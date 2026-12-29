@@ -32,7 +32,7 @@ void MiniFader::setValueSilent(int value) {
 
 void MiniFader::setFromY(int y) {
     constexpr int kHandle = 22;
-    const int travel = metrics::kStripControlHeight - kHandle;
+    const int travel = std::max(1, height() - kHandle);
     const float t = 1.0f - std::clamp(static_cast<float>(y - kHandle / 2), 0.0f,
                                       static_cast<float>(travel)) /
                                static_cast<float>(travel);

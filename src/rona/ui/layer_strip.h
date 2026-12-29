@@ -28,8 +28,14 @@ class LayerStrip : public QWidget {
 public:
     explicit LayerStrip(int layer, QWidget* parent = nullptr);
 
+    static constexpr int kCompactWidth = 70;
+
     int layer() const { return layer_; }
     void setModel(const core::Layer& layer, bool selected, bool active, bool anySolo);
+    /// Compact "cells + sliders only" mode: hide clear/bypass/solo/blend/monitor/sync/
+    /// transport/transition/name/lock chrome and keep only the M/A/V faders.
+    void setCompactMode(bool compact);
+    bool compactMode() const { return compact_; }
     void setMonitorPixmap(const QPixmap& pixmap);
     /// Transport ownership badge (Timeline/Override) and lock toggle shown on the strip.
     void setTransportBadge(bool locked, const QString& badge, const QColor& badgeColor);
@@ -110,6 +116,7 @@ private:
     bool active_ = false;
     bool anySolo_ = false;
     bool locked_ = false;
+    bool compact_ = false;
     QString ownerBadge_;
     QColor ownerBadgeColor_;
     bool hover_ = false;

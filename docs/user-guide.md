@@ -27,7 +27,10 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
 
 - **Layer Control (kiri):** grid clip per layer dan kolom. Klik header kolom untuk
   men-trigger seluruh layer pada kolom tersebut; klik cell thumbnail untuk trigger satu
-  clip; klik cell kosong untuk meng-eject layer yang sedang aktif.
+  clip; klik cell kosong untuk meng-eject layer yang sedang aktif. Untuk menyembunyikan
+  kontrol X/B/S, blend, monitor, SYNC/tombol, transport, transition, nama/lock layer dan
+  hanya menampilkan cell + slider M/A/V, aktifkan `View -> Layer Control: Cells + Sliders
+  Only` (preferensi disimpan di `layout.ini`).
 - **Preview & Program Monitor (kanan):** Preview menampilkan clip terpilih/terakhir;
   Program/Composition menampilkan output komposisi.
 - **Clip panel (bawah):** editor untuk clip terpilih (transport, trim, cue, audio, video,

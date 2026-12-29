@@ -134,6 +134,8 @@ public:
     void rebuildCompositionEffects();
     void trigger(int layer, int column);
     void launchColumn(int column);
+    /// Hides LayerStrip chrome so Layer Control shows only the grid cells and M/A/V sliders.
+    void setLayerCompactMode(bool compact);
     /// Shared Timeline command entry point (UI, Node Editor bridge, MCP use the same registry).
     bool executeTimelineCommand(const std::string& id, const std::string& paramsJson,
                                 std::string* resultJson = nullptr,
@@ -570,6 +572,7 @@ private:
     PreviewDisplay* clipPreview_ = nullptr;
     QWidget* gridHost_ = nullptr;
     QVBoxLayout* centralLayout_ = nullptr;
+    bool layerCompactMode_ = false;
     QScrollArea* headerScroll_ = nullptr;
     QScrollArea* bodyScroll_ = nullptr;
     QWidget* headerContent_ = nullptr;
@@ -766,6 +769,7 @@ private:
     bool timelinePanelDirty_ = false;
     DashboardPanel* dashboardPanel_ = nullptr;
     QAction* dashboardPerformanceAction_ = nullptr;
+    QAction* layerCompactAction_ = nullptr;
     platform::DashboardServer* dashboardServer_ = nullptr;
     std::unordered_map<uint64_t, float> dashboardValues_;
     struct NodeParamGraphCache {

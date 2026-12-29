@@ -2502,6 +2502,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                            QSettings::IniFormat);
         projectAutoPack_ =
             settings.value(QStringLiteral("project/autoPack"), false).toBool();
+        layerCompactMode_ =
+            settings.value(QStringLiteral("layerControl/compact"), false).toBool();
     }
 
     mix_.comp = &comp_;
@@ -5175,6 +5177,16 @@ void MainWindow::buildUi() {
     dashboardPerformanceAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")));
     connect(dashboardPerformanceAction_, &QAction::triggered, this,
             [this](bool on) { setDashboardPerformanceMode(on); });
+    layerCompactAction_ =
+        viewMenu->addAction(QStringLiteral("Layer Control: Cells + Sliders Only"));
+    layerCompactAction_->setObjectName(QStringLiteral("layerCompactAction"));
+    layerCompactAction_->setCheckable(true);
+    layerCompactAction_->setChecked(layerCompactMode_);
+    layerCompactAction_->setToolTip(QStringLiteral(
+        "Sembunyikan X/B/S, monitor, SYNC/tombol, transport, transition, nama & lock layer; "
+        "Layer Control hanya menampilkan cell dan slider M/A/V."));
+    connect(layerCompactAction_, &QAction::triggered, this,
+            [this](bool on) { setLayerCompactMode(on); });
     auto* saveLayoutAct = viewMenu->addAction(QStringLiteral("Save Layout"));
     saveLayoutAct->setObjectName(QStringLiteral("saveLayoutAction"));
     saveLayoutAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+L")));
@@ -5835,6 +5847,35 @@ void MainWindow::refreshDockHeaders() {
 
 bool MainWindow::clipPanelVisible() const { return clipDock_ && clipDock_->isVisible(); }
 
+void MainWindow::setLayerCompactMode(bool compact) {
+    if (layerCompactMode_ == compact) {
+        if (layerCompactAction_) {
+            const QSignalBlocker block(layerCompactAction_);
+            layerCompactAction_->setChecked(compact);
+        }
+        return;
+    }
+    layerCompactMode_ = compact;
+    if (layerCompactAction_) {
+        const QSignalBlocker block(layerCompactAction_);
+        layerCompactAction_->setChecked(compact);
+    }
+    {
+        QSettings settings(QString::fromStdString(
+                               (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
+                                "layout.ini")
+                                   .string()),
+                           QSettings::IniFormat);
+        settings.setValue(QStringLiteral("layerControl/compact"), compact);
+        settings.sync();
+    }
+    rebuildGrid();
+    setStatusNotice(
+        compact ? QStringLiteral("Layer Control: cell + slider saja")
+                : QStringLiteral("Layer Control: kontrol lengkap"),
+        2.0);
+}
+
 void MainWindow::saveLayout() {
     static constexpr int kLayoutStateVersion = 5;
     QSettings settings(QString::fromStdString(
@@ -5845,6 +5886,7 @@ void MainWindow::saveLayout() {
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
     settings.setValue(QStringLiteral("stateVersion"), kLayoutStateVersion);
     settings.setValue(QStringLiteral("state"), saveState(kLayoutStateVersion));
+    settings.setValue(QStringLiteral("layerControl/compact"), layerCompactMode_);
     settings.sync();
 }
 
@@ -5875,6 +5917,15 @@ void MainWindow::resetLayout() {
     settings.remove(QStringLiteral("geometry"));
     settings.remove(QStringLiteral("state"));
     settings.remove(QStringLiteral("stateVersion"));
+    settings.remove(QStringLiteral("layerControl/compact"));
+    if (layerCompactMode_) {
+        layerCompactMode_ = false;
+        if (layerCompactAction_) {
+            const QSignalBlocker block(layerCompactAction_);
+            layerCompactAction_->setChecked(false);
+        }
+        rebuildGrid();
+    }
     applyDefaultDockLayout();
     applyDefaultSizes();
     layoutRestored_ = false;
@@ -7171,7 +7222,10 @@ void MainWindow::rebuildGrid() {
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(metrics::kGapY);
 
-    const int contentWidth = metrics::kGridStartX +
+    const int stripWidth =
+        layerCompactMode_ ? LayerStrip::kCompactWidth : metrics::kStripWidth;
+    const int gridStartX = stripWidth + metrics::kGridDividerWidth;
+    const int contentWidth = gridStartX +
                              cols * metrics::kCellWidth +
                              (cols > 1 ? (cols - 1) * metrics::kGapX : 0);
 
@@ -7200,12 +7254,13 @@ void MainWindow::rebuildGrid() {
     // all on the same line. They stay inside the strip width so the column headers keep
     // their alignment with the cells below.
     auto* corner = new QWidget(headerContent_);
-    corner->setFixedSize(metrics::kGridStartX, metrics::kHeaderHeight);
+    corner->setFixedSize(gridStartX, metrics::kHeaderHeight);
     ui::applyStoredStyle(corner, QStringLiteral("background:%1;").arg(QLatin1String(resolume::kPanel)));
     auto* cornerLayout = new QHBoxLayout(corner);
     cornerLayout->setSizeConstraint(QLayout::SetNoConstraint);
-    cornerLayout->setContentsMargins(6, 4, 6, 4);
-    cornerLayout->setSpacing(6);
+    cornerLayout->setContentsMargins(layerCompactMode_ ? 0 : 6, layerCompactMode_ ? 0 : 4,
+                                     layerCompactMode_ ? 0 : 6, layerCompactMode_ ? 0 : 4);
+    cornerLayout->setSpacing(layerCompactMode_ ? 0 : 6);
 
     auto* clearAll = new QPushButton(QStringLiteral("CLEAR ALL"), corner);
     clearAll->setFixedSize(74, 24);
@@ -7261,6 +7316,16 @@ void MainWindow::rebuildGrid() {
     auto* crossB = new QLabel(QStringLiteral("B"), corner);
     ui::applyStoredStyle(crossB, QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
     cornerLayout->addWidget(crossB);
+    if (layerCompactMode_) {
+        for (QWidget* w : {static_cast<QWidget*>(clearAll),
+                           static_cast<QWidget*>(masterLabel),
+                           static_cast<QWidget*>(masterSlider_),
+                           static_cast<QWidget*>(masterPct_),
+                           static_cast<QWidget*>(crossA),
+                           static_cast<QWidget*>(crossfader_),
+                           static_cast<QWidget*>(crossB)})
+            w->hide();
+    }
 
     headerLayout->addWidget(corner);
 
@@ -7312,6 +7377,7 @@ void MainWindow::rebuildGrid() {
         rowLayout->setSpacing(0);
         LayerStrip* strip = makeLayerStrip(layer);
         strip->setParent(row);
+        strip->setCompactMode(layerCompactMode_);
         strips_[layer] = strip;
         rowLayout->addWidget(strip);
 

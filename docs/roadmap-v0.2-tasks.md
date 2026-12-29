@@ -886,3 +886,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   cases, ctest 2/2, `ci-local-macos.sh` 8/8 PASS.
 
 
+- **Layer Control cells+sliders mode (29 Des, di atas 0.2.10):** View ->
+  `Layer Control: Cells + Sliders Only` menyembunyikan chrome strip (X/B/S, blend,
+  monitor, SYNC/gear/autopilot/transport, T/transition blend, nama/lock/crossfader,
+  CLEAR ALL/master/crossfader header) dan memadatkan strip jadi 3 slider M/A/V saja
+  (`LayerStrip::setCompactMode`, lebar 70 px, `MiniFader` full-height); grid cell dan
+  header kolom tetap sejajar. Preferensi disimpan di `layout.ini` (`layerControl/compact`).
+  Versi tetap 0.2.10; suite tetap **16782 assertions / 229 test cases**, `ctest` 2/2,
+  release smoke lulus.
