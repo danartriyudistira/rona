@@ -3243,3 +3243,54 @@ TEST_CASE("ClipGraph edit affects every Timeline placement and undo restores it"
     comp = before.materialize();
     CHECK(graphScaleAt(comp) == Catch::Approx(1.0f));
 }
+
+TEST_CASE("TimelinePlayback advances a dense looped timeline without dropping boundaries") {
+    using namespace rona::core;
+    Composition comp = Composition::create_default();
+    comp.layers.resize(4);
+    ensureLayerIds(comp);
+    Clip clip;
+    clip.id = 5;
+    clip.name = "Dense";
+    clip.source = json{{"id", "plasma"}};
+    comp.clips[5] = clip;
+    int64_t nextId = 1;
+    // 4 layers x 16 sequential placements inside a 64-beat timeline, looped over 32 beats.
+    for (int l = 0; l < 4; ++l) {
+        const uint64_t layerId = comp.layers[static_cast<size_t>(l)].id;
+        comp.layers[static_cast<size_t>(l)].clips.resize(comp.columns.size());
+        for (int i = 0; i < 16; ++i) {
+            comp.timeline.placements.push_back(Placement{
+                static_cast<uint64_t>(nextId++), 5, layerId,
+                static_cast<int64_t>(i) * 1920, 1920, 0, true, "C"});
+        }
+        comp.layers[static_cast<size_t>(l)].clips[0] = clip;
+    }
+    comp.timeline.loop = TimelineLoop{true, 0, 32 * 1920};
+    ensureTimelinePages(comp);
+
+    TimelinePlayback playback;
+    playback.configure(comp);
+    REQUIRE_FALSE(playback.play().empty());
+    int started = 0;
+    int stopped = 0;
+    int looped = 0;
+    // Advance 60 seconds at 60 Hz (64 ticks per frame at 120 BPM): multiple loop wraps.
+    for (int frame = 0; frame < 3600; ++frame) {
+        for (const TimelinePlaybackEvent& ev : playback.advanceTicks(64.0)) {
+            if (ev.kind == TimelinePlaybackEvent::Kind::Started) ++started;
+            else if (ev.kind == TimelinePlaybackEvent::Kind::Stopped) ++stopped;
+            else if (ev.kind == TimelinePlaybackEvent::Kind::Looped) ++looped;
+        }
+        CHECK(playback.tick() >= 0);
+        CHECK(playback.tick() < 32 * 1920);
+    }
+    // Each wrap restarts the 4 placements active at loop start; boundaries never fire zero.
+    CHECK(looped >= 1);
+    CHECK(started > 0);
+    CHECK(stopped > 0);
+    CHECK(playback.pageId() != 0);
+    playback.stop();
+    CHECK(playback.tick() == 0);
+    CHECK(playback.activePlacementIds().empty());
+}

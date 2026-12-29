@@ -532,6 +532,7 @@ int main(int argc, char** argv) {
                     static_cast<int64_t>(k) * 3840, 3840, 0, true, "P"});
             }
         }
+        comp.timeline.loop = rona::core::TimelineLoop{true, 0, 15360};
         rona::core::ensureTimelinePages(comp);
         results.push_back(measure("timeline.plan_compile", "timeline", "1k plan compiles", 7,
                                   [&] {
@@ -551,6 +552,31 @@ int main(int argc, char** argv) {
                 else playback.seek(tick);
             }
         }));
+        results.push_back(measure("timeline.playback_advance", "timeline",
+                                  "60s playback @ 60Hz (16 placements)", 7, [&] {
+            rona::core::TimelinePlayback playback;
+            playback.configure(comp);
+            playback.play();
+            for (int i = 0; i < 3600; ++i) (void)playback.advanceTicks(64.0);
+        }));
+        {
+            // Two pages for quantized switch timing cost.
+            rona::core::Composition pageComp = comp;
+            const uint64_t page2 = rona::core::addTimelinePage(pageComp, "Page 2");
+            (void)page2;
+            results.push_back(measure("timeline.page_switch", "timeline",
+                                      "1k queued page switches", 7, [&] {
+                rona::core::TimelinePlayback playback;
+                playback.configure(pageComp);
+                playback.play();
+                const uint64_t first = pageComp.timeline_pages[0].id;
+                const uint64_t second = pageComp.timeline_pages[1].id;
+                for (int i = 0; i < 1000; ++i) {
+                    playback.requestPageSwitch(i % 2 == 0 ? second : first, true);
+                    (void)playback.advanceTicks(64.0 * 200.0);
+                }
+            }));
+        }
         results.push_back(measure("timeline.placement_apply_seek", "timeline",
                                   "1k seek events + placement service", 7, [&] {
             rona::core::TimelinePlayback playback;

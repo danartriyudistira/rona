@@ -8328,9 +8328,10 @@ void MainWindow::tick() {
                 applyTimelineEventsLocked(timelineEvents, clock_.beat(), changed, triggeredNow);
             }
         }
-        if (timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty())
+        if (timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty()) {
             timelinePlayheadTick_ = timelinePlayback_.tick();
             rememberTimelinePlayhead();
+        }
         for (size_t l = 0; l < mix_.layers.size(); ++l) {
             const auto& rt = mix_.layers[l];
             activeCount += (rt.active || rt.placement_id != 0) ? 1 : 0;

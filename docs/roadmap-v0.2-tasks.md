@@ -850,3 +850,16 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Timeline placement and undo restores it`. Suite **9575 assertions / 228 test cases**,
   `ctest` 2/2, `ci-local-macos.sh` 8/8 PASS.
 
+- **Audit stabilitas & performa playback Timeline (29 Des, di atas 0.2.10):** audit jalur
+  `TimelinePlayback`/`PlacementRuntimeService`/`syncAudioEngine`/`enforceUiTransport`;
+  perbaiki `rememberTimelinePlayhead()` di tick agar hanya menulis saat Timeline aktif
+  (sebelumnya unconditional tiap tick), tambah stress test
+  `TimelinePlayback advances a dense looped timeline without dropping boundaries`
+  (4 layer × 16 placement, 60 s @ 60 Hz, multiple loop wraps); benchmark baru
+  `timeline.playback_advance` (0.126 ms/3600 tick) dan `timeline.page_switch`
+  (0.954 ms/1000 queued switch) di `benchmarks/rona_bench.cpp`. Live benchmark Apple
+  Silicon 8 s: 60.1 fps, p95 frame 16.72 ms, ui p95 0.36 ms, audio p95 0.10 ms, xrun 0
+  (PASS). Suite **16782 assertions / 229 test cases**, `ctest` 2/2, `ci-local-macos.sh`
+  8/8 PASS. Artefak: `artifacts/benchmarks/micro-20261229-154212.json`,
+  `benchmark-20261229-154220.json`.
+

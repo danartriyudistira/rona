@@ -257,12 +257,17 @@ graph lulus test & smoke Windows/Mac.
 
 | Kasus | Unit | Median | p95 |
 |---|---|---|---|
-| `timeline.plan_compile` | 1000 compile `ClipRuntimePlan` | 4.186 ms | 4.191 ms |
-| `timeline.playback_seek_scrub` | 1000 langkah seek/scrub `TimelinePlayback` | 0.398 ms | 0.401 ms |
-| `timeline.placement_apply_seek` | 1000 event seek + `PlacementRuntimeService` | 0.915 ms | 0.918 ms |
+| `timeline.plan_compile` | 1000 compile `ClipRuntimePlan` | 4.242 ms | 4.326 ms |
+| `timeline.playback_seek_scrub` | 1000 langkah seek/scrub `TimelinePlayback` | 0.357 ms | 0.357 ms |
+| `timeline.playback_advance` | 60 s playback @ 60 Hz (3600 tick, loop) | 0.126 ms | 0.126 ms |
+| `timeline.page_switch` | 1000 queued page switch | 0.954 ms | 0.956 ms |
+| `timeline.placement_apply_seek` | 1000 event seek + `PlacementRuntimeService` | 0.900 ms | 0.916 ms |
 
-Tidak ada lonjakan/retrigger di jalur murni; `ci-local-macos.sh` 8/8 PASS, `rona-tests`
-9562 assertions / 227 test cases.
+Hasil tersimpan di `artifacts/benchmarks/micro-20261229-154212.json`. Live benchmark 8 s
+(`benchmark-20261229-154220.json`): 60.1 fps, p95 frame 16.72 ms, ui p95 0.36 ms, audio p95
+0.10 ms, xrun 0 — PASS. `ci-local-macos.sh` 8/8 PASS, `rona-tests` 16782 assertions / 229
+test cases. Stress test baru: `TimelinePlayback advances a dense looped timeline without
+dropping boundaries` (4 layer × 16 placement, 60 s @ 60 Hz, multiple loop wraps).
 
 ## 6. File sentuh utama
 
