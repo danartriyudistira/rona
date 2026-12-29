@@ -16,6 +16,7 @@
 #include "rona/domain/session_controller.h"
 #include "rona/domain/timeline.h"
 #include "rona/domain/timeline_playback.h"
+#include "rona/domain/transport_arbiter.h"
 #include "rona/domain/undo_snapshot.h"
 #include "rona/engine/mix_state.h"
 #include "rona/platform/atomic_file.h"
@@ -2057,6 +2058,46 @@ TEST_CASE("Timeline clip layer ownership and runtime plan capabilities") {
     CHECK(genPlan.hasVisual);
     CHECK_FALSE(genPlan.hasMidi);
     CHECK_FALSE(clipPlanIsMidiOnly(genPlan));
+}
+
+TEST_CASE("Transport arbiter guards Session triggers in Timeline Armed focus") {
+    TransportArbiter arbiter;
+    arbiter.configure({10, 20});
+    // Session Live: normal trigger works and Timeline-owned layer becomes override.
+    CHECK(arbiter.canSessionLaunch(10, false));
+    arbiter.noteTimelineStarted(10);
+    CHECK(arbiter.owner(10) == LayerOwner::Timeline);
+    CHECK(arbiter.noteSessionLaunch(10, false));
+    CHECK(arbiter.owner(10) == LayerOwner::SessionOverride);
+    // Override survives Timeline stop (Session still owns the manual clip).
+    arbiter.noteTimelineStopped(10);
+    CHECK(arbiter.owner(10) == LayerOwner::SessionOverride);
+    // Explicit seek clears override bookkeeping.
+    arbiter.noteTimelineSeek();
+    CHECK(arbiter.owner(10) == LayerOwner::SessionLive);
+
+    // Timeline Armed: normal Session trigger blocked, explicit override allowed.
+    arbiter.setFocus(TransportFocus::TimelineArmed);
+    CHECK(arbiter.timelineArmed());
+    arbiter.noteTimelineStarted(10);
+    CHECK_FALSE(arbiter.canSessionLaunch(10, false));
+    CHECK_FALSE(arbiter.noteSessionLaunch(10, false));
+    CHECK(arbiter.owner(10) == LayerOwner::Timeline);
+    CHECK(arbiter.canSessionLaunch(10, true));
+    CHECK(arbiter.noteSessionLaunch(10, true));
+    CHECK(arbiter.owner(10) == LayerOwner::SessionOverride);
+    CHECK_FALSE(arbiter.canLaunchColumn(false));
+    CHECK(arbiter.canLaunchColumn(true));
+    // Locked layers reject even explicit override; Timeline still owns them.
+    arbiter.setLocked(20, true);
+    CHECK(arbiter.isLocked(20));
+    CHECK_FALSE(arbiter.canSessionLaunch(20, true));
+    CHECK_FALSE(arbiter.noteSessionLaunch(20, true));
+    // Editing while timeline playing is blocked.
+    CHECK_FALSE(arbiter.canEditTimeline(true));
+    CHECK(arbiter.canEditTimeline(false));
+    arbiter.setFocus(TransportFocus::SessionLive);
+    CHECK(arbiter.canSessionLaunch(10, false));
 }
 
 TEST_CASE("TimelinePlayback transport: play, stop, seek, loop and Session override rules") {

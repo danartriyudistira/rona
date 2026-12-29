@@ -668,7 +668,17 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   awal `core::ClipRuntimePlan` (`clip_runtime_plan.{h,cpp}`) untuk capability
   visual/audio/midi/preview/transport; panel Timeline memakai plan ini untuk preview.
   Test suite **9224 assertions / 218 test cases**, `ctest` 2/2, release smoke lulus.
+- **P2 workflow (29 Des): soft transport focus + arbiter:** `core::TransportArbiter`
+  (`transport_arbiter.h`, murni) menyimpan fokus `SessionLive`/`TimelineArmed`, ownership
+  layer (`SessionLive/Timeline/SessionOverride/Locked`), `canSessionLaunch`/`canLaunchColumn`
+  dengan override eksplisit (`Alt`), transisi Timeline start/stop/seek, dan lock layer.
+  Tombol `Arm` di toolbar Timeline + status Armed/Live di caption; semua jalur trigger
+  Session (`trigger`, `launchColumn`, `triggerCells`) lewat arbiter sehingga saat Armed
+  layer Timeline-owned butuh `Alt+klik` (kecuali locked); edit struktural Timeline saat
+  playing ditolak dengan notice (bukan menghentikan transport diam-diam). Stop Timeline
+  mempertahankan Session override yang sudah live; seek membersihkan bookkeeping override.
+  Test suite **9245 assertions / 219 test cases**, `ctest` 2/2, release smoke lulus.
 - **Belum (lanjutan P1–P4):** `ClipLane` runtime penuh + `PlacementRuntimeService`,
-  transport focus/arbiter + command registry, multi-timeline page/tab, autosave/recovery
+  `TimelineCommandRegistry` UI/Node Editor/MCP, multi-timeline page/tab, autosave/recovery
   Timeline khusus, dan finalisasi rilis v0.3.0.
 

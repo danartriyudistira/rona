@@ -1095,7 +1095,10 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     playButton_->setCursor(Qt::PointingHandCursor);
     playButton_->setToolTip(QStringLiteral("Play/Stop Timeline (Space)"));
     ui::applyStoredStyle(playButton_, primaryButtonStyle());
-
+    armButton_ = makeButton(QStringLiteral("Arm"),
+                            QStringLiteral("Timeline Armed: Session trigger butuh Alt+klik untuk Override"),
+                            true);
+    armButton_->setObjectName(QStringLiteral("timelineArm"));
     selectButton_ = makeButton(QStringLiteral("Select"), QStringLiteral("Selection tool (V)"), true);
     selectButton_->setObjectName(QStringLiteral("timelineSelectTool"));
     selectButton_->setChecked(true);
@@ -1123,6 +1126,7 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     add->setObjectName(QStringLiteral("timelineAddAtPlayhead"));
 
     bar->addWidget(playButton_);
+    bar->addWidget(armButton_);
     bar->addSpacing(3);
     bar->addWidget(selectButton_);
     bar->addWidget(razorButton_);
@@ -1157,6 +1161,10 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
 
     connect(playButton_, &QPushButton::clicked, this, [this] {
         if (onToggleTransport) onToggleTransport();
+    });
+    connect(armButton_, &QPushButton::clicked, this, [this] {
+        if (onToggleArm) onToggleArm();
+        else updateToolButtons();
     });
     connect(selectButton_, &QPushButton::clicked, this, [this] { setRazor(false); });
     connect(razorButton_, &QPushButton::clicked, this, [this] { setRazor(true); });
@@ -1316,6 +1324,13 @@ void TimelinePanel::setPlaying(bool playing) {
     refreshCaption();
 }
 
+void TimelinePanel::setArmed(bool armed) {
+    if (armed_ == armed) return;
+    armed_ = armed;
+    updateToolButtons();
+    refreshCaption();
+}
+
 void TimelinePanel::updatePlayButton() {
     if (!playButton_) return;
     playButton_->setText(playing_ ? QStringLiteral("Stop") : QStringLiteral("Play"));
@@ -1324,6 +1339,13 @@ void TimelinePanel::updatePlayButton() {
 }
 
 void TimelinePanel::updateToolButtons() {
+    if (armButton_) {
+        const QSignalBlocker block(armButton_);
+        armButton_->setChecked(armed_);
+        armButton_->setToolTip(
+            armed_ ? QStringLiteral("Timeline Armed — klik untuk Session Live")
+                   : QStringLiteral("Timeline Armed: Session trigger butuh Alt+klik untuk Override"));
+    }
     if (selectButton_) {
         const QSignalBlocker block(selectButton_);
         selectButton_->setChecked(!razorMode_);
@@ -1744,6 +1766,7 @@ void TimelinePanel::refreshCaption() {
         timecodeLabel_->setText(timecodeLabelText(playheadTick_, bpm_));
     if (!caption_) return;
     QString state = playing_ ? QStringLiteral("Play") : QStringLiteral("Stop");
+    state += armed_ ? QStringLiteral(" · Armed") : QStringLiteral(" · Live");
     state += razorMode_ ? QStringLiteral(" · Razor") : QStringLiteral(" · Select");
     if (!snapEnabled_) state += QStringLiteral(" · Snap off");
     if (loop_.enabled) state += QStringLiteral(" · Loop");

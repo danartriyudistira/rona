@@ -747,7 +747,10 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   untuk engine video (tanpa `generation++`/rebuild); layer lock clip
   (`clipAllowedOnLayer`, validasi `validateTimeline`, add/drop/move UI); compiler modular
   `ClipRuntimePlan` (`clip_runtime_plan.{h,cpp}`) dipakai preview Timeline untuk capability
-  visual/audio/MIDI/transport. Versi tetap 0.2.10; suite **9224 assertions / 218 test
-  cases**, `ctest` 2/2, release smoke lulus. Belum: ClipLane/PlacementRuntimeService penuh,
-  transport focus/arbiter + command registry, multi-timeline page.
+  visual/audio/MIDI/transport. P2 awal: `TransportArbiter` (soft `TimelineArmed` /
+  `SessionLive`, ownership layer, override `Alt+klik`, lock layer, guard trigger/column/
+  dashboard, edit lock saat playing) + tombol Arm di toolbar Timeline. Versi tetap 0.2.10;
+  suite **9245 assertions / 219 test cases**, `ctest` 2/2, release smoke lulus. Belum:
+  ClipLane/PlacementRuntimeService penuh, command registry UI/Node Editor/MCP,
+  multi-timeline page.
 

@@ -64,6 +64,8 @@ public:
     void setPlayheadTick(int64_t tick);
     void setPlaying(bool playing);
     bool playing() const { return playing_; }
+    void setArmed(bool armed);
+    bool armed() const { return armed_; }
     int64_t playheadTick() const { return playheadTick_; }
     int64_t durationTicks() const;
     void setSelectedRow(int row);
@@ -85,6 +87,8 @@ public:
     std::function<void(int64_t tick)> onScrubEnd;
     /// Toolbar Play/Stop button or Space while the Timeline panel has focus.
     std::function<void()> onToggleTransport;
+    /// Toolbar Arm toggle: Timeline Armed vs Session Live soft transport focus.
+    std::function<void()> onToggleArm;
     /// Toolbar "Add at Playhead" or double-click on a row: add the selected Session clip.
     std::function<void(int layerRow, int64_t tick)> onAddAtPlayhead;
     /// A Session clip was dropped from the grid: (session layer, session column,
@@ -171,6 +175,7 @@ private:
     double pxPerTick_ = 0.03;
     double scrollPx_ = 0.0;
     bool playing_ = false;
+    bool armed_ = false;
     bool draggingPlayhead_ = false;
     bool snapEnabled_ = true;
     bool razorMode_ = false;
@@ -181,6 +186,7 @@ private:
     QLabel* timecodeLabel_ = nullptr;
     QLabel* caption_ = nullptr;
     QPushButton* playButton_ = nullptr;
+    QPushButton* armButton_ = nullptr;
     QPushButton* selectButton_ = nullptr;
     QPushButton* snapButton_ = nullptr;
     QPushButton* razorButton_ = nullptr;

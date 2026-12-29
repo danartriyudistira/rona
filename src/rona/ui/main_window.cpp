@@ -4915,6 +4915,7 @@ void MainWindow::buildUi() {
         timelinePanel_->onScrub = [this](int64_t tick) { onTimelineScrub(tick); };
         timelinePanel_->onScrubEnd = [this](int64_t tick) { onTimelineScrubEnd(tick); };
         timelinePanel_->onToggleTransport = [this] { onTimelineToggleTransport(); };
+        timelinePanel_->onToggleArm = [this] { onTimelineToggleArm(); };
         timelinePanel_->onEdit = [this](const TimelineEditRequest& request) {
             onTimelineEdit(request);
         };
@@ -7438,6 +7439,12 @@ void MainWindow::updateEdgeIndicators() {
 
 void MainWindow::syncSessionControllerLocked() {
     const int n = static_cast<int>(comp_.layers.size());
+    {
+        std::vector<uint64_t> layerIds;
+        layerIds.reserve(comp_.layers.size());
+        for (const core::Layer& layer : comp_.layers) layerIds.push_back(layer.id);
+        transportArbiter_.configure(layerIds);
+    }
     sessionController_.setLayerCount(n);
     sessionController_.setLaunchQuantise(comp_.launch_quantise);
     sessionController_.setTransportPaused(transportPaused_);
@@ -7750,6 +7757,7 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
         if (ev.kind == core::TimelinePlaybackEvent::Kind::Started) {
             // A manual Session launch that happened at this boundary keeps priority.
             if (timelinePlayback_.isLayerOverridden(ev.layerId)) continue;
+            transportArbiter_.noteTimelineStarted(ev.layerId);
             std::optional<size_t> column;
             if (layer < static_cast<int>(comp_.layers.size())) {
                 const auto& layerSlots = comp_.layers[static_cast<size_t>(layer)].clips;
@@ -7811,6 +7819,7 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
             triggeredNow = true;
         } else if (ev.kind == core::TimelinePlaybackEvent::Kind::Stopped) {
             if (rt.placement_id != ev.placementId) continue; // Session override/newer placement won
+            transportArbiter_.noteTimelineStopped(ev.layerId);
             rt.placement_id = 0;
             rt.placement_clip_start_tick = 0;
             rt.placement_seek_serial = 0;
@@ -7869,6 +7878,7 @@ void MainWindow::timelineSeekTick(int64_t tick) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         syncTimelinePlaybackConfigurationLocked();
+        transportArbiter_.noteTimelineSeek();
         const auto events = timelinePlayback_.seek(tick);
         timelinePlayheadTick_ = timelinePlayback_.tick();
         beat = timelinePlayback_.beat();
@@ -7897,6 +7907,7 @@ void MainWindow::timelineScrubTick(int64_t tick) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         syncTimelinePlaybackConfigurationLocked();
+        transportArbiter_.noteTimelineSeek();
         const auto events = timelinePlayback_.scrubTo(tick);
         timelinePlayheadTick_ = timelinePlayback_.tick();
         const double beat = timelinePlayback_.beat();
@@ -7919,6 +7930,7 @@ void MainWindow::timelineScrubEnd(int64_t tick) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         syncTimelinePlaybackConfigurationLocked();
         if (timelinePlayback_.tick() != tick) {
+            transportArbiter_.noteTimelineSeek();
             const auto events = timelinePlayback_.scrubTo(tick);
             applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
         }
@@ -16598,6 +16610,7 @@ void MainWindow::refreshTimelinePanel() {
         timelinePanel_->setComposition(comp_);
         timelinePanel_->setPlayheadTick(timelinePlayheadTick_);
         timelinePanel_->setPlaying(timelinePlayback_.playing());
+        timelinePanel_->setArmed(transportArbiter_.timelineArmed());
     }
 }
 
@@ -16624,6 +16637,17 @@ void MainWindow::onTimelineToggleTransport() {
         timelinePlay();
 }
 
+void MainWindow::onTimelineToggleArm() {
+    if (!timelineUiEnabled()) return;
+    const bool arm = !transportArbiter_.timelineArmed();
+    transportArbiter_.setFocus(arm ? core::TransportFocus::TimelineArmed
+                                   : core::TransportFocus::SessionLive);
+    refreshTimelinePanel();
+    setStatusNotice(arm ? QStringLiteral("Timeline Armed — Session trigger butuh Alt+klik Override")
+                        : QStringLiteral("Session Live — trigger Session normal"),
+                    3.0);
+}
+
 void MainWindow::onTimelineEdit(const TimelineEditRequest& request) {
     if (!timelineUiEnabled()) return;
     QString error;
@@ -16638,6 +16662,10 @@ void MainWindow::onTimelineEdit(const TimelineEditRequest& request) {
                             request.action == TimelineEditAction::Duplicate ||
                             request.action == TimelineEditAction::Delete ||
                             request.action == TimelineEditAction::Nudge;
+    if (structural && timelinePlayback_.playing()) {
+        setStatusNotice(QStringLiteral("Stop/pause Timeline dulu untuk edit struktur"), 3.0);
+        return;
+    }
     QString actionName;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -23531,6 +23559,16 @@ void MainWindow::trigger(int layer, int column) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        const bool explicitOverride =
+            (QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier) != 0;
+        const uint64_t layerId = comp_.layers[static_cast<size_t>(layer)].id;
+        if (!transportArbiter_.noteSessionLaunch(layerId, explicitOverride)) {
+            setStatusNotice(
+                QStringLiteral("Layer %1 dikuasai Timeline — Alt+klik untuk Override atau Arm off")
+                    .arg(layer + 1),
+                3.0);
+            return;
+        }
         if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
         if (lastLayerColumn_.size() < comp_.layers.size())
             lastLayerColumn_.resize(comp_.layers.size(), -1);
@@ -23605,6 +23643,19 @@ void MainWindow::launchColumn(int column) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         if (column < 0 || column >= static_cast<int>(comp_.columns.size())) return;
+        const bool explicitOverride =
+            (QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier) != 0;
+        if (!transportArbiter_.canLaunchColumn(explicitOverride)) {
+            setStatusNotice(
+                QStringLiteral("Timeline Armed — Alt+klik kolom untuk Override atau Arm off"), 3.0);
+            return;
+        }
+        for (size_t li = 0; li < comp_.layers.size(); ++li) {
+            const auto& clipSlots = comp_.layers[li].clips;
+            if (column < static_cast<int>(clipSlots.size()) &&
+                clipSlots[static_cast<size_t>(column)])
+                transportArbiter_.noteSessionLaunch(comp_.layers[li].id, explicitOverride);
+        }
         if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
         selectedColumn_ = column;
 
@@ -25461,6 +25512,11 @@ void MainWindow::handleDashboardControlValue(uint64_t controlId, int cellIndex,
 
 void MainWindow::triggerCells(const std::vector<core::DashboardMatrixTarget>& targets) {
     if (targets.empty()) return;
+    if (transportArbiter_.timelineArmed()) {
+        setStatusNotice(
+            QStringLiteral("Timeline Armed — Dashboard matrix butuh Session Live/Arm off"), 3.0);
+        return;
+    }
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
     if (mix_.layers.size() < comp_.layers.size())
         mix_.layers.resize(comp_.layers.size());

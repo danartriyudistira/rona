@@ -27,6 +27,7 @@
 #include "rona/domain/instance_key.h"
 #include "rona/domain/session_controller.h"
 #include "rona/domain/timeline_playback.h"
+#include "rona/domain/transport_arbiter.h"
 #include "rona/platform/update_checker.h"
 
 class QCloseEvent;
@@ -393,6 +394,7 @@ private:
     void onTimelineScrub(int64_t tick);
     void onTimelineScrubEnd(int64_t tick);
     void onTimelineToggleTransport();
+    void onTimelineToggleArm();
     void onTimelineEdit(const TimelineEditRequest& request);
     void onTimelineAddClip(int layerRow, int64_t tick);
     void onTimelineDropClip(int sessionLayer, int sessionColumn, int layerRow, int64_t tick);
@@ -536,6 +538,7 @@ private:
     core::BeatClock clock_;
     core::SessionController sessionController_;
     core::TimelinePlayback timelinePlayback_;
+    core::TransportArbiter transportArbiter_;
     bool timelineConfigValid_ = false;
     core::Timeline timelineConfigured_;
     std::vector<uint64_t> timelineLayerIdsConfigured_;
