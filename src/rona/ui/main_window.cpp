@@ -3061,11 +3061,13 @@ void MainWindow::buildUi() {
     deckBarWidget_ = new QWidget(central);
     auto* deckBar = new QHBoxLayout(deckBarWidget_);
     deckBar->setContentsMargins(0, 0, 0, 0);
-    deckBar->setSpacing(6);
+    deckBar->setSpacing(0);
     deckTabsHost_ = new QWidget(deckBarWidget_);
     deckTabsLayout_ = new QHBoxLayout(deckTabsHost_);
     deckTabsLayout_->setContentsMargins(0, 0, 0, 0);
-    deckTabsLayout_->setSpacing(4);
+    // Deck buttons use the same 88 px width + 2 px gap as grid columns so Deck N sits
+    // directly under Column N (crossfader widget occupies the left gridStartX offset).
+    deckTabsLayout_->setSpacing(metrics::kGapX);
 
     // A/B crossfader sits at the far left of the deck bar (A [crossfader] B -> deck tabs /
     // deck "+" button) so the deck row and crossfader share the column alignment row.
@@ -3080,8 +3082,7 @@ void MainWindow::buildUi() {
     crossfader_ = new FlatSlider(Qt::Horizontal, deckCrossfaderWidget_);
     crossfader_->setRange(0, 100);
     crossfader_->setValue(static_cast<int>(comp_.crossfader.position * 100.0f));
-    crossfader_->setMinimumWidth(70);
-    crossfader_->setMaximumWidth(170);
+    crossfader_->setMinimumWidth(24);
     crossfader_->setToolTip(QStringLiteral("A/B crossfader (double-click to centre)"));
     connect(crossfader_, &QSlider::valueChanged, this, [this](int value) {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -3095,6 +3096,7 @@ void MainWindow::buildUi() {
     crossLayout->addWidget(crossB);
     deckBar->addWidget(deckCrossfaderWidget_);
     deckBar->addWidget(deckTabsHost_);
+    deckBar->addSpacing(6);
 
     auto* addDeck = new QPushButton(QStringLiteral("+"), deckBarWidget_);
     addDeck->setToolTip(QStringLiteral("Add a new Deck (right-click a Deck tab to Rename / Duplicate / Delete)"));
@@ -3102,6 +3104,7 @@ void MainWindow::buildUi() {
     connect(addDeck, &QPushButton::clicked, this, [this] { addNewDeck(false); });
     deckBar->addWidget(addDeck);
     rebuildDeckBar();
+    deckBar->addSpacing(6);
     deckBar->addStretch();
     auto* addLayerBottomBtn = new QPushButton(QStringLiteral("+ Layer"), deckBarWidget_);
     addLayerBottomBtn->setToolTip(QStringLiteral("Add a new layer (Ctrl+Shift+N)"));
@@ -7485,8 +7488,13 @@ void MainWindow::rebuildGrid() {
     headerScroll_->setWidget(headerContent_);
     outer->addWidget(headerScroll_);
     // Column headers and the deck bar stay visible in Cells Only; that preset hides the
-    // layer strips, header corner controls and the A/B crossfader.
-    if (deckCrossfaderWidget_) deckCrossfaderWidget_->setVisible(!cellsOnlyPreset);
+    // layer strips, header corner controls and the A/B crossfader. The crossfader widget
+    // reserves exactly gridStartX so Deck 1 starts aligned with Column 1.
+    if (deckCrossfaderWidget_) {
+        deckCrossfaderWidget_->setVisible(!cellsOnlyPreset);
+        deckCrossfaderWidget_->setFixedWidth(cellsOnlyPreset ? 0 : gridStartX);
+    }
+    if (crossfader_) crossfader_->setMinimumWidth(gridStartX >= 180 ? 70 : 20);
 
     // Scrollable layer rows with a fixed height.
     bodyScroll_ = new QScrollArea(gridHost_);
@@ -26441,17 +26449,19 @@ void MainWindow::rebuildDeckBar() {
     const QString accentHex = ui::token("accent").name();
     const QString activeCss =
         QStringLiteral("QPushButton{background:#1A1A1C;border:1px solid %1;color:%1;"
-                       "border-radius:4px;padding:3px 12px;font-weight:700;}")
+                       "border-radius:4px;padding:2px 4px;font-size:10px;font-weight:700;}")
             .arg(accentHex);
     const QString idleCss =
         QStringLiteral("QPushButton{background:#151518;border:1px solid #2C2C32;color:#9EA4AE;"
-                       "border-radius:4px;padding:3px 12px;}"
+                       "border-radius:4px;padding:2px 4px;font-size:10px;}"
                        "QPushButton:hover{border-color:%1;color:#E6EAF0;}")
             .arg(accentHex);
 
     for (size_t i = 0; i < deckNames.size(); ++i) {
         auto* btn = new QPushButton(QString::fromStdString(deckNames[i]), deckTabsHost_);
         if (i == 0) btn->setObjectName(QStringLiteral("ronaDeck1Button"));
+        btn->setFixedWidth(metrics::kCellWidth);
+        btn->setToolTip(QString::fromStdString(deckNames[i]));
         btn->setCheckable(true);
         btn->setChecked(i == activeDeck);
         ui::applyStoredStyle(btn, i == activeDeck ? activeCss : idleCss);

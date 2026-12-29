@@ -32,7 +32,7 @@ program, Node Editor, efek, audio, MIDI, dan output layar/Spout.
   `Show X/B/S + Blend/Name/Lock` (kontrol kiri), dan `Show Monitor/SYNC/Transport/Transition`
   (kontrol kanan), plus preset `Full`, `Sliders + X/B/S/Blend`, `Cells + Sliders Only`,
   `Cells + Controls Only`, dan `Cells Only`. `CLEAR ALL` dan `MASTER` tetap di header corner
-  dengan ukuran adaptif; crossfader A/B ada di sisi paling kiri deck bar (`A [crossfader] B -> deck tabs / +`).
+  dengan ukuran adaptif; crossfader A/B ada di sisi paling kiri deck bar (`A [crossfader] B -> deck tabs / +`); setiap tombol deck selebar satu kolom (88 px) sehingga Deck N sejajar dengan Column N.
   Preset `Cells Only` menyembunyikan strip layer, kontrol corner, dan crossfader A/B;
   column header dan deck bar (deck tabs + tombol `+`) tetap tampil. Preferensi disimpan di
   `layout.ini`.

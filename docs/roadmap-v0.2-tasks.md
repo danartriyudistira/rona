@@ -936,3 +936,8 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   (gridStartX=0, selaras dengan header).
   Versi tetap 0.2.10; suite **16785 assertions / 229 test cases**, `ctest` 2/2, release
   smoke lulus.
+
+- **Deck bar sejajar column (29 Des, di atas 0.2.10):** tombol deck memakai lebar cell 88 px
+  + gap 2 px dan mulai di offset `gridStartX` yang sama dengan Column 1; area crossfader
+  mengisi offset kiri tersebut (lebar `gridStartX`, tersembunyi di Cells Only). Versi tetap
+  0.2.10; suite **16785 assertions / 229 test cases**, `ctest` 2/2, release smoke lulus.
