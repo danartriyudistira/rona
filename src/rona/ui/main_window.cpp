@@ -8275,6 +8275,7 @@ void MainWindow::tick() {
     perf::perf().logIfDue(stderr, now);
 
     if (changed || gotThumbs) refreshGrid();
+    if (gotThumbs && timelinePanel_) refreshTimelinePanel();
     // Keep the Layer Control transport indicators truthful when playback is launched from
     // a cell, column header, shortcut, autopilot, or another panel (not only by clicking
     // the transport button itself). `activeCount` was computed under the tick lock above,
@@ -16490,6 +16491,23 @@ void MainWindow::refreshTimelinePanel() {
     if (!timelinePanel_) return;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        std::map<uint64_t, QPixmap> thumbnails;
+        auto addThumb = [&](uint64_t clipId) {
+            const auto it = thumbs_.find(clipId);
+            if (it != thumbs_.end() && !it->second.isNull()) thumbnails[clipId] = it->second;
+        };
+        for (const auto& [id, clip] : comp_.clips) {
+            (void)clip;
+            addThumb(id);
+        }
+        for (const core::Layer& layer : comp_.layers)
+            for (const auto& slot : layer.clips)
+                if (slot) addThumb(slot->id);
+        for (const core::Deck& deck : comp_.decks)
+            for (const auto& col : deck.clips)
+                for (const auto& slot : col)
+                    if (slot) addThumb(slot->id);
+        timelinePanel_->setClipThumbnails(thumbnails);
         timelinePanel_->setComposition(comp_);
         timelinePanel_->setPlayheadTick(timelinePlayheadTick_);
         timelinePanel_->setPlaying(timelinePlayback_.playing());

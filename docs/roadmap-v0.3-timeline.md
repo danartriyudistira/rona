@@ -645,6 +645,14 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   Playhead / Duplicate / Delete / Add Marker), horizontal scrollbar + zoom di cursor
   (`Ctrl`/wheel) dan `Shift+wheel` scroll. Playhead Timeline tidak lagi mengikuti master beat
   saat Timeline berhenti (tick `MainWindow` hanya update playhead saat Timeline aktif).
+- **Preview blok clip (thumbnail + overlay):** blok Timeline memakai thumbnail clip asli
+  dari grid (`thumbs_`) di-tile sebagai filmstrip; tidak lagi menggambar motif MIDI palsu
+  untuk semua clip (klasifikasi MIDI kini hanya source MIDI atau `midi_clip.notes` non-empty).
+  Overlay waveform audio memakai peak asli via `AudioEngine::waveformPeaks()` (decode/peaks
+  background, non-blocking, cache di engine); overlay MIDI menggambar note asli
+  (`midi_clip`/`clipGraphMidiData`) di atas thumbnail. Clip tanpa audio/MIDI hanya
+  menampilkan thumbnail/placeholder netral. Thumbnail baru dari capture ikut di-refresh ke
+  panel Timeline.
 - **Belum (M4/M5 polish):** command registry internal UI+MCP, Add scene/column to timeline,
   sinkronisasi voice audio-block, autosave/recovery Timeline khusus (sudah ikut autosave
   snapshot global), dan finalisasi rilis v0.3.0.

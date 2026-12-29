@@ -20,6 +20,7 @@
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QSignalBlocker>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -29,6 +30,7 @@
 
 #include "rona/domain/clip_index.h"
 #include "rona/domain/model.h"
+#include "rona/engine/audio_engine.h"
 #include "rona/ui/clip_cell.h"
 #include "rona/ui/theme.h"
 
@@ -181,93 +183,139 @@ protected:
         return 0;
     }
 
-    void paintClipContent(QPainter& p, const QRectF& rect, const QRectF& content, QColor layer,
-                          QColor body, TimelinePanel::ClipKind kind, uint64_t seed) {
-        if (content.width() < 6.0 || content.height() < 4.0) return;
-        const QColor pale = mixColor(layer, ui::token("text.primary"), 0.45);
-        switch (kind) {
-            case TimelinePanel::ClipKind::Video: {
-                // Filmstrip cells with sprocket hints (NLE-style video clip).
-                const QColor cell = mixColor(body, ui::token("bg.window"), 0.32);
-                const double cellW = 62.0;
-                const int cells = std::max(1, static_cast<int>(std::ceil(content.width() / cellW)));
-                const double w = content.width() / cells;
-                for (int i = 0; i < cells; ++i) {
-                    const QRectF frame(content.left() + i * w + 2.0, content.top() + 3.0,
-                                       std::max(2.0, w - 4.0), content.height() - 6.0);
-                    p.setPen(QPen(mixColor(layer, ui::token("bg.window"), 0.45), 1.0));
-                    p.setBrush(cell);
-                    p.drawRoundedRect(frame, 2.0, 2.0);
-                }
-                p.setPen(Qt::NoPen);
-                p.setBrush(mixColor(layer, ui::token("text.primary"), 0.25));
-                for (double x = content.left() + 6.0; x < content.right() - 4.0; x += 10.0) {
-                    p.drawRect(QRectF(x, content.top() + 1.0, 4.0, 2.0));
-                    p.drawRect(QRectF(x, content.bottom() - 3.0, 4.0, 2.0));
-                }
-                break;
+    void paintClipContent(QPainter& p, const QRectF& content, QColor layer, QColor body,
+                          uint64_t clipId, TimelinePanel::ClipKind kind) {
+        if (content.width() < 4.0 || content.height() < 3.0) return;
+        const QColor pale = mixColor(layer, ui::token("text.primary"), 0.55);
+
+        // 1) Clip thumbnail (tiled filmstrip) as the base; neutral placeholder when absent.
+        const auto thumbIt = owner_->thumbnails_.find(clipId);
+        const QPixmap* thumb =
+            (thumbIt != owner_->thumbnails_.end() && !thumbIt->second.isNull())
+                ? &thumbIt->second
+                : nullptr;
+        if (thumb) {
+            const double th = content.height();
+            double tileW = (thumb->width() > 0 && thumb->height() > 0)
+                               ? th * static_cast<double>(thumb->width()) /
+                                     static_cast<double>(thumb->height())
+                               : th * 16.0 / 9.0;
+            tileW = std::clamp(tileW, 40.0, 112.0);
+            p.save();
+            p.setClipRect(content);
+            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            for (double x = content.left(); x < content.right(); x += tileW) {
+                const QRectF target(x, content.top(), tileW, th);
+                p.drawPixmap(target, *thumb, QRectF(thumb->rect()));
+                QColor sep = ui::token("bg.window");
+                sep.setAlpha(140);
+                p.setPen(QPen(sep, 1.0));
+                p.drawLine(QPointF(x, content.top()), QPointF(x, content.bottom()));
             }
-            case TimelinePanel::ClipKind::Audio: {
-                // Deterministic waveform silhouette.
-                const double mid = content.center().y();
-                const double maxAmp = content.height() * 0.42;
-                const double step = 3.0;
-                const double phase = static_cast<double>(seed % 997) * 0.013;
-                QPolygonF envelope;
-                envelope << QPointF(content.left(), mid);
-                for (double x = content.left(); x <= content.right() + step; x += step) {
-                    const double u = (x - content.left()) * 0.085 + phase;
-                    const double a = 0.16 + 0.84 * std::fabs(std::sin(u) * std::sin(u * 0.37 + 1.7));
-                    envelope << QPointF(x, mid - a * maxAmp);
-                }
-                for (double x = content.right(); x >= content.left() - step; x -= step) {
-                    const double u = (x - content.left()) * 0.085 + phase + 0.4;
-                    const double a = 0.16 + 0.84 * std::fabs(std::sin(u) * std::sin(u * 0.37 + 1.7));
-                    envelope << QPointF(x, mid + a * maxAmp);
-                }
-                QColor wave = pale;
-                wave.setAlpha(165);
-                p.setPen(Qt::NoPen);
-                p.setBrush(wave);
-                p.drawPolygon(envelope);
-                QColor midLine = ui::token("text.primary");
-                midLine.setAlpha(45);
-                p.setPen(QPen(midLine, 1.0));
-                p.drawLine(QPointF(content.left(), mid), QPointF(content.right(), mid));
-                break;
-            }
-            case TimelinePanel::ClipKind::Midi: {
-                // MIDI note blocks.
-                QColor note = pale;
-                note.setAlpha(195);
-                p.setPen(Qt::NoPen);
-                p.setBrush(note);
-                const double rowH = content.height() / 4.0;
-                int stepIdx = 0;
-                for (double x = content.left() + 4.0; x < content.right() - 8.0;
-                     x += 15.0, ++stepIdx) {
-                    const uint64_t h = (seed * 1315423911ULL) ^ (static_cast<uint64_t>(stepIdx) * 2654435761ULL);
-                    const int pitch = static_cast<int>((h >> 8) % 4);
-                    const double len = 7.0 + static_cast<double>((h >> 16) % 3) * 4.0;
-                    p.drawRoundedRect(QRectF(x, content.top() + 2.0 + pitch * rowH,
-                                             std::min(len, content.right() - x - 2.0),
-                                             std::max(2.5, rowH - 3.0)),
-                                      1.0, 1.0);
-                }
-                break;
-            }
-            case TimelinePanel::ClipKind::Generator:
-            default: {
-                // Soft diagonal bands for generators / stills.
+            p.restore();
+        } else {
+            p.save();
+            p.setClipRect(content);
+            const QColor cell = mixColor(body, ui::token("bg.window"), 0.24);
+            p.fillRect(content, cell);
+            if (kind == TimelinePanel::ClipKind::Generator) {
                 QColor stripe = pale;
-                stripe.setAlpha(38);
+                stripe.setAlpha(30);
                 p.setPen(QPen(stripe, 2.0));
                 for (double x = content.left() - content.height(); x < content.right();
-                     x += 14.0) {
-                    p.drawLine(QPointF(x, content.bottom()), QPointF(x + content.height(), content.top()));
+                     x += 14.0)
+                    p.drawLine(QPointF(x, content.bottom()),
+                               QPointF(x + content.height(), content.top()));
+            } else if (kind == TimelinePanel::ClipKind::Midi) {
+                QColor grid = ui::token("border");
+                grid.setAlpha(85);
+                p.setPen(QPen(grid, 1.0));
+                const int rows = std::max(2, static_cast<int>(content.height() / 9.0));
+                for (int r = 1; r < rows; ++r) {
+                    const double y = content.top() + content.height() * r / rows;
+                    p.drawLine(QPointF(content.left(), y), QPointF(content.right(), y));
                 }
-                break;
             }
+            p.restore();
+        }
+
+        // 2) Audio waveform overlay when the clip actually has audio.
+        const auto waveIt = owner_->waveforms_.find(clipId);
+        if (waveIt != owner_->waveforms_.end() && !waveIt->second.empty()) {
+            const auto& values = waveIt->second;
+            const double mid = content.center().y();
+            const double maxAmp = content.height() * 0.44;
+            const int n = static_cast<int>(values.size());
+            QPolygonF envelope;
+            envelope.reserve(static_cast<int>(n * 2 + 2));
+            envelope << QPointF(content.left(), mid);
+            for (int i = 0; i < n; ++i) {
+                const double x = content.left() + content.width() * (i + 0.5) / n;
+                const double a = std::clamp(static_cast<double>(values[static_cast<size_t>(i)]),
+                                            0.0, 1.0);
+                envelope << QPointF(x, mid - a * maxAmp);
+            }
+            for (int i = n - 1; i >= 0; --i) {
+                const double x = content.left() + content.width() * (i + 0.5) / n;
+                const double a = std::clamp(static_cast<double>(values[static_cast<size_t>(i)]),
+                                            0.0, 1.0);
+                envelope << QPointF(x, mid + a * maxAmp);
+            }
+            envelope << QPointF(content.right(), mid);
+            QColor wave = ui::token("text.primary");
+            wave.setAlpha(125);
+            p.save();
+            p.setClipRect(content);
+            p.setPen(Qt::NoPen);
+            p.setBrush(wave);
+            p.drawPolygon(envelope);
+            QColor midLine = ui::token("accent");
+            midLine.setAlpha(135);
+            p.setPen(QPen(midLine, 1.0));
+            p.drawLine(QPointF(content.left(), mid), QPointF(content.right(), mid));
+            p.restore();
+        }
+
+        // 3) MIDI overlay when the clip carries MIDI notes (actual note data).
+        const auto midiIt = owner_->midiOverlays_.find(clipId);
+        if (midiIt != owner_->midiOverlays_.end() && !midiIt->second.notes.empty()) {
+            const auto& overlay = midiIt->second;
+            const double lengthBeats =
+                std::max(0.25, static_cast<double>(overlay.lengthBeats));
+            int minPitch = 127, maxPitch = 0;
+            for (const core::MidiClipNote& note : overlay.notes) {
+                minPitch = std::min(minPitch, note.pitch);
+                maxPitch = std::max(maxPitch, note.pitch);
+            }
+            const double span = std::max(12.0, static_cast<double>(maxPitch - minPitch + 1));
+            const double rowH = content.height() / span;
+            const double noteH = std::clamp(rowH, 2.0, 5.5);
+            QColor noteFill = ui::token("accent");
+            noteFill.setAlpha(230);
+            QColor noteBorder = ui::token("bg.window");
+            noteBorder.setAlpha(190);
+            p.save();
+            p.setClipRect(content);
+            p.setPen(QPen(noteBorder, 0.8));
+            p.setBrush(noteFill);
+            for (const core::MidiClipNote& note : overlay.notes) {
+                const double x0 = content.left() +
+                                  std::clamp(static_cast<double>(note.start) / lengthBeats, 0.0,
+                                             1.0) *
+                                      content.width();
+                const double x1 = content.left() +
+                                  std::clamp(static_cast<double>(note.start + note.length) /
+                                                 lengthBeats,
+                                             0.0, 1.0) *
+                                      content.width();
+                const double w = std::max(2.0, x1 - x0 - 1.0);
+                double y = content.bottom() -
+                           (static_cast<double>(note.pitch - minPitch) + 1.0) * rowH;
+                y = std::clamp(y, content.top() + 0.5,
+                               std::max(content.top() + 0.5, content.bottom() - noteH - 0.5));
+                p.drawRoundedRect(QRectF(x0, y, w, noteH), 1.2, 1.2);
+            }
+            p.restore();
         }
     }
 
@@ -291,13 +339,13 @@ protected:
         } else {
             p.fillPath(path, body);
         }
-        // Content motif clipped to the block below the label strip.
+        // Thumbnail + optional audio waveform / MIDI overlays clipped to the block.
         const QRectF content(rect.left(), rect.top() + kLabelStripHeight, rect.width(),
                              std::max(0.0, rect.height() - kLabelStripHeight));
         if (!ghost && content.height() > 2.0) {
             p.save();
             p.setClipPath(path);
-            paintClipContent(p, rect, content, layer, body, kindFor(clipId), clipId);
+            paintClipContent(p, content, layer, body, clipId, kindFor(clipId));
             p.restore();
         }
         // Label strip.
@@ -1146,6 +1194,9 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
         scrollPx_ = next;
         if (canvas_) canvas_->update();
     });
+    waveformTimer_ = new QTimer(this);
+    waveformTimer_->setInterval(180);
+    connect(waveformTimer_, &QTimer::timeout, this, [this] { pollWaveforms(); });
     setContextMenuPolicy(Qt::NoContextMenu);
     updatePlayButton();
     updateToolButtons();
@@ -1304,6 +1355,43 @@ void TimelinePanel::updateToolButtons() {
     }
 }
 
+void TimelinePanel::setClipThumbnails(const std::map<uint64_t, QPixmap>& thumbnails) {
+    thumbnails_ = thumbnails;
+    if (canvas_) canvas_->update();
+}
+
+void TimelinePanel::pollWaveforms() {
+    bool pending = false;
+    bool changed = false;
+    for (const auto& [clipId, path] : audioPaths_) {
+        if (waveforms_.count(clipId)) continue;
+        int& attempts = waveformAttempts_[clipId];
+        if (attempts >= 80) continue;
+        ++attempts;
+        pending = true;
+        std::vector<float> peaks =
+            render::AudioEngine::instance().waveformPeaks(path, 160);
+        if (!peaks.empty()) {
+            waveforms_[clipId] = std::move(peaks);
+            changed = true;
+        }
+    }
+    if (changed && canvas_) canvas_->update();
+    if (waveformTimer_) {
+        bool stillPending = false;
+        for (const auto& [clipId, path] : audioPaths_) {
+            (void)path;
+            if (waveforms_.count(clipId)) continue;
+            const auto it = waveformAttempts_.find(clipId);
+            if (it != waveformAttempts_.end() && it->second >= 80) continue;
+            stillPending = true;
+            break;
+        }
+        if (stillPending && !waveformTimer_->isActive()) waveformTimer_->start();
+        else if (!stillPending) waveformTimer_->stop();
+    }
+}
+
 void TimelinePanel::setComposition(const core::Composition& composition) {
     rows_.clear();
     for (const core::Layer& layer : composition.layers) {
@@ -1319,10 +1407,12 @@ void TimelinePanel::setComposition(const core::Composition& composition) {
     bpm_ = composition.bpm > 1.0f ? composition.bpm : 120.0f;
     clipNames_.clear();
     clipKinds_.clear();
+    midiOverlays_.clear();
+    std::map<uint64_t, std::string> newAudioPaths;
     auto classify = [](const core::Clip& clip) {
         const std::string sourceId = clip.source.value("id", std::string());
-        if (clip.midi_clip.length_beats > 0.0f || sourceId == "rona_midi" ||
-            sourceId == "rona_midi_out")
+        if (sourceId == "rona_midi" || sourceId == "rona_midi_out" ||
+            !clip.midi_clip.notes.empty())
             return ClipKind::Midi;
         std::string path = core::clipSourceMediaFile(clip);
         if (path.empty()) path = clip.source.value("path", sourceId);
@@ -1340,23 +1430,44 @@ void TimelinePanel::setComposition(const core::Composition& composition) {
             return ClipKind::Video;
         return ClipKind::Generator;
     };
+    auto collect = [&](const core::Clip& clip) {
+        if (!clip.name.empty()) clipNames_.emplace(clip.id, clip.name);
+        clipKinds_.emplace(clip.id, classify(clip));
+        core::MidiClipData midi = clip.midi_clip;
+        if (midi.notes.empty() && clip.clip_graph) {
+            core::MidiClipData extracted;
+            if (core::clipGraphMidiData(clip, extracted) && !extracted.notes.empty())
+                midi = std::move(extracted);
+        }
+        if (!midi.notes.empty()) {
+            MidiOverlay overlay;
+            overlay.notes = std::move(midi.notes);
+            overlay.lengthBeats = midi.length_beats > 0.0f ? midi.length_beats : 4.0f;
+            midiOverlays_[clip.id] = std::move(overlay);
+        }
+        const std::string audioPath = core::clipPlaybackAudioFile(clip);
+        if (!audioPath.empty()) newAudioPaths[clip.id] = audioPath;
+    };
     for (const auto& [id, clip] : composition.clips) {
-        if (!clip.name.empty()) clipNames_[id] = clip.name;
-        clipKinds_[id] = classify(clip);
+        (void)id;
+        collect(clip);
     }
     for (const core::Layer& layer : composition.layers)
         for (const auto& slot : layer.clips)
-            if (slot) {
-                if (!slot->name.empty()) clipNames_.emplace(slot->id, slot->name);
-                clipKinds_.emplace(slot->id, classify(*slot));
-            }
+            if (slot) collect(*slot);
     for (const core::Deck& deck : composition.decks)
         for (const auto& col : deck.clips)
             for (const auto& slot : col)
-                if (slot) {
-                    if (!slot->name.empty()) clipNames_.emplace(slot->id, slot->name);
-                    clipKinds_.emplace(slot->id, classify(*slot));
-                }
+                if (slot) collect(*slot);
+    audioPaths_ = std::move(newAudioPaths);
+    for (auto it = waveforms_.begin(); it != waveforms_.end();) {
+        if (!audioPaths_.count(it->first)) it = waveforms_.erase(it);
+        else ++it;
+    }
+    for (auto it = waveformAttempts_.begin(); it != waveformAttempts_.end();) {
+        if (!audioPaths_.count(it->first)) it = waveformAttempts_.erase(it);
+        else ++it;
+    }
     selectedRow_ = std::clamp(selectedRow_, 0, std::max(0, static_cast<int>(rows_.size()) - 1));
     selectedIds_.erase(std::remove_if(selectedIds_.begin(), selectedIds_.end(),
                                       [this](uint64_t id) { return findPlacement(id) == nullptr; }),
@@ -1365,6 +1476,7 @@ void TimelinePanel::setComposition(const core::Composition& composition) {
         primarySelection_ = selectedIds_.empty() ? 0 : selectedIds_.front();
     updateToolButtons();
     updateScrollRange();
+    if (!audioPaths_.empty()) pollWaveforms();
     if (canvas_) canvas_->update();
     refreshCaption();
 }

@@ -18,6 +18,7 @@
 
 #include "rona/domain/audio_idle.h"
 #include "rona/domain/transport_clock.h"
+#include "media/audio_peaks.h"
 #include "media/audio_pcm.h"
 #include "media/audio_stretch.h"
 #include "media/audio_cache.h"
@@ -576,6 +577,8 @@ public:
         decoded_.erase(path);
         failed_.erase(path);
         empty_.erase(path);
+        peaks_.erase(path);
+        peaksWanted_.erase(path);
     }
 
     void clearCache() {
@@ -585,6 +588,9 @@ public:
         decoding_.clear();
         failed_.clear();
         queue_.clear();
+        peaksQueue_.clear();
+        peaksWanted_.clear();
+        peaks_.clear();
         warpQueue_.clear();
         queuedWarpKeys_.clear();
         warpInFlight_.clear();
@@ -751,9 +757,12 @@ private:
         std::unique_lock<std::mutex> lock(decodeMutex_);
         while (decodingRunning_) {
             decodeCv_.wait(lock, [this] {
-                return !queue_.empty() || !warpQueue_.empty() || !decodingRunning_;
+                return !queue_.empty() || !peaksQueue_.empty() || !warpQueue_.empty() ||
+                       !decodingRunning_;
             });
-            if (!decodingRunning_ && queue_.empty() && warpQueue_.empty()) break;
+            if (!decodingRunning_ && queue_.empty() && peaksQueue_.empty() &&
+                warpQueue_.empty())
+                break;
             if (!queue_.empty()) {
                 const std::string path = queue_.front();
                 queue_.pop_front();
@@ -776,12 +785,34 @@ private:
                     decoded_[path] = std::move(pcm);
                     failed_.erase(path);
                     empty_.erase(path);
+                    if (peaksWanted_.count(path) &&
+                        std::find(peaksQueue_.begin(), peaksQueue_.end(), path) ==
+                            peaksQueue_.end())
+                        peaksQueue_.push_back(path);
                 } else if (reason == "no audio track") {
                     // A genuinely silent file: do not retry every tick.
                     empty_.insert(path);
                 } else {
                     ++failed_[path];
                 }
+                continue;
+            }
+
+            if (!peaksQueue_.empty()) {
+                const std::string path = peaksQueue_.front();
+                peaksQueue_.pop_front();
+                std::shared_ptr<const media::PcmClip> pcm;
+                if (const auto it = decoded_.find(path); it != decoded_.end())
+                    pcm = it->second;
+                lock.unlock();
+                std::shared_ptr<media::AudioPeaks> peaks;
+                if (pcm) {
+                    media::AudioPeaks built = media::buildAudioPeaks(*pcm);
+                    if (built.valid())
+                        peaks = std::make_shared<media::AudioPeaks>(std::move(built));
+                }
+                lock.lock();
+                peaks_[path] = std::move(peaks);
                 continue;
             }
 
@@ -2018,6 +2049,9 @@ private:
     std::unordered_set<std::string> empty_;
     std::unordered_map<std::string, int> failed_; ///< failed decode attempts, capped at 2
     std::unordered_map<std::string, std::shared_ptr<const media::PcmClip>> decoded_;
+    std::deque<std::string> peaksQueue_;
+    std::unordered_set<std::string> peaksWanted_;
+    std::unordered_map<std::string, std::shared_ptr<const media::AudioPeaks>> peaks_;
     std::deque<WarpRequest> warpQueue_;
     std::unordered_set<uint64_t> queuedWarpKeys_;
     std::unordered_set<uint64_t> warpInFlight_;
@@ -2476,6 +2510,58 @@ double AudioEngine::takeMaxOffsetMs() {
     return engine().takeMaxOffsetMs();
 #else
     return 0.0;
+#endif
+}
+
+std::vector<float> AudioEngine::waveformPeaks(const std::string& path, int buckets) {
+    if (path.empty() || buckets <= 0) return {};
+#if defined(RONA_HAVE_OBS)
+    auto& e = engine();
+    std::shared_ptr<const media::AudioPeaks> peaks;
+    {
+        std::lock_guard<std::mutex> lock(e.decodeMutex_);
+        const auto found = e.peaks_.find(path);
+        if (found != e.peaks_.end()) {
+            peaks = found->second;
+        } else {
+            if (!e.empty_.count(path)) {
+                const auto failIt = e.failed_.find(path);
+                if (failIt == e.failed_.end() || failIt->second < 2) {
+                    e.peaksWanted_.insert(path);
+                    if (e.decoded_.count(path)) {
+                        if (std::find(e.peaksQueue_.begin(), e.peaksQueue_.end(), path) ==
+                            e.peaksQueue_.end())
+                            e.peaksQueue_.push_back(path);
+                    } else if (!e.decoding_.count(path) &&
+                               std::find(e.queue_.begin(), e.queue_.end(), path) ==
+                                   e.queue_.end()) {
+                        e.queue_.push_back(path);
+                        e.decoding_.insert(path);
+                    }
+                    e.decodeCv_.notify_one();
+                }
+            }
+            return {};
+        }
+    }
+    if (!peaks || !peaks->valid()) return {};
+    const int64_t blocks = peaks->blockCount();
+    std::vector<float> out(static_cast<size_t>(buckets), 0.0f);
+    for (int b = 0; b < buckets; ++b) {
+        const int64_t b0 = blocks * b / buckets;
+        int64_t b1 = blocks * (b + 1) / buckets;
+        if (b1 <= b0) b1 = std::min(blocks, b0 + 1);
+        float amp = 0.0f;
+        for (int64_t i = b0; i < b1; ++i) {
+            amp = std::max(
+                amp, std::max(std::fabs(peaks->min_values[static_cast<size_t>(i)]),
+                              std::fabs(peaks->max_values[static_cast<size_t>(i)])));
+        }
+        out[static_cast<size_t>(b)] = std::clamp(amp, 0.0f, 1.0f);
+    }
+    return out;
+#else
+    return {};
 #endif
 }
 

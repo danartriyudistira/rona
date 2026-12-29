@@ -1,11 +1,13 @@
 #pragma once
 
+#include <QPixmap>
 #include <QWidget>
 
 class QKeyEvent;
 class QLabel;
 class QPushButton;
 class QScrollBar;
+class QTimer;
 
 #include <cstdint>
 #include <functional>
@@ -13,6 +15,7 @@ class QScrollBar;
 #include <string>
 #include <vector>
 
+#include "nodes/modules/midi/midi_clip_data.h"
 #include "rona/domain/timeline.h"
 
 namespace rona::ui {
@@ -56,6 +59,8 @@ public:
 
     /// Snapshot of the composition timeline to display (called after load/save/edits).
     void setComposition(const core::Composition& composition);
+    /// Current grid thumbnails keyed by clip id (shown in clip blocks, FilmCraft-style).
+    void setClipThumbnails(const std::map<uint64_t, QPixmap>& thumbnails);
     void setPlayheadTick(int64_t tick);
     void setPlaying(bool playing);
     bool playing() const { return playing_; }
@@ -110,6 +115,11 @@ private:
         int64_t lengthTicks = 0;
     };
     enum class ClipKind { Generator, Video, Audio, Midi };
+    struct MidiOverlay {
+        std::vector<core::MidiClipNote> notes;
+        float lengthBeats = 4.0f;
+    };
+    void pollWaveforms();
 
     void beginScrubFromCanvas(int64_t tick);
     void continueScrubFromCanvas(int64_t tick);
@@ -146,6 +156,12 @@ private:
     std::vector<core::TimelineMarker> markers_;
     std::map<uint64_t, std::string> clipNames_;
     std::map<uint64_t, ClipKind> clipKinds_;
+    std::map<uint64_t, QPixmap> thumbnails_;
+    std::map<uint64_t, MidiOverlay> midiOverlays_;
+    std::map<uint64_t, std::string> audioPaths_;
+    std::map<uint64_t, std::vector<float>> waveforms_;
+    std::map<uint64_t, int> waveformAttempts_;
+    QTimer* waveformTimer_ = nullptr;
     core::TimelineLoop loop_;
     float bpm_ = 120.0f;
     int64_t playheadTick_ = 0;

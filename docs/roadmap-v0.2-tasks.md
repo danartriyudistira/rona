@@ -727,8 +727,10 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Timeline bergaya NLE/FilmCraft: timecode besar, tool Select/Razor/Snap/Loop/Marker, track
   header + badge AV, ruler dual + pin marker, clip berpita label dengan motif filmstrip/
   waveform/MIDI/generator, context menu, snap guide, zoom di cursor + scrollbar horizontal;
-  playhead diam saat Timeline stop. Belum: command registry UI+MCP, Add scene to timeline,
-  voice audio-block sync, rilis v0.3.0.
+  playhead diam saat Timeline stop. Preview blok clip kini memakai thumbnail asli clip
+  (filmstrip tile) + overlay waveform dari `AudioEngine::waveformPeaks()` untuk clip ber-audio
+  dan overlay note MIDI asli untuk clip ber-MIDI; klasifikasi MIDI palsu diperbaiki. Belum:
+  command registry UI+MCP, Add scene to timeline, voice audio-block sync, rilis v0.3.0.
 
 - **Freeze/Cook HAP Alpha (setelah v0.2.10, tanpa bump versi):** perbaikan cook tidak
   memiliki alpha/berlatar hitam. `NodeGraphFrameRenderer::render()` mempertahankan alpha;

@@ -223,6 +223,11 @@ public:
     /// frame steps), not a correction: the engine free-runs instead of yanking the read head.
     double takeMaxOffsetMs();
 
+    /// Non-blocking waveform overview for an audio file (normalized 0..1 amplitude per
+    /// bucket). Queues background decoding/peak building on first request and returns an
+    /// empty vector until the data is ready. Used by Timeline clip overlays.
+    std::vector<float> waveformPeaks(const std::string& path, int buckets);
+
     /// Drops decoded PCM. Called when the project changes so stale media cannot linger.
     void clearCache();
     /// Drops one cached decoded/direct PCM entry (e.g. a cooked audio sidecar about to be
