@@ -822,3 +822,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   di `PlacementRuntimeService creates lanes...`; suite **9539 assertions / 226 test cases**,
   `ctest` 2/2, `ci-local-macos.sh` 8/8 PASS.
 
+- **P2 lock UI + badge ownership (29 Des, di atas 0.2.10):** `LayerStrip` mendapat ikon
+  gembok clickable (`lockToggled`, region Lock) + badge ownership di area monitor (`TL`,
+  `OVR`, `LOCK`; warna dari token tema) yang di-refresh dari `TransportArbiter::owner()`;
+  context menu layer **Lock Layer (Timeline)**; command/MCP `timeline.layer.lock` (params
+  `layer`, `locked`). Audit trigger: `triggerCells` (Dashboard matrix) dan trigger cue di
+  Clip panel kini lewat `TransportArbiter::noteSessionLaunch` (locked layer ditolak);
+  `trigger()`, `launchColumn()`, MCP/OSC/keyboard sudah melalui arbiter. Suite
+  **9539 assertions / 226 test cases**, `ctest` 2/2, `ci-local-macos.sh` 8/8 PASS.
+

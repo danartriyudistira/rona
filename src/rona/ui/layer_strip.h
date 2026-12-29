@@ -31,6 +31,8 @@ public:
     int layer() const { return layer_; }
     void setModel(const core::Layer& layer, bool selected, bool active, bool anySolo);
     void setMonitorPixmap(const QPixmap& pixmap);
+    /// Transport ownership badge (Timeline/Override) and lock toggle shown on the strip.
+    void setTransportBadge(bool locked, const QString& badge, const QColor& badgeColor);
 
 signals:
     void selectRequested();
@@ -48,6 +50,7 @@ signals:
     void colorChanged(int color);
     void layerMenuRequested(const QPoint& globalPos);
     void syncToggled(bool on);
+    void lockToggled(bool locked);
     void gearClicked();
     void autopilotClicked();
     void transportPrevious();
@@ -79,6 +82,7 @@ private:
         Blend,
         Monitor,
         Sync,
+        Lock,
         Gear,
         Autopilot,
         Transport,
@@ -105,6 +109,9 @@ private:
     bool selected_ = false;
     bool active_ = false;
     bool anySolo_ = false;
+    bool locked_ = false;
+    QString ownerBadge_;
+    QColor ownerBadgeColor_;
     bool hover_ = false;
     Region pressed_ = Region::None;
     Region hovered_ = Region::None;

@@ -240,6 +240,9 @@ private:
     void renameLayerTo(int layer, const QString& name);
     void renameClipTo(int layer, int column, const QString& name);
     void showLayerMenu(int layer, const QPoint& globalPos);
+    /// Locks/unlocks a layer in the TransportArbiter (Timeline-owned override and Session
+    /// triggers on locked layers are rejected). UI badges refresh immediately.
+    void setLayerLocked(int layer, bool locked);
     void addLayer(int insertIndex = -1);
     void duplicateLayer(int layer);
     void removeLayer(int layer);

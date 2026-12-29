@@ -47,6 +47,7 @@ const QRect kTransportRect(300, 45, 89, 22);
 const QRect kTransitionRect(391, 0, 31, 44);
 const QRect kTransitionBlendRect(391, 45, 31, 22);
 const QRect kNameRect(0, 68, 143, 20);
+const QRect kLockRect(121, 68, 22, 20);
 const QRect kBusARect(145, 68, 20, 20);
 const QRect kBusBRect(167, 68, 19, 20);
 
@@ -164,6 +165,15 @@ void LayerStrip::setModel(const core::Layer& layer, bool selected, bool active, 
     update();
 }
 
+void LayerStrip::setTransportBadge(bool locked, const QString& badge,
+                                   const QColor& badgeColor) {
+    if (locked_ == locked && ownerBadge_ == badge && ownerBadgeColor_ == badgeColor) return;
+    locked_ = locked;
+    ownerBadge_ = badge;
+    ownerBadgeColor_ = badgeColor;
+    update();
+}
+
 void LayerStrip::setMonitorPixmap(const QPixmap& pixmap) {
     if (monitor_.cacheKey() == pixmap.cacheKey()) return;
     monitor_ = pixmap;
@@ -188,6 +198,7 @@ LayerStrip::Region LayerStrip::regionAt(const QPoint& point) const {
     if (kTransportRect.contains(point)) return Region::Transport;
     if (kTransitionRect.contains(point)) return Region::Transition;
     if (kTransitionBlendRect.contains(point)) return Region::TransitionBlend;
+    if (kLockRect.contains(point)) return Region::Lock;
     if (kNameRect.contains(point)) return point.x() < 14 ? Region::Color : Region::Name;
     if (kBusARect.contains(point)) return Region::BusA;
     if (kBusBRect.contains(point)) return Region::BusB;
@@ -202,6 +213,9 @@ QString LayerStrip::tooltipFor(Region region) const {
         case Region::Blend: return QStringLiteral("Layer blend mode");
         case Region::Monitor: return QStringLiteral("Layer monitor");
         case Region::Sync: return QStringLiteral("Sync layer to the transport");
+        case Region::Lock:
+            return locked_ ? QStringLiteral("Unlock layer (allow Session/Timeline triggers)")
+                           : QStringLiteral("Lock layer (reject Session triggers & Timeline override)");
         case Region::Gear: return QStringLiteral("Layer settings");
         case Region::Autopilot: return QStringLiteral("Autopilot");
         case Region::Transport: return QStringLiteral("Layer transport");
@@ -274,6 +288,24 @@ void LayerStrip::paintEvent(QPaintEvent*) {
                            kMonitorRect.y() + (kMonitorRect.height() - scaledMonitor_.height()) / 2,
                            scaledMonitor_);
     }
+    if (!ownerBadge_.isEmpty() || locked_) {
+        const QString badge = !ownerBadge_.isEmpty() ? ownerBadge_
+                                                      : QStringLiteral("LOCK");
+        QFont badgeFont = font;
+        badgeFont.setPixelSize(8);
+        badgeFont.setBold(true);
+        painter.setFont(badgeFont);
+        const QFontMetrics bfm(badgeFont);
+        const int bw = std::min(kMonitorRect.width() - 4, bfm.horizontalAdvance(badge) + 8);
+        const QRect badgeRect(kMonitorRect.left() + 3, kMonitorRect.top() + 3, bw, 12);
+        const QColor badgeColor = locked_ ? ui::themedColor("#FF9F0A") : ownerBadgeColor_;
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(tint(badgeColor.isValid() ? badgeColor : accent, 210));
+        painter.drawRoundedRect(badgeRect, 2.0, 2.0);
+        painter.setPen(QColor("#101012"));
+        painter.drawText(badgeRect, Qt::AlignCenter, badge);
+        painter.setFont(font);
+    }
 
     // Right block: sync / autopilot / transport.
     if (hovered_ == Region::Sync) painter.fillRect(kSyncRect, bg.lighter(112));
@@ -328,8 +360,37 @@ void LayerStrip::paintEvent(QPaintEvent*) {
     painter.setPen(selected_ ? token("text.onAccent") : token("text.primary"));
     const QString name = QString::fromStdString(model_.name);
     const QFontMetrics fm(font);
-    painter.drawText(kNameRect.adjusted(14, 0, -2, 0), Qt::AlignVCenter | Qt::AlignLeft,
-                     fm.elidedText(name, Qt::ElideRight, kNameRect.width() - 16));
+    const int nameRightReserve = kNameRect.right() - kLockRect.left() + 2;
+    painter.drawText(kNameRect.adjusted(14, 0, -nameRightReserve, 0),
+                     Qt::AlignVCenter | Qt::AlignLeft,
+                     fm.elidedText(name, Qt::ElideRight,
+                                   std::max(12, kNameRect.width() - 16 - nameRightReserve)));
+    // Lock toggle (padlock) at the right edge of the name bar.
+    {
+        const QColor lockColor =
+            locked_ ? ui::themedColor("#FF9F0A")
+                    : (hovered_ == Region::Lock ? token("text.primary") : token("text.dim"));
+        if (hovered_ == Region::Lock)
+            painter.fillRect(kLockRect, bg.lighter(118));
+        painter.setPen(QPen(lockColor, 1.4));
+        painter.setBrush(Qt::NoBrush);
+        const QPointF c = QRectF(kLockRect).center();
+        // Shackle
+        painter.drawArc(QRectF(c.x() - 3.5, c.y() - 6.0, 7.0, 8.0),
+                        locked_ ? 0 : 20 * 16, 180 * 16);
+        if (!locked_) {
+            painter.drawLine(QPointF(c.x() + 3.5, c.y() - 2.0),
+                             QPointF(c.x() + 3.5, c.y() - 5.0));
+        }
+        // Body
+        painter.setBrush(lockColor);
+        painter.setPen(Qt::NoPen);
+        painter.drawRoundedRect(QRectF(c.x() - 4.5, c.y() - 2.0, 9.0, 7.0), 1.2, 1.2);
+        if (locked_) {
+            painter.setBrush(bg);
+            painter.drawEllipse(QPointF(c.x(), c.y() + 1.0), 1.0, 1.0);
+        }
+    }
 
     painter.setPen(model_.crossfade == core::CrossfadeSide::A ? token("text.onAccent") : token("text.dim"));
     painter.drawText(kBusARect, Qt::AlignCenter, QStringLiteral("A"));
@@ -407,6 +468,7 @@ void LayerStrip::mouseReleaseEvent(QMouseEvent* event) {
         case Region::Solo: emit soloChanged(!model_.solo); break;
         case Region::Blend: openBlendMenu(); break;
         case Region::Sync: emit syncToggled(true); break;
+        case Region::Lock: emit lockToggled(!locked_); break;
         case Region::Gear: emit gearClicked(); break;
         case Region::Autopilot: emit autopilotClicked(); break;
         case Region::Transport: {

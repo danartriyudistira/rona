@@ -185,13 +185,21 @@ provider bisa ditambah modul baru tanpa mengubah Timeline; `midi.clip` + provide
 graph lulus test & smoke Windows/Mac.
 
 ### P2 sisa kecil — lock UI & badge ownership
-- [ ] Toggle lock layer di UI (panel/layer strip) yang memanggil
-      `TransportArbiter::setLocked(layerId, bool)`; status tersimpan di UI/komposisi jika
-      diperlukan; lock tetap menolak override saat Armed maupun Live.
-- [ ] Badge ownership per layer (`SessionLive/Timeline/SessionOverride/Locked`) di grid/
-      layer strip supaya perilaku Armed/Override transparan.
-- [ ] Audit semua jalur trigger (keyboard, MIDI, OSC, MCP, dashboard) agar lewat
-      `TransportArbiter` (tidak ada jalur langsung ke `mix_.layers`).
+- [x] Toggle lock layer di UI (panel/layer strip) yang memanggil
+      `TransportArbiter::setLocked(layerId, bool)`; **29 Des (Mac):** ikon gembok di name bar
+      `LayerStrip` (klik = lock/unlock, tooltip), item context menu layer
+      **Lock Layer (Timeline)**, dan command/MCP `timeline.layer.lock` (`layer`, `locked`).
+      Lock tetap menolak override saat Armed maupun Live.
+- [x] Badge ownership per layer (`SessionLive/Timeline/SessionOverride/Locked`) di grid/
+      layer strip supaya perilaku Armed/Override transparan. **29 Des (Mac):** badge pill di
+      area monitor layer strip (`TL` accent, `OVR`/`LOCK` amber; `SessionLive` tanpa badge),
+      di-refresh dari `TransportArbiter::owner()` pada `refreshGrid()`.
+- [x] Audit semua jalur trigger (keyboard, MIDI, OSC, MCP, dashboard) agar lewat
+      `TransportArbiter` (tidak ada jalur langsung ke `mix_.layers`). **29 Des (Mac):**
+      `trigger()`, `launchColumn()`, `DashboardMatrix` (`triggerCells`), dan trigger cue di
+      Intersect/Clip panel kini lewat `noteSessionLaunch`/`canLaunchColumn`; jalur MCP/OSC/
+      keyboard memakai `trigger()`/`launchColumn()` yang sama. Dashboard menolak target layer
+      locked tanpa menghentikan target lain.
 
 ### P3 polish multi-timeline
 - [ ] Simpan/restore posisi playhead per page di UI state (`MainWindow`/panel), tanpa

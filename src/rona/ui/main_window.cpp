@@ -6313,6 +6313,8 @@ LayerStrip* MainWindow::makeLayerStrip(int layer) {
     connect(strip, &LayerStrip::syncToggled, this, [this, layer](bool) {
         syncLayerToTransport(layer);
     });
+    connect(strip, &LayerStrip::lockToggled, this,
+            [this, layer](bool locked) { setLayerLocked(layer, locked); });
     connect(strip, &LayerStrip::gearClicked, this, [this, strip, layer] {
         showLayerMenu(layer, strip->mapToGlobal(QPoint(300, 22)));
     });
@@ -6787,6 +6789,14 @@ void MainWindow::showLayerMenu(int layer, const QPoint& globalPos) {
 
     QAction* rename = menu.addAction(QStringLiteral("Rename Layer..."));
     connect(rename, &QAction::triggered, this, [this, layer] { renameLayer(layer); });
+    if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+        const uint64_t layerId = comp_.layers[static_cast<size_t>(layer)].id;
+        QAction* lock = menu.addAction(QStringLiteral("Lock Layer (Timeline)"));
+        lock->setCheckable(true);
+        lock->setChecked(transportArbiter_.isLocked(layerId));
+        connect(lock, &QAction::triggered, this,
+                [this, layer](bool on) { setLayerLocked(layer, on); });
+    }
 
     QMenu* colours = menu.addMenu(QStringLiteral("Color"));
     for (int i = 0; i < 6; ++i) {
@@ -8023,6 +8033,9 @@ void MainWindow::refreshGrid() {
         bool stripSelected = false;
         bool stripActive = false;
         bool stripAnySolo = false;
+        bool stripLocked = false;
+        QString ownerBadge;
+        QColor ownerBadgeColor;
         QPixmap stripThumb;
     };
     struct HeaderSnapshot {
@@ -8048,6 +8061,12 @@ void MainWindow::refreshGrid() {
 
         if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
         if (errorColumn_.size() < comp_.layers.size()) errorColumn_.resize(comp_.layers.size());
+        {
+            std::vector<uint64_t> layerIds;
+            layerIds.reserve(comp_.layers.size());
+            for (const core::Layer& layer : comp_.layers) layerIds.push_back(layer.id);
+            transportArbiter_.configure(layerIds);
+        }
 
         layerSnapshots.resize(comp_.layers.size());
         for (size_t layer = 0; layer < comp_.layers.size(); ++layer) {
@@ -8094,6 +8113,24 @@ void MainWindow::refreshGrid() {
             ls.stripSelected = selectedLayer_ == static_cast<int>(layer);
             ls.stripActive = rt.active.has_value() || rt.placement_id != 0;
             ls.stripAnySolo = anySolo;
+            const uint64_t layerId = comp_.layers[layer].id;
+            ls.stripLocked = transportArbiter_.isLocked(layerId);
+            switch (transportArbiter_.owner(layerId)) {
+                case core::LayerOwner::Locked:
+                    ls.ownerBadge = QStringLiteral("LOCK");
+                    ls.ownerBadgeColor = ui::themedColor("#FF9F0A");
+                    break;
+                case core::LayerOwner::Timeline:
+                    ls.ownerBadge = QStringLiteral("TL");
+                    ls.ownerBadgeColor = ui::themedColor("#80FFD2");
+                    break;
+                case core::LayerOwner::SessionOverride:
+                    ls.ownerBadge = QStringLiteral("OVR");
+                    ls.ownerBadgeColor = ui::themedColor("#FF9F0A");
+                    break;
+                case core::LayerOwner::SessionLive:
+                default: break;
+            }
             if (const core::Clip* activeClip = render::activeClipFor(comp_, rt, layer)) {
                 const auto found = thumbs_.find(activeClip->id);
                 if (found != thumbs_.end()) ls.stripThumb = found->second;
@@ -8127,6 +8164,8 @@ void MainWindow::refreshGrid() {
             strips_[layer]->setModel(ls.strip, ls.stripSelected, ls.stripActive,
                                      ls.stripAnySolo);
             strips_[layer]->setMonitorPixmap(ls.stripThumb);
+            strips_[layer]->setTransportBadge(ls.stripLocked, ls.ownerBadge,
+                                              ls.ownerBadgeColor);
         }
     }
 
@@ -17240,6 +17279,34 @@ void MainWindow::registerTimelineCommands() {
     }
     {
         core::TimelineCommandSpec spec;
+        spec.id = "timeline.layer.lock";
+        spec.label = "Lock Layer";
+        spec.category = "transport";
+        spec.description =
+            "Lock or unlock a layer in the TransportArbiter (locked layers reject Session triggers and Timeline override)";
+        spec.params = {
+            cmdParam("layer", TimelineCommandParamType::Int, true, "0-based layer index"),
+            cmdParam("locked", TimelineCommandParamType::Bool, true, "true = lock, false = unlock")};
+        spec.handler = [this](const core::json& params) {
+            const int layer = static_cast<int>(jsonI64(params, "layer", -1));
+            const bool locked = jsonBool(params, "locked", false);
+            core::TimelineCommandResult result;
+            if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) {
+                result.ok = false;
+                result.error = "layer index out of range";
+                return result;
+            }
+            setLayerLocked(layer, locked);
+            result.ok = true;
+            const uint64_t layerId = comp_.layers[static_cast<size_t>(layer)].id;
+            result.data = {{"layer", layer},
+                           {"locked", transportArbiter_.isLocked(layerId)}};
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
         spec.id = "timeline.transport.seek";
         spec.label = "Timeline Seek";
         spec.category = "transport";
@@ -20699,6 +20766,17 @@ void MainWindow::buildMediaClipPanel(
         };
         strip->onTrigger = [this, layer, column, clipId, cueAt,
                             updateClipProps](int slot) {
+            if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+            const bool explicitOverride =
+                (QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier) != 0;
+            if (!transportArbiter_.noteSessionLaunch(
+                    comp_.layers[static_cast<size_t>(layer)].id, explicitOverride)) {
+                setStatusNotice(
+                    QStringLiteral("Layer %1 terkunci/dikuasai Timeline — trigger ditolak")
+                        .arg(layer + 1),
+                    3.0);
+                return;
+            }
             double seconds = 0.0;
             if (!cueAt(slot, seconds)) return;
             updateClipProps([seconds](core::Clip& c) {
@@ -24408,6 +24486,18 @@ void MainWindow::launchColumn(int column) {
     syncResolumeLink();
 }
 
+void MainWindow::setLayerLocked(int layer, bool locked) {
+    if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+    const uint64_t layerId = comp_.layers[static_cast<size_t>(layer)].id;
+    transportArbiter_.setLocked(layerId, locked);
+    refreshGrid();
+    refreshTimelinePanel();
+    setStatusNotice(locked ? QStringLiteral("Layer %1 locked (Session/Timeline override ditolak)")
+                                 .arg(layer + 1)
+                           : QStringLiteral("Layer %1 unlocked").arg(layer + 1),
+                    2.5);
+}
+
 void MainWindow::clearLayer(int layer) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
@@ -26280,6 +26370,14 @@ void MainWindow::triggerCells(const std::vector<core::DashboardMatrixTarget>& ta
         const int layerIndex = target.layer;
         const int columnIndex = target.column;
         if (layerIndex < 0 || layerIndex >= static_cast<int>(comp_.layers.size())) continue;
+        const uint64_t layerId = comp_.layers[static_cast<size_t>(layerIndex)].id;
+        if (!transportArbiter_.noteSessionLaunch(layerId, false)) {
+            if (transportArbiter_.isLocked(layerId))
+                setStatusNotice(QStringLiteral("Layer %1 terkunci — trigger Dashboard ditolak")
+                                    .arg(layerIndex + 1),
+                                3.0);
+            continue;
+        }
         auto& clips = comp_.layers[static_cast<size_t>(layerIndex)].clips;
         if (columnIndex < 0 || columnIndex >= static_cast<int>(clips.size())) continue;
         auto& rt = mix_.layers[static_cast<size_t>(layerIndex)];
