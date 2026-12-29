@@ -2688,6 +2688,9 @@ void MainWindow::buildUi() {
     editMenu->addSeparator();
     auto* settingsAction = editMenu->addAction(QStringLiteral("Settings..."));
     settingsAction->setObjectName(QStringLiteral("editSettingsAction"));
+    // macOS Qt normally relocates "Settings..."/"Preferences" into the application menu; keep
+    // it explicitly in Edit so Edit always shows Undo / Redo / Settings on every platform.
+    settingsAction->setMenuRole(QAction::NoRole);
     // QKeySequence::Preferences is populated on macOS (Cmd+,) but empty on Windows in Qt,
     // so keep an explicit Ctrl+, fallback to preserve the documented shortcut there.
     QKeySequence preferencesShortcut(QKeySequence::Preferences);
