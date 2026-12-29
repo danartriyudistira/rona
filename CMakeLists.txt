@@ -207,6 +207,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/rona/engine/layer_synth_engine.h
     src/rona/engine/audio_engine.cpp
     src/rona/engine/audio_engine.h
+    src/rona/engine/timeline_lanes.cpp
+    src/rona/engine/timeline_lanes.h
     src/rona/engine/media_source.cpp
     src/rona/engine/media_source.h
     src/rona/engine/html_server.cpp

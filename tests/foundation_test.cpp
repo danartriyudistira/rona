@@ -2367,6 +2367,75 @@ TEST_CASE("PlacementRuntimeService creates lanes once and seeks without retrigge
     service.reset();
 }
 
+TEST_CASE("PlacementRuntimeService feeds midi.clip lanes placement-local beats") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(1);
+    ensureLayerIds(comp);
+    const uint64_t layerId = comp.layers[0].id;
+    Clip midi;
+    midi.id = 30;
+    midi.name = "Midi Timeline";
+    midi.source = makePureMidiClipSource();
+    midi.midi_clip.length_beats = 4.0f;
+    midi.midi_clip.notes.push_back(MidiClipNote{60, 0.0, 1.0, 0.8f, 1.0f});
+    comp.clips[30] = midi;
+    comp.timeline.placements = {Placement{7, 30, layerId, 1920, 3840, 1920, false, "M"}};
+
+    PlacementRuntimeService service;
+    ClipLaneRegistry registry;
+    std::vector<double> beats;
+    int starts = 0;
+    int seeks = 0;
+    struct RecordingLane : ClipLane {
+        std::vector<double>* beats = nullptr;
+        int* starts = nullptr;
+        int* seeks = nullptr;
+        void start(const TransportContext& ctx) override {
+            (*starts)++;
+            beats->push_back(ctx.localBeat);
+        }
+        void seek(const TransportContext& ctx) override {
+            (*seeks)++;
+            beats->push_back(ctx.localBeat);
+        }
+    };
+    CHECK(registry.registerProvider(
+        "midi.clip", [&](const ClipRuntimePlan& plan, uint64_t) -> std::unique_ptr<ClipLane> {
+            CHECK(plan.hasMidi);
+            CHECK_FALSE(plan.hasAudio);
+            auto lane = std::make_unique<RecordingLane>();
+            lane->beats = &beats;
+            lane->starts = &starts;
+            lane->seeks = &seeks;
+            return lane;
+        }));
+
+    TimelinePlayback playback;
+    playback.configure(comp);
+    auto events = playback.seek(1920);
+    REQUIRE_FALSE(events.empty());
+    auto changes = service.apply(comp, events, PlaybackTick::fromPlayback(playback), &registry);
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].kind == PlacementRuntimeChange::Kind::Started);
+    CHECK(changes[0].plan.lanes.size() == 1);
+    CHECK(changes[0].plan.lanes[0].provider == "midi.clip");
+    CHECK(starts == 1);
+    CHECK(seeks == 0);
+    REQUIRE(beats.size() == 1);
+    CHECK(beats[0] == Catch::Approx(1.0));
+
+    events = playback.seek(3840);
+    REQUIRE_FALSE(events.empty());
+    changes = service.apply(comp, events, PlaybackTick::fromPlayback(playback), &registry);
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].kind == PlacementRuntimeChange::Kind::Seeked);
+    CHECK(starts == 1);
+    CHECK(seeks == 1);
+    REQUIRE(beats.size() == 2);
+    CHECK(beats[1] == Catch::Approx(2.0));
+    service.reset();
+}
+
 TEST_CASE("TimelineCommandRegistry validates typed params and dispatches") {
     TimelineCommandRegistry registry;
     TimelineCommandSpec invalid;

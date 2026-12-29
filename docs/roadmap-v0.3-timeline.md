@@ -732,6 +732,16 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   clip Session kini juga lewat command `timeline.clip.add` (bukan jalur langsung). Suite
   **9486 assertions / 224 test cases**, `ctest` 2/2, release smoke lulus.
 
+- **Provider `ClipLane` nyata di host (29 Des):** modul baru
+  `src/rona/engine/timeline_lanes.{h,cpp}` mendaftarkan provider `midi.clip` di
+  `clipLaneRegistry` host lewat `render::registerBuiltinTimelineLanes()` saat startup.
+  `MidiClipLane` memanggil `AudioEngine::seekLayerClipBeat(layer, ctx.localBeat)` pada
+  `Started`/`Seeked` sehingga playhead clip MIDI di Timeline (termasuk masuk tengah
+  placement/offset dan scrub) pindah posisi tanpa bump generation/rebuild track; lane
+  dipilih dari `ClipRuntimePlan.lanes` (tidak ada cabang tipe clip di host). Command
+  `timeline.lanes` melaporkan provider terdaftar + jumlah placement aktif. Test suite
+  **9505 assertions / 225 test cases**, `ctest` 2/2, release smoke lulus.
+
 - **Belum (lanjutan P1-P4):** provider `ClipLane` engine nyata di host (refactor
   `syncAudioEngine()`/`enforceUiTransport()`), bridge Node Editor ke command registry,
   multi-timeline page/tab, autosave/recovery Timeline khusus, dan finalisasi rilis v0.3.0.

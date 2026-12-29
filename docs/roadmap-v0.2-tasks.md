@@ -788,3 +788,10 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Right/Remove); badge pending switch di caption panel; rename/move tidak reset playhead;
   Add at Playhead/drop Session lewat command `timeline.clip.add`. Versi tetap 0.2.10;
   suite **9486 assertions / 224 test cases**, `ctest` 2/2, release smoke lulus.
+
+- **v0.3 Timeline provider lane nyata (29 Des, di atas 0.2.10):** modul
+  `rona/engine/timeline_lanes.{h,cpp}` + `registerBuiltinTimelineLanes()` mendaftarkan
+  provider `midi.clip` (`MidiClipLane` -> `AudioEngine::seekLayerClipBeat` pada
+  Started/Seeked, phase-lock ke `ctx.localBeat`), dipilih via `ClipRuntimePlan.lanes`;
+  command `timeline.lanes` untuk daftar provider/active placements. Versi tetap 0.2.10;
+  suite **9505 assertions / 225 test cases**, `ctest` 2/2, release smoke lulus.

@@ -136,6 +136,7 @@
 #include "rona/platform/perf_metrics.h"
 #include "rona/engine/composition_source.h"
 #include "rona/engine/audio_engine.h"
+#include "rona/engine/timeline_lanes.h"
 #include "rona/engine/html_server.h"
 #include "rona/engine/media_source.h"
 #include "nodes/runtime/node_graph_source.h"
@@ -2483,6 +2484,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     comp_.width = 1920;
     comp_.height = 1080;
     registerTimelineCommands();
+    render::registerBuiltinTimelineLanes(timelineLaneRegistry_);
 
     const int extraLayers = qEnvironmentVariableIntValue("RONA_LAYERS");
     while (extraLayers > 0 && static_cast<int>(comp_.layers.size()) < extraLayers) {
@@ -17350,6 +17352,25 @@ void MainWindow::registerTimelineCommands() {
             }
             addClipToTimeline(sessionLayer, sessionColumn, layerRow, tick);
             result.ok = true;
+            return result;
+        };
+        add(std::move(spec));
+    }
+
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.lanes";
+        spec.label = "Timeline Lane Providers";
+        spec.category = "transport";
+        spec.description = "List registered ClipLane providers and active placement count";
+        spec.handler = [this](const core::json&) {
+            core::TimelineCommandResult result;
+            result.ok = true;
+            core::json providers = core::json::array();
+            for (const std::string& provider : timelineLaneRegistry_.providers())
+                providers.push_back(provider);
+            result.data = {{"providers", providers},
+                           {"activePlacements", placementRuntime_.activeCount()}};
             return result;
         };
         add(std::move(spec));

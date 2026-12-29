@@ -37,7 +37,7 @@ Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push 
   Timeline lengkap dan disetujui.
 - UI Timeline tampil default (`kTimelineFeatureEnabled = true`), `RONA_TIMELINE_UI=0`
   menyembunyikannya. Jalankan build repo, bukan app v0.2.10 terinstal.
-- `rona-tests`: **9486 assertions / 224 test cases lulus**.
+- `rona-tests`: **9505 assertions / 225 test cases lulus**.
 - `ctest`: **2/2 lulus** (termasuk `framework-boundaries`).
 - Release smoke Windows + theme/update/cook smokes lulus.
 - Working tree bersih; file user-local tidak di-commit: `AGENTS.md`, `DESIGN.md`,
@@ -127,6 +127,15 @@ Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push 
 - `renameTimelinePage` + `timeline.page.rename`; context menu page tab (Rename/Duplicate/
   Move Left/Move Right/Remove), caption badge pending switch; Add at Playhead/drop kini
   lewat command `timeline.clip.add`.
+### Provider ClipLane nyata (commit terbaru)
+- `src/rona/engine/timeline_lanes.{h,cpp}`: `registerBuiltinTimelineLanes()` dipanggil di
+  constructor host setelah `registerTimelineCommands()`; provider `midi.clip` memanggil
+  `AudioEngine::seekLayerClipBeat(layer, ctx.localBeat)` pada Started/Seeked (tanpa bump
+  generation), jadi MIDI clip Timeline mengikuti posisi placement/seek/scrub.
+- Command `timeline.lanes` mengembalikan daftar provider + jumlah placement aktif; provider
+  lain (`media.video`, `media.audio`, `graph.*`, `generic.visual`) tinggal didaftarkan di
+  modul engine/nodes lewat `ClipLaneRegistry`.
+
 ### Dokumen riset/rencana
 - `docs/timeline-workflow-research.md` — riset lengkap 6 topik + prinsip modular Node
   Editor (`ClipRuntimePlan`, `ClipLane`, `TransportContext`, command registry), P0–P4,
@@ -141,7 +150,7 @@ Dari root repo (butuh Xcode CLT, Qt, OBS sudah di-bootstrap sesuai `docs/macos-p
 ```bash
 ./scripts/bootstrap-macos.sh          # sekali saja bila vendor belum ada
 ./scripts/build-macos.sh Release      # atau Debug; binary build/bin/rona*
-./scripts/test-macos.sh               # Catch2 tests (harus >= 9486 assertions / 224 cases)
+./scripts/test-macos.sh               # Catch2 tests (harus >= 9505 assertions / 225 cases)
 ctest --test-dir build --output-on-failure   # 2/2 termasuk framework-boundaries
 ./scripts/ci-local-macos.sh           # build + tests + semua smoke (OBS/theme/cook/update)
 ```
@@ -160,9 +169,9 @@ Checklist validasi khusus perubahan Windows terakhir di Mac:
 ## 5. Langkah berikutnya (urutan disarankan)
 
 1. **Lengkapi lane provider nyata di host** (paling relevan untuk "jangan hardcode"):
-   - Daftarkan `ClipLane` provider untuk provider key di `ClipRuntimePlan.lanes`
-     (`media.video`, `graph.visual`, `generic.visual`, `media.audio`, `graph.audio`,
-     `midi.clip`) di host/engine; saat ini `timelineLaneRegistry_` masih kosong.
+   - `midi.clip` sudah nyata (`timeline_lanes.cpp` -> `AudioEngine::seekLayerClipBeat`);
+     lanjutkan provider untuk `media.video`, `graph.visual`, `generic.visual`, `media.audio`,
+     `graph.audio` di layer engine/nodes.
    - Pindahkan cabang `MainWindow::syncAudioEngine()` / `enforceUiTransport()` ke provider
      lane bertahap tanpa mengubah perilaku seek/scrub/loop yang sudah lulus.
    - `PlacementRuntimeService` + `ClipRuntimePlan` sudah dipakai untuk transisi placement
