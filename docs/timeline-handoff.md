@@ -1,0 +1,178 @@
+# Handoff Mac — Pengembangan Timeline RONA
+
+Status akhir sesi Windows: 29 Des 2026. Dokumen ini untuk melanjutkan pekerjaan di Mac
+tanpa kehilangan konteks.
+
+## 1. Sinkronisasi repo di Mac
+
+`main` dan `macos` di origin berisi commit yang sama sampai handoff ini:
+
+```bash
+git fetch origin
+git checkout macos
+git pull --ff-only origin macos
+# atau jika working tree Mac bersih:
+# git reset --hard origin/macos
+```
+
+Commit penting terakhir di `origin/macos`:
+
+- `a25a772` — Timeline P2: soft transport focus + `TransportArbiter` (+ tombol Arm).
+- `dc84480` — Docs: catat implementasi P1.
+- `ff4a34f` — Timeline P1: seek tanpa retrigger, layer lock clip, `ClipRuntimePlan`.
+- `30c3c39` — Docs: integrasi modular Node Editor ke rencana workflow.
+- `e39a00d` — Docs: riset workflow & mitigasi Timeline.
+- `eaa8ee2` — UI Timeline gaya FilmCraft (timecode, tool Select/Razor/Snap/Loop, track
+  header, ruler, marker, context menu, scroll horizontal).
+- `7dc4b7a` — Preview blok clip: thumbnail asli + overlay waveform/MIDI.
+- `673ef62` — Panel editing M3/M4 + undo integration.
+- `45c1cc9` — `kTimelineFeatureEnabled = true` (trial) + dock di-raise saat startup.
+- `39680f4` — Docs set count setelah M2; `0e9b6eb` Freeze/Cook HAP Alpha.
+
+Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push bersama.
+
+## 2. Kondisi hasil terakhir (Windows)
+
+- Versi metadata tetap **0.2.10 beku** — jangan bump versi/tag/GitHub Release sampai
+  Timeline lengkap dan disetujui.
+- UI Timeline tampil default (`kTimelineFeatureEnabled = true`), `RONA_TIMELINE_UI=0`
+  menyembunyikannya. Jalankan build repo, bukan app v0.2.10 terinstal.
+- `rona-tests`: **9245 assertions / 219 test cases lulus**.
+- `ctest`: **2/2 lulus** (termasuk `framework-boundaries`).
+- Release smoke Windows + theme/update/cook smokes lulus.
+- Working tree bersih; file user-local tidak di-commit: `AGENTS.md`, `DESIGN.md`,
+  `Project/`, `media/audio/` (di Mac tetap biarkan untracked / sesuaikan lokal).
+
+## 3. Yang sudah diimplementasikan
+
+### Timeline M2/M3/M4
+- `TimelinePlayback` (SongClock + TimelinePlayer): play/pause/stop/seek/loop/override,
+  scrub (`beginScrub/scrubTo/endScrub`), event `Started/Stopped/Seeked/Looped` + `clipTick`.
+- Offset `offsetTick`/seek → `placement_clip_start_tick`, mapping `timelineTicksToSeconds`.
+- Boundary sample-accurate via `TransportScheduler` (`TimelineStart/TimelineStop`).
+- Loop-extend placement (`LayerRuntime.placement_loop`, `timelineEffectivePlayMode`).
+- Panel editing lengkap: multi-select, move horizontal, trim head/tail + loop-extend,
+  razor/split, duplicate, delete, nudge, snap, marker, loop region, undo 1 gestur = 1 step,
+  panel refresh setelah undo/redo.
+- Preview blok: thumbnail asli clip (tile filmstrip), overlay waveform dari
+  `AudioEngine::waveformPeaks()` (background decode/peaks cache), overlay note MIDI asli.
+- UI gaya FilmCraft: timecode besar, toolbar Select/Razor/Snap/Loop/Marker/Split/Dup/Del/
+  zoom/Add, track header + badge AV, ruler bar+detik, marker pin, loop bar, playhead
+  pentagon, context menu, snap guide, horizontal scrollbar, zoom di cursor.
+
+### P1 workflow (commit `ff4a34f`)
+- **Seek tanpa retrigger:** `TimelinePlaybackEvent::Kind::Seeked`; `TimelinePlayer::seek`
+  mengeluarkan `Started` hanya untuk placement baru, `Seeked` untuk placement yang tetap
+  aktif. Runtime: `LayerRuntime.placement_seek_serial`,
+  `AudioClipSpec.seekSerial` (AudioEngine seek voice/stretcher in-place),
+  `TransportRuntime.needTimelineSeek` untuk OBS native video (set_time +
+  pertahankan paused/playing), `VideoSync.timelineSeekSerial` untuk engine video.
+- **Layer lock:** `core::clipAllowedOnLayer()` (di `timeline.{h,cpp}`), validasi
+  `validateTimeline` menolak placement lintas layer; `addClipToTimeline`, drop Session,
+  Add at Playhead, `onTimelineEdit(Move)` dan drag panel dibatasi layer asal. Pool-only
+  clip tanpa slot masih fleksibel sampai di-assign.
+- **Modular capability:** `core::ClipRuntimePlan` di
+  `src/rona/domain/clip_runtime_plan.{h,cpp}` (capability visual/audio/midi/preview/
+  transport via adapter ClipGraph/NodeRegistry). Panel Timeline memakai plan ini untuk
+  preview, bukan deteksi ekstensi/source id lokal.
+
+### P2 workflow (commit `a25a772`)
+- `core::TransportArbiter` di `src/rona/domain/transport_arbiter.h` (headless, header-only):
+  `TransportFocus { SessionLive, TimelineArmed }`, `LayerOwner { SessionLive, Timeline,
+  SessionOverride, Locked }`, permission + transisi start/stop/seek, lock layer,
+  `canEditTimeline`.
+- UI: tombol **Arm** di toolbar Timeline + status Armed/Live di caption panel.
+- Semua jalur trigger Session (`trigger`, `launchColumn`, `triggerCells`) lewat arbiter:
+  saat Armed, layer Timeline-owned butuh **Alt+klik** untuk Override; locked selalu tolak.
+- Stop Timeline mempertahankan Session override yang sudah live; seek/scrub membersihkan
+  bookkeeping override; edit struktural Timeline saat playing ditolak dengan notice.
+
+### Dokumen riset/rencana
+- `docs/timeline-workflow-research.md` — riset lengkap 6 topik + prinsip modular Node
+  Editor (`ClipRuntimePlan`, `ClipLane`, `TransportContext`, command registry), P0–P4,
+  risiko, keputusan.
+- `docs/roadmap-v0.3-timeline.md` §14 — status implementasi.
+- `docs/roadmap-v0.2-tasks.md` — changelog kronologis + test count.
+
+## 4. Build & verifikasi di Mac
+
+Dari root repo (butuh Xcode CLT, Qt, OBS sudah di-bootstrap sesuai `docs/macos-port.md`):
+
+```bash
+./scripts/bootstrap-macos.sh          # sekali saja bila vendor belum ada
+./scripts/build-macos.sh Release      # atau Debug; binary build/bin/rona*
+./scripts/test-macos.sh               # Catch2 tests (harus >= 9245 assertions / 219 cases)
+ctest --test-dir build --output-on-failure   # 2/2 termasuk framework-boundaries
+./scripts/ci-local-macos.sh           # build + tests + semua smoke (OBS/theme/cook/update)
+```
+
+Checklist validasi khusus perubahan Windows terakhir di Mac:
+- **AudioEngine `seekSerial` / `waveformPeaks`:** uji scrub/seek Timeline pada media audio/video;
+  pastikan tidak retrigger/restart decoder dan waveform overlay muncul setelah decode.
+- **Video OBS native `needTimelineSeek`:** jalur ini memakai `obs_source_media_set_time`;
+  uji seek/scrub video non-engine di Timeline Mac.
+- **Video engine (`VideoSync.timelineSeekSerial`):** uji seek rona_media / ClipGraph video.
+- **TransportArbiter/Alt+klik:** Mac memakai `QGuiApplication::queryKeyboardModifiers()`,
+  Alt = Option; uji trigger cell/kolom Armed vs `Alt+klik` override.
+- **Layer lock:** drag clip Session ke layer lain harus ditolak di Mac juga.
+- **Smoke:** `RONA_TIMELINE_UI=0` menyembunyikan Timeline; default menampilkan dock Timeline.
+
+## 5. Langkah berikutnya (urutan disarankan)
+
+1. **Selesaikan P1 modular di Mac** (paling relevan untuk "jangan hardcode"):
+   - Pindahkan `MainWindow::syncAudioEngine()` / `enforceUiTransport()` /
+     `applyTimelineEventsLocked()` ke `PlacementRuntimeService` + `ClipLane` registry;
+     `ClipRuntimePlan` jadi satu-satunya jalur capability/preview/transport.
+   - Tambah lane provider untuk node graph visual/generator/MIDI/instrument/3D agar tipe
+     baru tidak perlu cabang di Timeline/MainWindow.
+   - Perluas `ClipRuntimePlan` dengan field preview/transport provider yang lengkap dan
+     test compiler per tipe clip.
+2. **CommandRegistry bersama** (P2/P4):
+   - Satu registry command id + label + shortcut + enabled + execute untuk UI/Node
+     Editor/MCP (pola FilmCraft "every action is a command").
+   - Aksi Timeline yang sudah ada (`timeline.place/move/trim/split/duplicate/delete/nudge/
+     seek/stop/play/page.*`) dipetakan ke registry; MCP server (`src/rona/platform/mcp_server.cpp`)
+     memanggil command yang sama.
+   - ClipGraph tetap source of truth edit clip; legacy `Clip` mirror.
+3. **P3 multi-timeline page/tab:**
+   - Model `TimelinePage` + `Composition.timelines`/`active_timeline_id`; serialisasi
+     additive format v3 (single-page tetap `timeline`); repair/migrasi load; test roundtrip.
+   - `TimelinePlayback`/`TimelinePlayer` + `pageId`/`PageSwitchEvent`; switch stopped dan
+     quantized di bar/loop boundary saat playing; override policy saat switch.
+   - UI tab strip (tambah/hapus/duplikat/rename/reorder), shortcut pindah page, simpan
+     posisi tab/playhead per page, undo entry membawa page id dan restore mengaktifkan page.
+4. **P4 polish & rilis:** migrasi tipe legacy ke ClipGraph/provider, dokumentasi user-guide,
+   performance/benchmark seek/scrub, acceptance v0.3.0, baru kemudian bump/rilis setelah
+   approval bersama. Jangan ubah versi 0.2.10 selama pengembangan.
+
+## 6. File sentuh utama
+
+- `src/rona/domain/timeline.{h,cpp}` — model/ticks/edit commands/layer ownership.
+- `src/rona/domain/timeline_playback.{h,cpp}` — SongClock, TimelinePlayer (events
+  `Started/Stopped/Seeked/Looped`, `clipTick`), TimelinePlayback transport.
+- `src/rona/domain/clip_runtime_plan.{h,cpp}` — compiler capability modular.
+- `src/rona/domain/transport_arbiter.h` — soft focus/arbiter headless.
+- `src/rona/engine/mix_state.h` — `LayerRuntime` placement fields (`placement_id`,
+  `placement_clip_start_tick`, `placement_seek_serial`, `placement_loop`).
+- `src/rona/engine/audio_engine.{h,cpp}` — `AudioClipSpec.seekSerial`,
+  `requestSeek`/voice seek, `waveformPeaks` + peaks cache.
+- `src/rona/ui/timeline_panel.{h,cpp}` — panel UI + preview/overlay/scrub/edit.
+- `src/rona/ui/main_window.{h,cpp}` — Timeline runtime bridge, arbiter integration,
+  thumbnail push, edit commands, undo.
+- `src/syntetika/core/transport_scheduler.h` — Timeline boundary events.
+- `tests/foundation_test.cpp` — test TimelinePlayback, scheduler, layer lock,
+  ClipRuntimePlan, TransportArbiter.
+- `docs/timeline-workflow-research.md`, `docs/roadmap-v0.3-timeline.md`,
+  `docs/roadmap-v0.2-tasks.md`.
+
+## 7. Aturan kerja yang harus dijaga
+
+- Jangan commit `AGENTS.md`, `DESIGN.md`, `Project/`, `media/audio/` (user-local).
+- `src/rona/domain` dan `src/syntetika` wajib bebas dependency UI/OBS/Qt
+  (`ctest -R framework-boundaries`); komentar di header domain jangan menyebut nama
+  kelas UI/forbidden dependency.
+- Semua warna UI lewat `token()/themedColor()/themedCss()`; ikuti `DESIGN.md`.
+- Satu gestur edit Timeline = satu undo step (`commitUndo(true)`).
+- Sebelum push: fetch/rebase karena tim Mac rutin push; push ke `main` dan `main:macos`
+  (atau merge `main` ke `macos`) agar dua branch sinkron.
+- Jangan bump `CMakeLists`/version/tag/GitHub Release sampai approval v0.3.0.
