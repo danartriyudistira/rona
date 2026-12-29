@@ -989,3 +989,26 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `comp_.dashboard` dan Dashboard dock tetap dipertahankan. Binding knob lama dan array
   `dashboardSliders_`/`dashboardLabels_` dibersihkan. Build, suite, `ctest` 2/2, release
   smoke lulus.
+
+- **Audit stabilitas & bugfix menyeluruh (30 Des, di atas 0.2.10):**
+  Timeline/playback: wrap loop memproses boundary tail dan timestamp stop di loop end,
+  page switch quantized di loop end tidak double-wrap, play ulang setelah akhir non-loop
+  restart dari 0, `advanceTo` unseeded tidak melompat ke 0, pending page switch tetap
+  mengikuti boundary meski melewati durasi non-loop, seek setelah override Session
+  memulai ulang lane, lookup placement lintas page, fallback offset tick 0.
+  Session/lock: kolom menghormati layer lock dan queue lama dibersihkan; LaunchColumn
+  memvalidasi target; autopilot bag tidak memilih clip aktif berulang.
+  Timeline edit: move/duplicate/apply menolak clip lintas layer dan repair membuang
+  placement yatim; next_id di-advance setelah split/duplicate/marker.
+  Audio/provider: offset Timeline memakai BPM terkini, hash scene menyertakan placementId,
+  state provider diamankan mutex, dead fields di `TimelineLaneState`/lane dibersihkan,
+  restore undo tidak meninggalkan placement yatim, clear/eject/clear-all melepas lane.
+  UI: reorder tab multi-panel memakai langkah adjacent (QMainWindow bookkeeping benar),
+  PNG thumbnail basi dihapus saat capture baru, inspector & Timeline ikut update untuk
+  thumbnail baru/custom, ClipCell Piano hanya release jika trigger benar-benar ditekan,
+  waveform cache diinvalidasi saat path audio berubah, caption beat update, clipping
+  rounded clip dipertahankan, cache resolume token custom theme di-rebind, hash dock
+  header per-window, reset project me-refresh Timeline. Ditambah 5 regression test
+  (`247 test cases`, `16977 assertions`). Build/link, suite, `ctest` 2/2, release smoke
+  lulus. (Catatan: copy staging build sempat tertutup proses `rona-stage-mapping.exe`
+  milik worktree lain; link `rona.exe` sukses dan smoke lulus.)

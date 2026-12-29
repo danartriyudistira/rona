@@ -1,4 +1,5 @@
 #include "rona/engine/audio_engine.h"
+#include "rona/domain/timeline.h"
 
 #include <algorithm>
 #include <atomic>
@@ -2397,35 +2398,43 @@ float AudioEngine::fftGain() const {
 }
 
 void AudioEngine::setScene(std::vector<AudioClipSpec> clips, float master) {
-    timelineSceneDirty_ = false;
-    for (AudioClipSpec& spec : clips) {
-        if (spec.timelinePlacementId == 0) continue;
-        const auto it = timelineClipStates_.find(spec.timelinePlacementId);
-        if (it == timelineClipStates_.end() || it->second.clipId != spec.clipId) continue;
-        const TimelineClipState& state = it->second;
-        spec.seekSerial = state.seekSerial;
-        if (state.placementLoop)
-            spec.clockMode = static_cast<int>(syntetika::core::ClockMode::Loop);
-        if (state.offsetSeconds <= 0.0) continue;
-        if (spec.directPcm) {
-            spec.position += state.offsetSeconds;
-        } else if (spec.warpEnabled && spec.timelineSourceStart >= 0.0 &&
-                   spec.warpMarkers.size() >= 2) {
-            const double limit = spec.timelineSourceDuration > 0.0
-                                     ? spec.timelineSourceDuration
-                                     : spec.timelineSourceStart;
-            const double sourceStart = std::clamp(spec.timelineSourceStart + state.offsetSeconds,
-                                                  0.0, std::max(0.0, limit));
-            const double cacheStart = core::audioWarpCacheSecondsAtSource(
-                spec.warpMarkers, spec.warpPlayStart, spec.warpPlayEnd, spec.projectBpm,
-                sourceStart, 48000.0);
-            const double maxPos = spec.out > 0.0 ? spec.out : std::max(0.0, spec.out);
-            spec.position = std::clamp(cacheStart, 0.0, maxPos);
-        } else {
-            const double maxPos =
-                spec.out > 0.0 ? spec.out : std::max(spec.in, spec.timelineSourceDuration);
-            spec.position = std::clamp(spec.position + state.offsetSeconds, spec.in,
-                                       std::max(spec.in, maxPos));
+    {
+        std::lock_guard<std::mutex> lock(timelineStateMutex_);
+        timelineSceneDirty_ = false;
+        const double bpm = timelineBpm_ > 1.0 ? timelineBpm_ : 120.0;
+        for (AudioClipSpec& spec : clips) {
+            if (spec.timelinePlacementId == 0) continue;
+            const auto it = timelineClipStates_.find(spec.timelinePlacementId);
+            if (it == timelineClipStates_.end() || it->second.clipId != spec.clipId) continue;
+            const TimelineClipState& state = it->second;
+            spec.seekSerial = state.seekSerial;
+            if (state.placementLoop)
+                spec.clockMode = static_cast<int>(syntetika::core::ClockMode::Loop);
+            if (state.clipStartTick <= 0) continue;
+            const double offsetSeconds =
+                core::timelineTicksToSeconds(state.clipStartTick, bpm);
+            if (offsetSeconds <= 0.0) continue;
+            if (spec.directPcm) {
+                spec.position += offsetSeconds;
+            } else if (spec.warpEnabled && spec.timelineSourceStart >= 0.0 &&
+                       spec.warpMarkers.size() >= 2) {
+                double sourceStart = spec.timelineSourceStart + offsetSeconds;
+                if (spec.timelineSourceDuration > 0.0) {
+                    sourceStart = std::clamp(sourceStart, 0.0, spec.timelineSourceDuration);
+                } else {
+                    sourceStart = std::max(0.0, sourceStart);
+                }
+                const double cacheStart = core::audioWarpCacheSecondsAtSource(
+                    spec.warpMarkers, spec.warpPlayStart, spec.warpPlayEnd, spec.projectBpm,
+                    sourceStart, 48000.0);
+                spec.position = spec.out > 0.0 ? std::clamp(cacheStart, 0.0, spec.out)
+                                               : std::max(0.0, cacheStart);
+            } else {
+                const double maxPos =
+                    spec.out > 0.0 ? spec.out : std::max(spec.in, spec.timelineSourceDuration);
+                spec.position = std::clamp(spec.position + offsetSeconds, spec.in,
+                                           std::max(spec.in, maxPos));
+            }
         }
     }
 #if defined(RONA_HAVE_OBS)
@@ -2437,9 +2446,10 @@ void AudioEngine::setScene(std::vector<AudioClipSpec> clips, float master) {
 }
 
 void AudioEngine::setTimelineClipState(uint64_t placementId, uint64_t clipId,
-                                       double clipOffsetSeconds, bool placementLoop,
+                                       int64_t clipStartTick, bool placementLoop,
                                        int64_t seekSerial, bool active) {
     if (placementId == 0 || clipId == 0) return;
+    std::lock_guard<std::mutex> lock(timelineStateMutex_);
     if (!active) {
         const auto it = timelineClipStates_.find(placementId);
         if (it != timelineClipStates_.end() && it->second.clipId == clipId) {
@@ -2451,20 +2461,30 @@ void AudioEngine::setTimelineClipState(uint64_t placementId, uint64_t clipId,
     }
     TimelineClipState& state = timelineClipStates_[placementId];
     if (state.active && state.clipId == clipId &&
-        state.offsetSeconds == clipOffsetSeconds && state.placementLoop == placementLoop &&
+        state.clipStartTick == clipStartTick && state.placementLoop == placementLoop &&
         state.seekSerial == seekSerial)
         return;
-    state = TimelineClipState{clipId, clipOffsetSeconds, placementLoop, seekSerial, true};
+    state = TimelineClipState{clipId, clipStartTick, placementLoop, seekSerial, true};
     timelineSceneDirty_ = true;
 }
 
+void AudioEngine::setTimelineTempo(double bpm) {
+    if (!(bpm > 0.0) || !std::isfinite(bpm)) return;
+    std::lock_guard<std::mutex> lock(timelineStateMutex_);
+    if (std::fabs(timelineBpm_ - bpm) <= 1e-9) return;
+    timelineBpm_ = bpm;
+    if (!timelineClipStates_.empty()) timelineSceneDirty_ = true;
+}
+
 bool AudioEngine::takeTimelineSceneDirty() {
+    std::lock_guard<std::mutex> lock(timelineStateMutex_);
     const bool dirty = timelineSceneDirty_;
     timelineSceneDirty_ = false;
     return dirty;
 }
 
 void AudioEngine::clearTimelineClipStates() {
+    std::lock_guard<std::mutex> lock(timelineStateMutex_);
     timelineClipStates_.clear();
     timelineSceneDirty_ = false;
 }

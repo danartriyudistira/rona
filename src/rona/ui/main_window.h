@@ -675,6 +675,7 @@ private:
     DockDropPreview* dockDropPreview_ = nullptr;
     DockDragGhost* dockDragGhost_ = nullptr;
     QTimer* dockHeaderTimer_ = nullptr;
+    uint64_t dockHeaderTopologyHash_ = 0;
     /// Composition tab: the project canvas (its size is the output frame).
     QSpinBox* canvasWidth_ = nullptr;
     QSpinBox* canvasHeight_ = nullptr;

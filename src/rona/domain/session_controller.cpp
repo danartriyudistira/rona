@@ -150,12 +150,15 @@ void SessionController::stopLayerInternal(int layer, double beat, SessionEventTy
     updateQueuedColumnIndicator();
 }
 
-void SessionController::applyColumnImmediate(int column, double beat) {
+void SessionController::applyColumnImmediate(int column, double beat,
+                                             const std::function<bool(int)>& allowLayer) {
     for (int l = 0; l < layerCount(); ++l) {
         SessionLayerState& state = states_[static_cast<size_t>(l)];
         const SessionLayerConfig& layer = layers_[static_cast<size_t>(l)];
         state.queuedColumn.reset();
         state.queuedClear = false;
+        state.queuedTrigger = false;
+        if (allowLayer && !allowLayer(l)) continue;
         if (layer.ignoreColumn == 1) continue;
         const SessionCellInfo cell = cellAt(l, column);
         if (cell.hasClip) {
@@ -197,21 +200,25 @@ void SessionController::applyTriggerNow(int layer, int column, double beat) {
     activateLayer(layer, column, cell.clipId, beat);
 }
 
-void SessionController::launchColumn(int column, double nowBeat) {
+void SessionController::launchColumn(int column, double nowBeat,
+                                     const std::function<bool(int)>& allowLayer) {
     if (column < 0 || layerCount() == 0) return;
     if (quantise_ == LaunchQuantise::Off) {
-        applyColumnImmediate(column, nowBeat);
+        applyColumnImmediate(column, nowBeat, allowLayer);
         return;
     }
     const double boundary = next_launch_beat(nowBeat, quantise_, beatsPerBar_);
     for (int l = 0; l < layerCount(); ++l) {
         SessionLayerConfig& layer = layers_[static_cast<size_t>(l)];
         SessionLayerState& state = states_[static_cast<size_t>(l)];
-        if (layer.ignoreColumn == 1) {
-            state.queuedColumn.reset();
-            state.queuedClear = false;
-            continue;
-        }
+        // A new column launch supersedes any previous queued command on every layer,
+        // including layers excluded by lock/focus or per-cell ignore-column rules.
+        state.queuedColumn.reset();
+        state.queuedClear = false;
+        state.queuedTrigger = false;
+        state.queuedBeat = 0.0;
+        if (allowLayer && !allowLayer(l)) continue;
+        if (layer.ignoreColumn == 1) continue;
         const SessionCellInfo cell = cellAt(l, column);
         if (cell.hasClip) {
             if (!columnTriggerApplies(layer.ignoreColumn, cell.ignoreColumn)) continue;
@@ -357,7 +364,9 @@ void SessionController::advanceAutopilot(int layer, double nowBeat, double nowSe
             bag.erase(std::remove(bag.begin(), bag.end(), static_cast<int>(active)), bag.end());
             if (bag.empty()) {
                 bag.clear();
-                for (size_t i : occupied) bag.push_back(static_cast<int>(i));
+                for (size_t i : occupied) {
+                    if (i != active || occupied.size() == 1) bag.push_back(static_cast<int>(i));
+                }
             }
             if (!bag.empty()) {
                 const size_t pick =
@@ -384,10 +393,6 @@ void SessionController::advanceAutopilot(int layer, double nowBeat, double nowSe
         }
     } else {
         target = autopilot_column(has, active, mode, random01());
-        if (!target && currentCell.autopilotLoop) {
-            if (mode == Autopilot::First) target = occupied.back();
-            else if (mode == Autopilot::Last) target = occupied.front();
-        }
     }
     if (target && (*target >= cells.size() || !cells[*target].hasClip)) target.reset();
     if (!target) {
@@ -404,9 +409,11 @@ bool SessionController::applyTransportEvent(SessionBoundaryKind kind, int layer,
                                             double atBeat, double nowSeconds) {
     if (nowSeconds >= 0.0) nowSeconds_ = nowSeconds;
     if (kind == SessionBoundaryKind::LaunchColumn) {
-        if (target < 0 || target >= static_cast<int>(layers_[0].cells.size()) + 1) {
-            // applyColumnImmediate tolerates unknown columns (empty slot = eject).
-        }
+        if (layerCount() == 0 || target < 0) return false;
+        int maxColumns = 0;
+        for (const SessionLayerConfig& layer : layers_)
+            maxColumns = std::max(maxColumns, static_cast<int>(layer.cells.size()));
+        if (maxColumns == 0 || target >= maxColumns) return false;
         applyColumnImmediate(target, atBeat);
         return true;
     }

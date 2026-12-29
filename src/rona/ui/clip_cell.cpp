@@ -284,10 +284,14 @@ void ClipCell::mousePressEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton) return;
     pressed_ = true;
     suppressClick_ = false;
+    triggerHeld_ = false;
     pressPos_ = event->pos();
     const Region region = regionAt(event->pos());
     dragReady_ = hasClip_ && layer_ >= 0 && column_ >= 0 && region == Region::Title;
-    if (region == Region::Thumbnail) emit triggerPressed();
+    if (region == Region::Thumbnail) {
+        triggerHeld_ = true;
+        emit triggerPressed();
+    }
 }
 
 void ClipCell::mouseMoveEvent(QMouseEvent* event) {
@@ -319,13 +323,19 @@ void ClipCell::mouseReleaseEvent(QMouseEvent* event) {
         suppressClick_ = false;
         pressed_ = false;
         dragReady_ = false;
-        emit triggerReleased();
+        if (triggerHeld_) {
+            triggerHeld_ = false;
+            emit triggerReleased();
+        }
         return;
     }
     const bool wasPressed = pressed_;
     pressed_ = false;
     dragReady_ = false;
-    emit triggerReleased();
+    if (triggerHeld_) {
+        triggerHeld_ = false;
+        emit triggerReleased();
+    }
     if (!wasPressed || !rect().contains(event->pos())) return;
     switch (regionAt(event->pos())) {
         case Region::Thumbnail:
@@ -361,7 +371,10 @@ void ClipCell::leaveEvent(QEvent* event) {
     hover_ = false;
     if (pressed_) {
         pressed_ = false;
-        emit triggerReleased();
+        if (triggerHeld_) {
+            triggerHeld_ = false;
+            emit triggerReleased();
+        }
     }
     update();
     QWidget::leaveEvent(event);
@@ -377,12 +390,6 @@ void ClipCell::startRename() {
     nameEdit_->raise();
     nameEdit_->setFocus();
     nameEdit_->selectAll();
-}
-
-void ClipCell::finishRename() {
-    if (!renaming_) return;
-    renaming_ = false;
-    nameEdit_->hide();
 }
 
 bool ClipCell::eventFilter(QObject* watched, QEvent* event) {

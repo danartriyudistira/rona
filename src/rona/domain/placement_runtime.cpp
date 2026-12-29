@@ -18,9 +18,31 @@ int resolveLayerIndex(const Composition& composition, const TimelinePlaybackEven
     return -1;
 }
 
-const Placement* findPlacement(const Composition& composition, uint64_t placementId) {
-    for (const Placement& placement : composition.timeline.placements)
+const Placement* findPlacementInTimeline(const Timeline& timeline, uint64_t placementId) {
+    for (const Placement& placement : timeline.placements)
         if (placement.id == placementId) return &placement;
+    return nullptr;
+}
+
+const Placement* findPlacement(const Composition& composition, uint64_t pageId,
+                               uint64_t placementId) {
+    // Match the page that owns the event first; a page switch can deliver old-page tail
+    // and new-page start events in the same batch before the composition mirror moves.
+    if (pageId != 0) {
+        for (const TimelinePage& page : composition.timeline_pages) {
+            if (page.id != pageId) continue;
+            if (const Placement* found = findPlacementInTimeline(page.timeline, placementId))
+                return found;
+            break;
+        }
+    }
+    if (const Placement* found = findPlacementInTimeline(composition.timeline, placementId))
+        return found;
+    for (const TimelinePage& page : composition.timeline_pages) {
+        if (page.id == pageId) continue;
+        if (const Placement* found = findPlacementInTimeline(page.timeline, placementId))
+            return found;
+    }
     return nullptr;
 }
 
@@ -163,7 +185,16 @@ std::vector<PlacementRuntimeChange> PlacementRuntimeService::apply(
         const int layerIndex = resolveLayerIndex(composition, event);
         if (layerIndex < 0) continue;
 
-        if (event.kind == TimelinePlaybackEvent::Kind::Started) {
+        bool startAsNew = event.kind == TimelinePlaybackEvent::Kind::Started;
+        if (event.kind == TimelinePlaybackEvent::Kind::Seeked) {
+            // A Session override released the runtime lane while the Timeline player kept
+            // this placement active. On seek back into it, recreate the lanes and report
+            // Started so the host reclaims the layer.
+            const auto current = active_.find(event.layerId);
+            if (current == active_.end() || current->second.placementId != event.placementId)
+                startAsNew = true;
+        }
+        if (startAsNew) {
             // A manual Session launch owns an overridden layer until its next boundary.
             if (layerOverridden && layerOverridden(event.layerId)) continue;
 
@@ -179,9 +210,10 @@ std::vector<PlacementRuntimeChange> PlacementRuntimeService::apply(
             active.layerId = event.layerId;
             active.layerIndex = layerIndex;
             active.instanceKey = placementInstanceKey(event.placementId);
-            const Placement* placement = findPlacement(composition, event.placementId);
+            const Placement* placement =
+                findPlacement(composition, playback.pageId, event.placementId);
             int64_t clipStartTick = event.clipTick;
-            if (clipStartTick == 0 && event.tick != 0 && placement) {
+            if (clipStartTick == 0 && placement) {
                 clipStartTick = placement->offsetTick +
                                 std::max<int64_t>(0, event.tick - placement->startTick);
             }
@@ -230,11 +262,12 @@ std::vector<PlacementRuntimeChange> PlacementRuntimeService::apply(
             auto it = active_.find(event.layerId);
             if (it == active_.end() || it->second.placementId != event.placementId) continue;
             ActivePlacement& active = it->second;
-            const Placement* placement = findPlacement(composition, event.placementId);
+            const Placement* placement =
+                findPlacement(composition, playback.pageId, event.placementId);
             int64_t clipStartTick = event.clipTick;
             bool placementLoop = active.placementLoop;
             if (placement) {
-                if (clipStartTick == 0 && event.tick != 0)
+                if (clipStartTick == 0)
                     clipStartTick = placement->offsetTick +
                                     std::max<int64_t>(0, event.tick - placement->startTick);
                 placementLoop = placement->loop;

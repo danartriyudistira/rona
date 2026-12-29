@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -205,8 +206,11 @@ public:
     /// active placement's clip offset, loop mode and seek serial per layer; setScene()
     /// applies those values to matching AudioClipSpecs so the host does not read
     /// placement bookkeeping from LayerRuntime.
-    void setTimelineClipState(uint64_t placementId, uint64_t clipId, double clipOffsetSeconds,
+    void setTimelineClipState(uint64_t placementId, uint64_t clipId, int64_t clipStartTick,
                               bool placementLoop, int64_t seekSerial, bool active);
+    /// Current project BPM used to convert provider clipStartTick values into placement
+    /// seconds; changing it while Timeline states exist republishes the scene.
+    void setTimelineTempo(double bpm);
     /// True when provider state changed since the last setScene(); host republishes its
     /// base specs (e.g. after an in-place Timeline seek) so existing voices seek.
     bool takeTimelineSceneDirty();
@@ -280,12 +284,14 @@ private:
 
     struct TimelineClipState {
         uint64_t clipId = 0;
-        double offsetSeconds = 0.0;
+        int64_t clipStartTick = 0;
         bool placementLoop = false;
         int64_t seekSerial = 0;
         bool active = false;
     };
+    mutable std::mutex timelineStateMutex_;
     std::unordered_map<uint64_t, TimelineClipState> timelineClipStates_;
+    double timelineBpm_ = 120.0;
     bool timelineSceneDirty_ = false;
 };
 

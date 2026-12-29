@@ -21,86 +21,53 @@ std::unordered_map<uint64_t, TimelineLaneState>& laneStates() {
 }
 
 /// One provider lane for every ClipRuntimePlan lane. Providers own the Timeline transport
-/// state for their layer and push Timeline actions (offset, loop, seek serial) into the
+/// state for their placement and push Timeline actions (offset/loop/seek serial) into the
 /// AudioEngine; MIDI providers additionally seek the layer's MIDI voice directly.
 class TimelineTransportLane final : public core::ClipLane {
 public:
-    TimelineTransportLane(std::string provider, std::string capability, bool midiSeek)
-        : provider_(std::move(provider)), capability_(std::move(capability)), midiSeek_(midiSeek) {}
+    explicit TimelineTransportLane(bool midiSeek) : midiSeek_(midiSeek) {}
 
     void start(const core::TransportContext& ctx) override {
         ctx_ = ctx;
         active_ = true;
-        playing_ = ctx.playing;
-        paused_ = ctx.paused;
         placementLoop_ = ctx.placementLoop;
         publishState();
-        if (midiSeek_)
-            seekMidi(ctx);
+        if (midiSeek_) seekMidi(ctx);
         pushAudioState();
     }
 
     void seek(const core::TransportContext& ctx) override {
         ctx_ = ctx;
-        playing_ = ctx.playing;
-        paused_ = ctx.paused;
         placementLoop_ = ctx.placementLoop;
         publishState();
-        if (midiSeek_)
-            seekMidi(ctx);
+        if (midiSeek_) seekMidi(ctx);
         pushAudioState();
     }
 
-    void setPlaying(bool playing) override {
-        playing_ = playing;
-        paused_ = !playing;
-        publishState();
-    }
-
-    void setLoop(const core::TimelineLoop& loop, bool placementLoop) override {
-        loop_ = loop;
+    void setLoop(const core::TimelineLoop&, bool placementLoop) override {
+        // PlacementRuntimeService calls setLoop immediately before start()/seek(); the
+        // following call publishes one consistent context instead of a transient one.
         placementLoop_ = placementLoop;
-        if (!active_) return;
-        ctx_.placementLoop = placementLoop;
-        ctx_.loop = loop.enabled && loop.endTick > loop.startTick;
-        publishState();
-        pushAudioState();
     }
 
     void stop() override {
         active_ = false;
-        // Keep the retired placement timing available for a Studio program snapshot that
-        // may still be playing this placement after the live Timeline stopped.
-        publishState();
+        // Keep the retired placement timing in both maps for a Studio program snapshot.
         if (ctx_.placementId != 0 && ctx_.clipId != 0) {
-            AudioEngine::instance().setTimelineClipState(ctx_.placementId, ctx_.clipId, 0.0,
-                                                         false, 0, false);
+            AudioEngine::instance().setTimelineClipState(ctx_.placementId, ctx_.clipId, 0, false,
+                                                         0, false);
         }
     }
-
-    const std::string& provider() const { return provider_; }
-    const std::string& capability() const { return capability_; }
-    bool active() const { return active_; }
-    bool playing() const { return playing_; }
-    bool placementLoop() const { return placementLoop_; }
-    const core::TimelineLoop& loop() const { return loop_; }
-    const core::TransportContext& context() const { return ctx_; }
 
 private:
     void publishState() {
         if (ctx_.placementId == 0) return;
         TimelineLaneState state;
-        state.layerId = ctx_.layerId;
         state.placementId = ctx_.placementId;
         state.clipId = ctx_.clipId;
-        state.layerIndex = ctx_.layerIndex;
         state.clipStartTick = ctx_.clipTick;
-        state.clipOffsetSeconds = ctx_.clipSeconds;
         state.seekSerial = ctx_.seekSerial;
         state.placementLoop = placementLoop_;
-        state.active = active_;
-        state.playing = playing_;
-        state.paused = paused_;
         setTimelineLaneState(state);
     }
 
@@ -108,7 +75,7 @@ private:
         if (midiSeek_) return;
         if (!active_ || ctx_.placementId == 0 || ctx_.clipId == 0) return;
         AudioEngine::instance().setTimelineClipState(ctx_.placementId, ctx_.clipId,
-                                                     ctx_.clipSeconds, placementLoop_,
+                                                     ctx_.clipTick, placementLoop_,
                                                      ctx_.seekSerial, true);
     }
 
@@ -118,14 +85,9 @@ private:
                                                   ctx.localBeat);
     }
 
-    std::string provider_;
-    std::string capability_;
-    bool midiSeek_ = false;
     core::TransportContext ctx_;
-    core::TimelineLoop loop_;
     bool placementLoop_ = false;
-    bool playing_ = false;
-    bool paused_ = false;
+    bool midiSeek_ = false;
     bool active_ = false;
 };
 
@@ -153,23 +115,22 @@ void clearAllTimelineLaneStates() {
 
 int registerBuiltinTimelineLanes(core::ClipLaneRegistry& registry) {
     int count = 0;
-    auto addProvider = [&](const char* name, const char* capability, bool midiSeek) {
+    auto addProvider = [&](const char* name, bool midiSeek) {
         const std::string provider = name;
-        const std::string cap = capability;
         if (registry.registerProvider(
-                provider, [provider, cap, midiSeek](const core::ClipRuntimePlan&,
-                                                    uint64_t) -> std::unique_ptr<core::ClipLane> {
-                    return std::make_unique<TimelineTransportLane>(provider, cap, midiSeek);
+                provider, [midiSeek](const core::ClipRuntimePlan&,
+                                     uint64_t) -> std::unique_ptr<core::ClipLane> {
+                    return std::make_unique<TimelineTransportLane>(midiSeek);
                 }))
             ++count;
     };
     // Every provider key emitted by ClipRuntimePlan::lanes has a registered lane factory.
-    addProvider("midi.clip", "midi", true);
-    addProvider("media.video", "visual", false);
-    addProvider("media.audio", "audio", false);
-    addProvider("graph.visual", "visual", false);
-    addProvider("graph.audio", "audio", false);
-    addProvider("generic.visual", "visual", false);
+    addProvider("midi.clip", true);
+    addProvider("media.video", false);
+    addProvider("media.audio", false);
+    addProvider("graph.visual", false);
+    addProvider("graph.audio", false);
+    addProvider("generic.visual", false);
     return count;
 }
 

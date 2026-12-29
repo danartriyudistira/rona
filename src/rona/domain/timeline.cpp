@@ -337,6 +337,11 @@ void repairTimeline(Timeline& timeline, Composition& composition,
                  ": missing layer " + std::to_string(placement.layerId) + " dropped");
             continue;
         }
+        if (!clipAllowedOnLayer(composition, placement.clipId, placement.layerId)) {
+            note("timeline placement " + std::to_string(placement.id) + " clip " +
+                 std::to_string(placement.clipId) + " locked to another layer dropped");
+            continue;
+        }
         if (placement.startTick < 0) {
             note("timeline placement " + std::to_string(placement.id) + ": start tick < 0 -> 0");
             placement.startTick = 0;
@@ -765,6 +770,14 @@ bool validPlacementForEdit(const Composition& composition, const Placement& p,
         if (error) *error = "placement references a missing layer";
         return false;
     }
+    if (p.clipId == 0 || !composition.clips.count(p.clipId)) {
+        if (error) *error = "placement references a missing clip";
+        return false;
+    }
+    if (!clipAllowedOnLayer(composition, p.clipId, p.layerId)) {
+        if (error) *error = "clip is locked to another layer";
+        return false;
+    }
     if (p.startTick < 0) {
         if (error) *error = "placement has negative start tick";
         return false;
@@ -798,6 +811,8 @@ TimelineEditResult timelineMovePlacement(Timeline& timeline, const Composition& 
     if (startTick < 0) return editFail("start tick must be >= 0");
     if (layerId == 0 || !layerExists(composition, layerId))
         return editFail("target layer not found");
+    if (!clipAllowedOnLayer(composition, p->clipId, layerId))
+        return editFail("clip is locked to another layer");
     Placement candidate = *p;
     candidate.layerId = layerId;
     candidate.startTick = startTick;

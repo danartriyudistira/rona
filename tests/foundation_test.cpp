@@ -3300,3 +3300,196 @@ TEST_CASE("TimelinePlayback advances a dense looped timeline without dropping bo
     CHECK(playback.tick() == 0);
     CHECK(playback.activePlacementIds().empty());
 }
+
+TEST_CASE("TimelinePlayback loop wrap keeps tail boundaries and page switch avoids double wrap") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    const uint64_t layerB = comp.layers[1].id;
+    Clip clip;
+    clip.id = 10;
+    clip.name = "Clip";
+    clip.source = {{"id", "plasma"}};
+    comp.clips[10] = clip;
+    comp.next_id = 11;
+    const uint64_t page1 = ensureTimelinePages(comp);
+    activeTimeline(comp).loop = TimelineLoop{true, 0, 3840};
+    activeTimeline(comp).placements = {
+        Placement{1, 10, layerA, 0, 3840, 0, false, "A"},
+        Placement{2, 10, layerB, 3600, 240, 0, false, "B"},
+    };
+    syncActiveTimeline(comp);
+    const uint64_t page2 = addTimelinePage(comp, "Two");
+    activeTimeline(comp).placements = {Placement{3, 10, layerA, 0, 1920, 0, false, "C"}};
+    syncActiveTimeline(comp);
+    REQUIRE(setActiveTimelinePage(comp, page1));
+
+    TimelinePlayback playback;
+    playback.configure(comp);
+    REQUIRE_FALSE(playback.play().empty());
+    playback.advanceTicks(3000);
+    auto events = playback.advanceTicks(1000);
+    bool tailStarted = false;
+    bool stoppedAtLoopEnd = false;
+    bool looped = false;
+    for (const auto& ev : events) {
+        if (ev.kind == TimelinePlaybackEvent::Kind::Started && ev.placementId == 2)
+            tailStarted = ev.tick == 3600;
+        if (ev.kind == TimelinePlaybackEvent::Kind::Stopped) {
+            CHECK(ev.tick == 3840);
+            stoppedAtLoopEnd = true;
+        }
+        if (ev.kind == TimelinePlaybackEvent::Kind::Looped) looped = true;
+    }
+    CHECK(tailStarted);
+    CHECK(stoppedAtLoopEnd);
+    CHECK(looped);
+
+    // A quantized page switch at old-page loop end must not wrap/replay the old page.
+    TimelinePlayback switching;
+    switching.configure(comp);
+    REQUIRE_FALSE(switching.play().empty());
+    switching.advanceTicks(3000);
+    CHECK(switching.requestPageSwitch(page2, true).empty());
+    events = switching.advanceTicks(1000);
+    bool pageSwitched = false;
+    bool oldLooped = false;
+    for (const auto& ev : events) {
+        if (ev.kind == TimelinePlaybackEvent::Kind::Looped) oldLooped = true;
+        if (ev.kind == TimelinePlaybackEvent::Kind::PageSwitched) {
+            pageSwitched = ev.tick == 3840 && ev.toPageId == page2 && ev.quantized;
+        }
+    }
+    CHECK(pageSwitched);
+    CHECK_FALSE(oldLooped);
+    CHECK(switching.pageId() == page2);
+}
+
+TEST_CASE("TimelinePlayback restarts after a non-looping end and seeds correctly") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(1);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    Clip clip;
+    clip.id = 10;
+    comp.clips[10] = clip;
+    comp.next_id = 11;
+    ensureTimelinePages(comp);
+    activeTimeline(comp).placements = {Placement{1, 10, layerA, 0, 1920, 0, false, "A"}};
+    syncActiveTimeline(comp);
+
+    TimelinePlayback playback;
+    playback.configure(comp);
+    REQUIRE_FALSE(playback.play().empty());
+    playback.advanceTicks(5000);
+    CHECK_FALSE(playback.playing());
+    CHECK(playback.tick() == 1920);
+    auto events = playback.play();
+    CHECK(playback.playing());
+    CHECK(playback.tick() == 0);
+    bool restarted = false;
+    for (const auto& ev : events)
+        if (ev.kind == TimelinePlaybackEvent::Kind::Started && ev.placementId == 1)
+            restarted = ev.tick == 0;
+    CHECK(restarted);
+
+    TimelinePlayer player;
+    player.configure(comp);
+    player.stop(1000);
+    events = player.advanceTo(1500);
+    REQUIRE_FALSE(events.empty());
+    CHECK(events[0].kind == TimelinePlaybackEvent::Kind::Started);
+    CHECK(events[0].tick == 1000);
+}
+
+TEST_CASE("PlacementRuntimeService promotes seek after override and keeps offset at tick zero") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(1);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    Clip clip;
+    clip.id = 10;
+    clip.source = {{"id", "plasma"}};
+    comp.clips[10] = clip;
+    comp.timeline.placements = {Placement{1, 10, layerA, 0, 3840, 480, true, "A"}};
+    PlacementRuntimeService service;
+    PlaybackTick tick;
+    tick.pageId = comp.active_timeline_id;
+    tick.playing = true;
+    TimelinePlaybackEvent started;
+    started.kind = TimelinePlaybackEvent::Kind::Started;
+    started.placementId = 1;
+    started.clipId = 10;
+    started.layerId = layerA;
+    started.layerIndex = 0;
+    started.tick = 0;
+    started.clipTick = 0;
+    auto changes = service.apply(comp, {started}, tick);
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].kind == PlacementRuntimeChange::Kind::Started);
+    CHECK(changes[0].placementClipStartTick == 480);
+
+    service.releaseLayer(layerA);
+    CHECK_FALSE(service.hasActivePlacement(layerA));
+    TimelinePlaybackEvent seeked;
+    seeked.kind = TimelinePlaybackEvent::Kind::Seeked;
+    seeked.placementId = 1;
+    seeked.clipId = 10;
+    seeked.layerId = layerA;
+    seeked.layerIndex = 0;
+    seeked.tick = 960;
+    seeked.clipTick = 0;
+    changes = service.apply(comp, {seeked}, tick);
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].kind == PlacementRuntimeChange::Kind::Started);
+    CHECK(changes[0].placementClipStartTick == 1440);
+    CHECK(service.hasActivePlacement(layerA));
+}
+
+TEST_CASE("SessionController column launch skips disallowed layers and clears old queues") {
+    SessionController locked(0);
+    CHECK_FALSE(locked.applyTransportEvent(SessionBoundaryKind::LaunchColumn, 0, 0, 0.0));
+
+    SessionController controller(2);
+    SessionLayerConfig l0;
+    l0.cells.resize(2);
+    l0.cells[0].hasClip = true;
+    l0.cells[0].clipId = 10;
+    SessionLayerConfig l1 = l0;
+    l1.cells[0].clipId = 20;
+    controller.configureLayer(0, l0);
+    controller.configureLayer(1, l1);
+    controller.setLaunchQuantise(LaunchQuantise::Beat);
+    controller.launchColumn(0, 0.0);
+    CHECK(controller.layerState(0).queuedColumn == 0);
+    CHECK(controller.layerState(1).queuedColumn == 0);
+    controller.launchColumn(0, 0.1, [](int layer) { return layer == 1; });
+    CHECK_FALSE(controller.layerState(0).queuedColumn.has_value());
+    CHECK(controller.layerState(1).queuedColumn == 0);
+
+    controller.setLaunchQuantise(LaunchQuantise::Off);
+    controller.launchColumn(0, 0.2, [](int) { return false; });
+    CHECK_FALSE(controller.layerState(0).activeColumn.has_value());
+    CHECK_FALSE(controller.layerState(1).activeColumn.has_value());
+}
+
+TEST_CASE("Timeline edits reject cross-layer clips and repair drops them") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    const uint64_t layerB = comp.layers[1].id;
+    Clip clip;
+    clip.id = 10;
+    comp.layers[0].clips.resize(1);
+    comp.layers[0].clips[0] = clip;
+    comp.clips[10] = clip;
+    Timeline timeline;
+    timeline.placements = {Placement{1, 10, layerA, 0, 1920, 0, false, "A"}};
+    CHECK_FALSE(timelineMovePlacement(timeline, comp, 1, layerB, 0).ok);
+    CHECK_FALSE(timelineDuplicatePlacement(timeline, comp, 1, 1920, 0, layerB).ok);
+    timeline.placements[0].layerId = layerB;
+    repairTimeline(timeline, comp, nullptr);
+    CHECK(timeline.placements.empty());
+}

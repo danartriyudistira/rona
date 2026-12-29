@@ -957,8 +957,10 @@ QString saveCustomTheme(const QString& existingId, const QString& name,
         return {};
     }
     rebuildThemeRuntime(activeId);
+    // rebuildThemeRuntime() recreates custom palette storage; always rebind the
+    // resolume::k* pointers to the active palette even when another theme changed.
+    syncResolumeTokens(*g_activeTheme);
     const std::string savedId = record.id;
-    if (activeId == savedId) syncResolumeTokens(*g_activeTheme);
     return QString::fromStdString(savedId);
 }
 
@@ -988,7 +990,7 @@ bool deleteCustomTheme(const QString& id, QString* error) {
     }
     const bool wasActive = activeId == key;
     rebuildThemeRuntime(wasActive ? std::string("rona_monochrome") : activeId);
-    if (wasActive) syncResolumeTokens(*g_activeTheme);
+    syncResolumeTokens(*g_activeTheme);
     return true;
 }
 

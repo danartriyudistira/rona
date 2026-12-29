@@ -30,8 +30,6 @@ public:
     explicit ClipCell(QWidget* parent = nullptr);
 
     void setGridPosition(int layer, int column);
-    int gridLayer() const { return layer_; }
-    int gridColumn() const { return column_; }
 
     void setClip(bool hasClip, const QString& name, const QString& kind,
                  const QPixmap& thumbnail);
@@ -74,7 +72,6 @@ private:
     enum class Region { None, Thumbnail, Title };
     Region regionAt(const QPoint& point) const;
     void startRename();
-    void finishRename();
     void updateTooltip();
 
     bool hasClip_ = false;
@@ -91,6 +88,7 @@ private:
     bool renaming_ = false;
     bool dragReady_ = false;
     bool suppressClick_ = false;
+    bool triggerHeld_ = false;
     QPoint pressPos_;
     int layer_ = -1;
     int column_ = -1;

@@ -79,7 +79,6 @@
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QStatusBar>
-#include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
 #include <QSplitter>
@@ -5849,7 +5848,10 @@ void MainWindow::applyDockDrop(QDockWidget* dock, const QPoint& globalPos,
             }
             const int to = std::clamp(target.tabIndex, 0, std::max(0, bar->count() - 1));
             if (from < 0 || from == to) return;
-            bar->moveTab(from, to);
+            // QMainWindowLayout::tabMoved resolves post-move indices, so move one slot at
+            // a time; a direct non-adjacent moveTab would desync the dock order.
+            const int step = to > from ? 1 : -1;
+            for (int i = from; i != to; i += step) bar->moveTab(i, i + step);
             dock->show();
             dock->raise();
             refreshDockHeaders();
@@ -5949,9 +5951,8 @@ void MainWindow::refreshDockHeaders() {
         topologyHash ^= state + 0x9e3779b97f4a7c15ull;
         topologyHash *= 1099511628211ull;
     }
-    static uint64_t s_lastTopologyHash = 0;
-    if (topologyHash == s_lastTopologyHash) return;
-    s_lastTopologyHash = topologyHash;
+    if (topologyHash == dockHeaderTopologyHash_) return;
+    dockHeaderTopologyHash_ = topologyHash;
 
     ++g_dockRefreshCount;
     // Walk the tab bars once, not once per dock.
@@ -6479,7 +6480,11 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
 
 void MainWindow::clearAllLayers() {
     std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-    for (auto& rt : mix_.layers) {
+    for (size_t li = 0; li < mix_.layers.size(); ++li) {
+        auto& rt = mix_.layers[li];
+        if (rt.placement_id != 0 && li < comp_.layers.size())
+            placementRuntime_.releaseLayer(comp_.layers[li].id);
+        rt.placement_id = 0;
         rt.active.reset();
         rt.clip_id = 0;
         rt.instance_key = 0;
@@ -8780,6 +8785,7 @@ void MainWindow::tick() {
             // Only convert for display here. The PNG copy for project save is encoded lazily
             // at save time so the live trigger path never blocks on zlib compression.
             thumbs_[thumb.clip_id] = QPixmap::fromImage(image.copy());
+            thumbPng_.erase(thumb.clip_id); // re-encode the fresh still on next save
             updatedThumbIds.push_back(thumb.clip_id);
             render::markThumbnailKnown(mix_, thumb.clip_id);
         }
@@ -8819,6 +8825,17 @@ void MainWindow::tick() {
             const auto thumb = thumbs_.find(clipId);
             if (thumb != thumbs_.end())
                 timelinePanel_->updateClipThumbnail(clipId, thumb->second);
+        }
+    }
+    if (gotThumbs && clipPanelVisible() && lastCell_) {
+        const int layer = lastCell_->first;
+        const int column = lastCell_->second;
+        if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+            const auto& clips = comp_.layers[static_cast<size_t>(layer)].clips;
+            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column] &&
+                std::find(updatedThumbIds.begin(), updatedThumbIds.end(),
+                          clips[static_cast<size_t>(column)]->id) != updatedThumbIds.end())
+                scheduleInspectorRebuild();
         }
     }
     // Keep the Layer Control transport indicators truthful when playback is launched from
@@ -11411,6 +11428,7 @@ void MainWindow::syncAudioEngine() {
         return;
     }
     engine.setMasterOutputPair(comp_.master_output_pair);
+    engine.setTimelineTempo(comp_.bpm);
     const bool midiDawOn = core::midiDawEnabled();
 
     struct Pending {
@@ -12311,6 +12329,7 @@ void MainWindow::syncAudioEngine() {
         hashAdd(quantize(spec.position, 1000.0));
         hashAdd(quantize(spec.timelineSourceStart, 1000.0));
         hashAdd(quantize(spec.timelineSourceDuration, 1000.0));
+        hashAdd(spec.timelinePlacementId);
         hashAdd(quantize(spec.startDelaySeconds, 1000.0));
         hashAdd(static_cast<uint64_t>(spec.avOffsetMs + 100000));
         hashAdd(static_cast<uint64_t>(spec.clockMode));
@@ -13802,6 +13821,8 @@ void MainWindow::resetProject() {
     rebuildGrid();
     refreshGrid();
     rebuildInspector();
+    timelinePanelDirty_ = false;
+    refreshTimelinePanel();
     setWindowTitle(QStringLiteral("Rona"));
     syncCanvasSize();
     render::takeProgram(mix_);
@@ -17361,6 +17382,7 @@ bool MainWindow::applyTimelineEditRequest(const TimelineEditRequest& request, st
                         splitError = result.error;
                         break;
                     }
+                    comp_.next_id = std::max(comp_.next_id, result.newPlacementId + 1);
                     newIds.push_back(result.newPlacementId);
                 }
                 if (!allOk) {
@@ -17409,6 +17431,7 @@ bool MainWindow::applyTimelineEditRequest(const TimelineEditRequest& request, st
                     failWith(result.error.empty() ? "duplicate gagal" : result.error);
                     break;
                 }
+                comp_.next_id = std::max(comp_.next_id, result.newPlacementId + 1);
                 ok = true;
                 newSelection = {result.newPlacementId};
                 break;
@@ -17483,6 +17506,7 @@ bool MainWindow::applyTimelineEditRequest(const TimelineEditRequest& request, st
                 if (comp_.next_id > 0) maxId = std::max(maxId, comp_.next_id - 1);
                 core::TimelineMarker marker;
                 marker.id = maxId + 1;
+                comp_.next_id = std::max(comp_.next_id, marker.id + 1);
                 marker.tick = tick;
                 marker.name =
                     "Marker " + std::to_string(comp_.timeline.markers.size() + 1);
@@ -19672,6 +19696,17 @@ void MainWindow::restoreUndoState(const UndoState& state) {
             mix_.layers = state.layers;
         else
             mix_.layers.assign(comp_.layers.size(), render::LayerRuntime{});
+        // Transport is stopped after undo, so a restored Timeline placement must not
+        // stay active without its provider/lane state; clear it instead of orphaning.
+        for (render::LayerRuntime& rt : mix_.layers) {
+            if (rt.placement_id == 0) continue;
+            rt.placement_id = 0;
+            rt.active.reset();
+            rt.active_deck = render::kNoActiveDeck;
+            rt.clip_id = 0;
+            rt.instance_key = 0;
+            rt.generation++;
+        }
         // Restoring a snapshot swaps the clip JSON back; node graphs are a source setting,
         // so the live source must be told or it keeps rendering the undone graph.
         for (const core::Layer& layer : comp_.layers) {
@@ -25340,14 +25375,24 @@ void MainWindow::launchColumn(int column) {
         for (size_t li = 0; li < comp_.layers.size(); ++li) {
             const auto& clipSlots = comp_.layers[li].clips;
             if (column < static_cast<int>(clipSlots.size()) &&
-                clipSlots[static_cast<size_t>(column)])
+                clipSlots[static_cast<size_t>(column)]) {
+                // Locked layers reject the column launch individually; unlocked layers
+                // still obey the transport focus/override decision.
                 transportArbiter_.noteSessionLaunch(comp_.layers[li].id, explicitOverride);
+            }
         }
         if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
         selectedColumn_ = column;
 
         syncSessionControllerLocked();
-        sessionController_.launchColumn(column, clock_.beat());
+        sessionController_.launchColumn(
+            column, clock_.beat(), [this, explicitOverride](int layerIndex) {
+                if (layerIndex < 0 ||
+                    layerIndex >= static_cast<int>(comp_.layers.size()))
+                    return false;
+                return transportArbiter_.canSessionLaunch(
+                    comp_.layers[static_cast<size_t>(layerIndex)].id, explicitOverride);
+            });
         bool changed = false;
         bool anyLaunched = false;
         applySessionControllerEventsLocked(clock_.beat(), changed, triggeredNow, anyLaunched);
@@ -25375,7 +25420,10 @@ void MainWindow::clearLayer(int layer) {
         cancelQueuesLocked();
         mix_.activeColumn = -1;
         if (layer >= 0 && layer < static_cast<int>(mix_.layers.size())) {
+            if (layer < static_cast<int>(comp_.layers.size()))
+                placementRuntime_.releaseLayer(comp_.layers[static_cast<size_t>(layer)].id);
             auto& rt = mix_.layers[layer];
+            rt.placement_id = 0;
             rt.active.reset();
             rt.active_deck = render::kNoActiveDeck;
             rt.clip_id = 0;
@@ -25430,6 +25478,9 @@ void MainWindow::ejectLayer(int layer) {
         auto& rt = mix_.layers[layer];
         if (const core::Clip* activeClip = render::activeClipFor(comp_, rt, layer))
             oldClip = activeClip->id;
+        if (rt.placement_id != 0 && layer < static_cast<int>(comp_.layers.size()))
+            placementRuntime_.releaseLayer(comp_.layers[static_cast<size_t>(layer)].id);
+        rt.placement_id = 0;
         rt.active.reset();
         rt.active_deck = render::kNoActiveDeck;
         rt.clip_id = 0;
@@ -25837,6 +25888,17 @@ void MainWindow::setClipThumbnailImage(uint64_t clipId, const QImage& image) {
     thumbs_[clipId] = QPixmap::fromImage(cell);
     render::markThumbnailKnown(mix_, clipId);
     refreshGrid();
+    if (timelinePanel_) timelinePanel_->updateClipThumbnail(clipId, thumbs_[clipId]);
+    if (clipPanelVisible() && lastCell_) {
+        const int layer = lastCell_->first;
+        const int column = lastCell_->second;
+        if (layer >= 0 && layer < static_cast<int>(comp_.layers.size())) {
+            const auto& clips = comp_.layers[static_cast<size_t>(layer)].clips;
+            if (column >= 0 && column < static_cast<int>(clips.size()) && clips[column] &&
+                clips[static_cast<size_t>(column)]->id == clipId)
+                scheduleInspectorRebuild();
+        }
+    }
 }
 
 void MainWindow::resetClipSpeed(int layer, int column) {

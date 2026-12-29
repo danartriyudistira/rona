@@ -275,7 +275,7 @@ protected:
                                : th * 16.0 / 9.0;
             tileW = std::clamp(tileW, 40.0, 112.0);
             p.save();
-            p.setClipRect(content);
+            p.setClipRect(content, Qt::IntersectClip);
             p.setRenderHint(QPainter::SmoothPixmapTransform, true);
             double firstTileX = content.left();
             if (!paintDirty_.isEmpty()) {
@@ -297,7 +297,7 @@ protected:
             p.restore();
         } else {
             p.save();
-            p.setClipRect(content);
+            p.setClipRect(content, Qt::IntersectClip);
             const QColor cell = mixColor(body, ui::token("bg.window"), 0.24);
             p.fillRect(content, cell);
             if (kind == TimelinePanel::ClipKind::Generator) {
@@ -347,7 +347,7 @@ protected:
             QColor wave = ui::token("text.primary");
             wave.setAlpha(125);
             p.save();
-            p.setClipRect(content);
+            p.setClipRect(content, Qt::IntersectClip);
             p.setPen(Qt::NoPen);
             p.setBrush(wave);
             p.drawPolygon(envelope);
@@ -377,7 +377,7 @@ protected:
             QColor noteBorder = ui::token("bg.window");
             noteBorder.setAlpha(190);
             p.save();
-            p.setClipRect(content);
+            p.setClipRect(content, Qt::IntersectClip);
             p.setPen(QPen(noteBorder, 0.8));
             p.setBrush(noteFill);
             for (const core::MidiClipNote& note : overlay.notes) {
@@ -887,10 +887,7 @@ protected:
             dragKind_ =
                 edge < 0 ? DragKind::TrimStart : edge > 0 ? DragKind::TrimEnd : DragKind::Move;
             dragPrimary_ = hit;
-            pressX_ = pos.x();
-            pressY_ = pos.y();
             pressTickRaw_ = xToTick(pos.x());
-            pressRow_ = row;
             dragDelta_ = 0;
             dragRowDelta_ = 0;
             dragTargetTick_ =
@@ -1209,10 +1206,7 @@ private:
     int64_t dragTick_ = 0;
     DragKind dragKind_ = DragKind::None;
     uint64_t dragPrimary_ = 0;
-    double pressX_ = 0.0;
-    double pressY_ = 0.0;
     int64_t pressTickRaw_ = 0;
-    int pressRow_ = -1;
     std::vector<core::Placement> dragOriginals_;
     int64_t dragDelta_ = 0;
     int dragRowDelta_ = 0;
@@ -1854,6 +1848,12 @@ void TimelinePanel::setComposition(const core::Composition& composition) {
         for (const auto& col : deck.clips)
             for (const auto& slot : col)
                 if (slot) collect(*slot);
+    for (const auto& [clipId, path] : newAudioPaths) {
+        const auto old = audioPaths_.find(clipId);
+        if (old != audioPaths_.end() && old->second == path) continue;
+        waveforms_.erase(clipId);
+        waveformAttempts_.erase(clipId);
+    }
     audioPaths_ = std::move(newAudioPaths);
     for (auto it = waveforms_.begin(); it != waveforms_.end();) {
         if (!audioPaths_.count(it->first)) it = waveforms_.erase(it);
@@ -1892,6 +1892,7 @@ void TimelinePanel::setPlayheadTick(int64_t tick) {
     if (tick == playheadTick_) return;
     const int64_t oldTick = playheadTick_;
     const int64_t oldBar = playheadTick_ / kBarTicks;
+    const int64_t oldBeat = playheadTick_ / kBeatTicks;
     playheadTick_ = tick;
     bool autoScrolled = false;
     if (canvas_ && playing_) {
@@ -1918,7 +1919,7 @@ void TimelinePanel::setPlayheadTick(int64_t tick) {
         else
             canvas_->update();
     }
-    if (tick / kBarTicks != oldBar)
+    if (tick / kBarTicks != oldBar || tick / kBeatTicks != oldBeat)
         refreshCaption();
     else if (timecodeLabel_)
         timecodeLabel_->setText(timecodeLabelText(playheadTick_, bpm_));

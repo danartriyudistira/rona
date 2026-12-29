@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <random>
 #include <string>
@@ -121,7 +122,8 @@ public:
     void setRandomSeed(uint32_t seed) { rng_.seed(seed); }
 
     // --- Commands (UI / Timeline / MCP call these) -------------------------
-    void launchColumn(int column, double nowBeat);
+    void launchColumn(int column, double nowBeat,
+                      const std::function<bool(int)>& allowLayer = {});
     void triggerCell(int layer, int column, double nowBeat);
     void scheduleAt(double atBeat, SessionCommandKind kind, int layer, int column);
     void stopAll(double nowBeat);
@@ -161,7 +163,8 @@ private:
     void activateLayer(int layer, int column, uint64_t clipId, double beat,
                        const std::string& detail = {}, bool fromColumn = false);
     void stopLayerInternal(int layer, double beat, SessionEventType type);
-    void applyColumnImmediate(int column, double beat);
+    void applyColumnImmediate(int column, double beat,
+                             const std::function<bool(int)>& allowLayer = {});
     void applyTriggerNow(int layer, int column, double beat);
     void cancelAllQueues();
     void updateQueuedColumnIndicator();

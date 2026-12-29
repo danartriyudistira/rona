@@ -120,7 +120,8 @@ public:
     /// at their end tick. Loop wrap emits Looped, stops the active set, then starts the
     /// placements active at the wrapped tick. Boundaries are processed in tick order, then
     /// placement order (layer/start/id) so sessions are deterministic.
-    std::vector<TimelinePlaybackEvent> advanceTo(int64_t newTick);
+    std::vector<TimelinePlaybackEvent> advanceTo(int64_t newTick, bool wrapAtLoop = true,
+                                                bool allowStartsAtEnd = true);
 
     /// Stops every active placement (emits Stopped at the current tick), clears layer
     /// overrides and repositions the player at `resetTick` (clamped >= 0) without starting

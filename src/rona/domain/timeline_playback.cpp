@@ -255,11 +255,13 @@ std::vector<uint64_t> activeAt(const std::vector<TimelinePlayer::PlacementInfo>&
 
 } // namespace
 
-std::vector<TimelinePlaybackEvent> TimelinePlayer::advanceTo(int64_t newTick) {
+std::vector<TimelinePlaybackEvent> TimelinePlayer::advanceTo(int64_t newTick,
+                                                             bool wrapAtLoop,
+                                                             bool allowStartsAtEnd) {
     if (newTick < tick_) return seek(newTick);
     std::vector<TimelinePlaybackEvent> events;
     if (!seeded_) {
-        events = seek(0);
+        events = seek(tick_);
         if (newTick <= tick_) return events;
     }
     if (newTick == tick_) return events;
@@ -334,7 +336,8 @@ std::vector<TimelinePlaybackEvent> TimelinePlayer::advanceTo(int64_t newTick) {
         tick_ = to;
     };
 
-    if (loop_.enabled && loop_.endTick > loop_.startTick && newTick >= loop_.endTick) {
+    if (wrapAtLoop && loop_.enabled && loop_.endTick > loop_.startTick &&
+        newTick >= loop_.endTick) {
         runSegment(tick_, loop_.endTick, false);
         // End of loop: stop every sounding placement, then announce the wrap.
         for (uint64_t id : active_) {
@@ -364,7 +367,7 @@ std::vector<TimelinePlaybackEvent> TimelinePlayer::advanceTo(int64_t newTick) {
         }
         runSegment(loop_.startTick, wrappedTick, true);
     } else {
-        runSegment(tick_, newTick, true);
+        runSegment(tick_, newTick, allowStartsAtEnd);
     }
     return events;
 }
@@ -459,7 +462,9 @@ std::vector<TimelinePlaybackEvent> TimelinePlayback::performPageSwitch(
     const uint64_t fromId = pageId_;
     const bool playingNow = clock_.playing();
     if (advanceOld && atTick > player_.tick()) {
-        auto oldEvents = player_.advanceTo(atTick);
+        // Advance the old page to the switch boundary without wrapping it: a switch at
+        // loop end must emit only tail boundaries and then Stopped, never Looped/Started.
+        auto oldEvents = player_.advanceTo(atTick, false);
         events.insert(events.end(), oldEvents.begin(), oldEvents.end());
     }
     auto stopped = player_.stop(atTick);
@@ -531,6 +536,14 @@ void TimelinePlayback::setLoop(const TimelineLoop& loop) {
 
 std::vector<TimelinePlaybackEvent> TimelinePlayback::play() {
     if (scrubbing_ || clock_.playing()) return {};
+    const TimelineLoop loop = player_.loop();
+    if (!loop.enabled) {
+        const int64_t duration = player_.durationTicks();
+        if (duration > 0 && clock_.tick() >= duration) {
+            clock_.seekTick(0);
+            seeded_ = false;
+        }
+    }
     clock_.play();
     if (seeded_) return {};
     seeded_ = true;
@@ -599,7 +612,9 @@ std::vector<TimelinePlaybackEvent> TimelinePlayback::advanceTicks(double deltaTi
     }
     const TimelineLoop loop = player_.loop();
     const int64_t duration = player_.durationTicks();
-    if (!loop.enabled && duration > 0 && newTick >= duration) {
+    // A queued quantized page switch may target a bar past the current page's duration;
+    // keep the clock running until that boundary instead of pausing at the end first.
+    if (pendingPageId_ == 0 && !loop.enabled && duration > 0 && newTick >= duration) {
         clock_.seekTick(duration);
         clock_.pause();
         newTick = duration;
@@ -607,6 +622,12 @@ std::vector<TimelinePlaybackEvent> TimelinePlayback::advanceTicks(double deltaTi
     if (wrapped) *wrapped = localWrapped;
     std::vector<TimelinePlaybackEvent> events;
     if (localWrapped > 0) {
+        // Advance through the tail of the final block up to loop end with wrap suppressed
+        // so placements that start or stop in that tail emit their boundaries first.
+        if (player_.tick() < loop.endTick) {
+            auto tail = player_.advanceTo(loop.endTick, false, false);
+            events.insert(events.end(), tail.begin(), tail.end());
+        }
         // Loop wrap stops every active placement at loop end, clears overrides, announces
         // Looped, then seeds the placements active at the wrapped tick.
         auto stopped = player_.stop(loop.endTick);
