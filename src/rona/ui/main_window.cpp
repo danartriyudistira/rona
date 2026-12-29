@@ -17485,6 +17485,360 @@ void MainWindow::registerTimelineCommands() {
         add(std::move(spec));
     }
 
+    // ClipGraph / Node Editor bridge: every Clip/ClipGraph edit command goes through the
+    // same applyClipGraphEdit() adapter as the Node Editor window (ClipGraph is source of
+    // truth, legacy Clip mirror stays synced, Timeline placements share the pool clip).
+    auto readClipGraphForCommand = [this](uint64_t clipId, core::NodeGraph& graph,
+                                          bool& clipGraphMode, std::string& error) -> bool {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        if (clipId == 0) {
+            error = "clipId wajib diisi";
+            return false;
+        }
+        for (core::Layer& layer : comp_.layers) {
+            for (auto& slot : layer.clips) {
+                if (!slot || slot->id != clipId) continue;
+                if (slot->clip_graph && core::clipHasSplitMediaGraph(*slot) &&
+                    slot->clip_graph->kind == "clip_graph") {
+                    clipGraphMode = true;
+                    graph = slot->clip_graph->graph;
+                    return true;
+                }
+                if (core::clipSupportsNodeGraph(*slot)) {
+                    core::ensureClipGraph(*slot);
+                    core::ensureClipTransformNode(*slot);
+                    if (slot->clip_graph) {
+                        clipGraphMode = true;
+                        graph = slot->clip_graph->graph;
+                        return true;
+                    }
+                }
+                const auto settingsIt = slot->source.find("settings");
+                if (settingsIt != slot->source.end() && settingsIt->is_object() &&
+                    settingsIt->contains("graph")) {
+                    const auto& stored = (*settingsIt)["graph"];
+                    if (stored.is_object()) {
+                        graph = core::NodeGraph::fromJson(stored);
+                        clipGraphMode = false;
+                        return true;
+                    }
+                    if (stored.is_string()) {
+                        const core::json parsed = core::json::parse(
+                            stored.get<std::string>(), nullptr, false);
+                        if (!parsed.is_discarded() && parsed.is_object()) {
+                            graph = core::NodeGraph::fromJson(parsed);
+                            clipGraphMode = false;
+                            return true;
+                        }
+                    }
+                }
+                error = "clip tidak memiliki NodeGraph/ClipGraph";
+                return false;
+            }
+        }
+        error = "clip tidak ditemukan";
+        return false;
+    };
+    auto commitClipGraphCommand = [this](uint64_t clipId, const core::NodeGraph& graph,
+                                         bool clipGraphMode) -> bool {
+        if (!applyClipGraphEdit(clipId, graph, clipGraphMode)) return false;
+        commitUndo(true);
+        refreshTimelinePanel();
+        return true;
+    };
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.clip.graph.node_param";
+        spec.label = "Set ClipGraph Node Parameter";
+        spec.category = "clip";
+        spec.description =
+            "Edit a ClipGraph/NodeGraph node parameter (ClipGraph source of truth, synced to every placement)";
+        spec.params = {
+            cmdParam("clipId", core::TimelineCommandParamType::Id, true, "Clip id"),
+            cmdParam("nodeId", core::TimelineCommandParamType::Int, true, "Node id"),
+            cmdParam("key", core::TimelineCommandParamType::String, true, "Parameter key"),
+            cmdParam("value", core::TimelineCommandParamType::String, true,
+                     "Parameter value (JSON number/bool/string, or plain text)")};
+        spec.handler = [this, readClipGraphForCommand, commitClipGraphCommand](
+                           const core::json& params) {
+            core::TimelineCommandResult result;
+            const uint64_t clipId = jsonU64(params, "clipId", 0);
+            core::NodeGraph graph;
+            bool clipGraphMode = false;
+            std::string error;
+            if (!readClipGraphForCommand(clipId, graph, clipGraphMode, error)) {
+                result.error = error;
+                return result;
+            }
+            const uint32_t nodeId =
+                static_cast<uint32_t>(jsonI64(params, "nodeId", 0));
+            core::NodeGraphNode* node = graph.findNode(nodeId);
+            if (!node) {
+                result.error = "node tidak ditemukan";
+                return result;
+            }
+            const std::string key = jsonString(params, "key");
+            if (key.empty()) {
+                result.error = "key wajib diisi";
+                return result;
+            }
+            if (!node->params.is_object()) node->params = core::json::object();
+            const std::string rawValue = jsonString(params, "value");
+            const core::json parsed =
+                core::json::parse(rawValue, nullptr, false);
+            node->params[key] = parsed.is_discarded() ? core::json(rawValue) : parsed;
+            if (!commitClipGraphCommand(clipId, graph, clipGraphMode)) {
+                result.error = "gagal menerapkan edit ClipGraph";
+                return result;
+            }
+            result.ok = true;
+            result.data = {{"clipId", clipId}, {"nodeId", nodeId}, {"key", key}};
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.clip.graph.set_exposed";
+        spec.label = "Pin/Unpin ClipGraph Node Parameter";
+        spec.category = "clip";
+        spec.description = "Expose or hide a ClipGraph node parameter in Clip > Parameters";
+        spec.params = {
+            cmdParam("clipId", core::TimelineCommandParamType::Id, true, "Clip id"),
+            cmdParam("nodeId", core::TimelineCommandParamType::Int, true, "Node id"),
+            cmdParam("key", core::TimelineCommandParamType::String, true, "Parameter key"),
+            cmdParam("exposed", core::TimelineCommandParamType::Bool, true,
+                     "true = pin to Clip > Parameters")};
+        spec.handler = [this, readClipGraphForCommand, commitClipGraphCommand](
+                           const core::json& params) {
+            core::TimelineCommandResult result;
+            const uint64_t clipId = jsonU64(params, "clipId", 0);
+            core::NodeGraph graph;
+            bool clipGraphMode = false;
+            std::string error;
+            if (!readClipGraphForCommand(clipId, graph, clipGraphMode, error)) {
+                result.error = error;
+                return result;
+            }
+            const uint32_t nodeId =
+                static_cast<uint32_t>(jsonI64(params, "nodeId", 0));
+            if (!graph.findNode(nodeId)) {
+                result.error = "node tidak ditemukan";
+                return result;
+            }
+            const std::string key = jsonString(params, "key");
+            if (key.empty()) {
+                result.error = "key wajib diisi";
+                return result;
+            }
+            const bool exposed = jsonBool(params, "exposed", true);
+            graph.setExposed(nodeId, key, exposed);
+            if (!commitClipGraphCommand(clipId, graph, clipGraphMode)) {
+                result.error = "gagal menerapkan edit ClipGraph";
+                return result;
+            }
+            result.ok = true;
+            result.data = {{"clipId", clipId},
+                           {"nodeId", nodeId},
+                           {"key", key},
+                           {"exposed", exposed}};
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.clip.graph.add_node";
+        spec.label = "Add ClipGraph Node";
+        spec.category = "clip";
+        spec.description = "Add a node (by type key) to a clip's ClipGraph/NodeGraph";
+        spec.params = {
+            cmdParam("clipId", core::TimelineCommandParamType::Id, true, "Clip id"),
+            cmdParam("type", core::TimelineCommandParamType::String, true, "Node type key"),
+            cmdParam("x", core::TimelineCommandParamType::Number, false, "Graph X"),
+            cmdParam("y", core::TimelineCommandParamType::Number, false, "Graph Y")};
+        spec.handler = [this, readClipGraphForCommand, commitClipGraphCommand](
+                           const core::json& params) {
+            core::TimelineCommandResult result;
+            const uint64_t clipId = jsonU64(params, "clipId", 0);
+            core::NodeGraph graph;
+            bool clipGraphMode = false;
+            std::string error;
+            if (!readClipGraphForCommand(clipId, graph, clipGraphMode, error)) {
+                result.error = error;
+                return result;
+            }
+            const std::string type = jsonString(params, "type");
+            const core::NodeTypeSpec* spec = core::findNodeType(type);
+            if (!spec) {
+                result.error = "node type tidak dikenal";
+                return result;
+            }
+            core::NodeGraphNode node;
+            node.id = graph.nextNodeId();
+            node.type = type;
+            node.x = static_cast<float>(params.value("x", 160.0));
+            node.y = static_cast<float>(params.value("y", 120.0));
+            node.params = core::defaultParams(*spec);
+            const uint32_t nodeId = node.id;
+            graph.nodes.push_back(std::move(node));
+            if (!commitClipGraphCommand(clipId, graph, clipGraphMode)) {
+                result.error = "gagal menerapkan edit ClipGraph";
+                return result;
+            }
+            result.ok = true;
+            result.data = {{"clipId", clipId}, {"nodeId", nodeId}, {"type", type}};
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.clip.graph.remove_node";
+        spec.label = "Remove ClipGraph Node";
+        spec.category = "clip";
+        spec.description = "Remove a node and its cables from a clip's ClipGraph/NodeGraph";
+        spec.params = {
+            cmdParam("clipId", core::TimelineCommandParamType::Id, true, "Clip id"),
+            cmdParam("nodeId", core::TimelineCommandParamType::Int, true, "Node id")};
+        spec.handler = [this, readClipGraphForCommand, commitClipGraphCommand](
+                           const core::json& params) {
+            core::TimelineCommandResult result;
+            const uint64_t clipId = jsonU64(params, "clipId", 0);
+            core::NodeGraph graph;
+            bool clipGraphMode = false;
+            std::string error;
+            if (!readClipGraphForCommand(clipId, graph, clipGraphMode, error)) {
+                result.error = error;
+                return result;
+            }
+            const uint32_t nodeId =
+                static_cast<uint32_t>(jsonI64(params, "nodeId", 0));
+            const auto before = graph.nodes.size();
+            graph.nodes.erase(
+                std::remove_if(graph.nodes.begin(), graph.nodes.end(),
+                               [nodeId](const core::NodeGraphNode& n) { return n.id == nodeId; }),
+                graph.nodes.end());
+            if (graph.nodes.size() == before) {
+                result.error = "node tidak ditemukan";
+                return result;
+            }
+            graph.cables.erase(
+                std::remove_if(graph.cables.begin(), graph.cables.end(),
+                               [nodeId](const core::NodeGraphCable& c) {
+                                   return c.from == nodeId || c.to == nodeId;
+                               }),
+                graph.cables.end());
+            if (!commitClipGraphCommand(clipId, graph, clipGraphMode)) {
+                result.error = "gagal menerapkan edit ClipGraph";
+                return result;
+            }
+            result.ok = true;
+            result.data = {{"clipId", clipId}, {"nodeId", nodeId}, {"removed", true}};
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.clip.graph.connect";
+        spec.label = "Connect ClipGraph Nodes";
+        spec.category = "clip";
+        spec.description = "Add a cable between two nodes in a clip's ClipGraph/NodeGraph";
+        spec.params = {
+            cmdParam("clipId", core::TimelineCommandParamType::Id, true, "Clip id"),
+            cmdParam("from", core::TimelineCommandParamType::Int, true, "Source node id"),
+            cmdParam("fromPort", core::TimelineCommandParamType::String, false,
+                     "Source port (default out)"),
+            cmdParam("to", core::TimelineCommandParamType::Int, true, "Target node id"),
+            cmdParam("toPort", core::TimelineCommandParamType::String, false,
+                     "Target port (default in)")};
+        spec.handler = [this, readClipGraphForCommand, commitClipGraphCommand](
+                           const core::json& params) {
+            core::TimelineCommandResult result;
+            const uint64_t clipId = jsonU64(params, "clipId", 0);
+            core::NodeGraph graph;
+            bool clipGraphMode = false;
+            std::string error;
+            if (!readClipGraphForCommand(clipId, graph, clipGraphMode, error)) {
+                result.error = error;
+                return result;
+            }
+            const uint32_t from = static_cast<uint32_t>(jsonI64(params, "from", 0));
+            const uint32_t to = static_cast<uint32_t>(jsonI64(params, "to", 0));
+            if (!graph.findNode(from) || !graph.findNode(to)) {
+                result.error = "node sumber/tujuan tidak ditemukan";
+                return result;
+            }
+            std::string fromPort = jsonString(params, "fromPort");
+            std::string toPort = jsonString(params, "toPort");
+            if (fromPort.empty()) fromPort = "out";
+            if (toPort.empty()) toPort = "in";
+            const bool exists = std::any_of(
+                graph.cables.begin(), graph.cables.end(),
+                [&](const core::NodeGraphCable& c) {
+                    return c.from == from && c.from_port == fromPort && c.to == to &&
+                           c.to_port == toPort;
+                });
+            if (!exists)
+                graph.cables.push_back(
+                    core::NodeGraphCable{from, fromPort, to, toPort});
+            if (!commitClipGraphCommand(clipId, graph, clipGraphMode)) {
+                result.error = "gagal menerapkan edit ClipGraph";
+                return result;
+            }
+            result.ok = true;
+            result.data = {{"clipId", clipId},
+                           {"from", from},
+                           {"to", to},
+                           {"connected", true}};
+            return result;
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.clip.graph.set";
+        spec.label = "Set ClipGraph JSON";
+        spec.category = "clip";
+        spec.description = "Replace a clip's ClipGraph/NodeGraph with graph JSON (Node Editor sync)";
+        spec.params = {
+            cmdParam("clipId", core::TimelineCommandParamType::Id, true, "Clip id"),
+            cmdParam("graph", core::TimelineCommandParamType::String, true,
+                     "NodeGraph JSON string")};
+        spec.handler = [this, readClipGraphForCommand, commitClipGraphCommand](
+                           const core::json& params) {
+            core::TimelineCommandResult result;
+            const uint64_t clipId = jsonU64(params, "clipId", 0);
+            core::NodeGraph current;
+            bool clipGraphMode = false;
+            std::string error;
+            if (!readClipGraphForCommand(clipId, current, clipGraphMode, error)) {
+                result.error = error;
+                return result;
+            }
+            const core::json parsed =
+                core::json::parse(jsonString(params, "graph"), nullptr, false);
+            if (parsed.is_discarded() || !parsed.is_object()) {
+                result.error = "graph JSON tidak valid";
+                return result;
+            }
+            const core::NodeGraph graph = core::NodeGraph::fromJson(parsed);
+            if (graph.nodes.empty()) {
+                result.error = "graph tidak memiliki node";
+                return result;
+            }
+            if (!commitClipGraphCommand(clipId, graph, clipGraphMode)) {
+                result.error = "gagal menerapkan edit ClipGraph";
+                return result;
+            }
+            result.ok = true;
+            result.data = {{"clipId", clipId}, {"nodes", graph.nodes.size()}};
+            return result;
+        };
+        add(std::move(spec));
+    }
+
     {
         core::TimelineCommandSpec spec;
         spec.id = "timeline.lanes";
@@ -17976,6 +18330,228 @@ void MainWindow::addClipToTimeline(int sessionLayer, int sessionColumn, int laye
     setStatusNotice(msg, 3.5);
 }
 
+bool MainWindow::applyClipGraphEdit(uint64_t clipId, const core::NodeGraph& changed,
+                                   bool clipGraphMode) {
+        if (clipGraphMode) {
+            bool found = false;
+            bool transformEdited = false;
+            bool pushMediaRange = false;
+            bool pushSourceUpdate = false;
+            bool pushParamPatch = false;
+            bool pushNodeVisualUpdate = false;
+            std::string paramPatchText;
+            core::json nodeVisualSettings = core::json::object();
+            int patchWidth = comp_.width;
+            int patchHeight = comp_.height;
+            int patchSpeed = 100;
+            double patchBpm = comp_.bpm;
+            std::string sourceUpdateId;
+            core::json sourceUpdateSettings = core::json::object();
+            core::json mediaSettings = core::json::object();
+            {
+                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                for (core::Layer& layer : comp_.layers) {
+                    for (auto& slot : layer.clips) {
+                        if (!slot || slot->id != clipId || !slot->clip_graph) continue;
+                        const core::json oldSource = slot->source;
+                        const core::NodeGraph previousGraph = slot->clip_graph->graph;
+                        const float oldPosX = slot->pos_x;
+                        const float oldPosY = slot->pos_y;
+                        const float oldScaleX = slot->scale_x;
+                        const float oldScaleY = slot->scale_y;
+                        const float oldRotZ = slot->rotation_z;
+                        const float oldAnchorX = slot->anchor_x;
+                        const float oldAnchorY = slot->anchor_y;
+                        slot->clip_graph->graph = changed;
+                        // First connected clip instrument detaches the automatic layer MIDI
+                        // route; manual re-adding keeps split routing possible.
+                        core::clipGraphReconcileAfterEdit(*slot, previousGraph);
+                        // Node Editor edits flow into the legacy mirror so the existing
+                        // engine/Clip Panel stay in sync; other nodes in the graph are kept.
+                        core::syncClipFromClipGraph(*slot);
+                        transformEdited =
+                            oldPosX != slot->pos_x || oldPosY != slot->pos_y ||
+                            oldScaleX != slot->scale_x || oldScaleY != slot->scale_y ||
+                            oldRotZ != slot->rotation_z || oldAnchorX != slot->anchor_x ||
+                            oldAnchorY != slot->anchor_y;
+                        if (core::clipGraphUsesNodeVisuals(*slot)) {
+                            // Any edited node parameter (Transform, 3D light/camera/material,
+                            // visual FX, etc.) travels as a lightweight param_patch; the
+                            // source is only recreated when topology or node data changed.
+                            const std::string patchText = nodeParamPatchBetween(
+                                previousGraph, slot->clip_graph->graph);
+                            if (!patchText.empty()) {
+                                paramPatchText = patchText;
+                                pushParamPatch = true;
+                                if (slot->source.contains("settings") &&
+                                    slot->source["settings"].is_object()) {
+                                    patchWidth = slot->source["settings"].value(
+                                        "width", comp_.width);
+                                    patchHeight = slot->source["settings"].value(
+                                        "height", comp_.height);
+                                }
+                                patchSpeed = core::clipSpeedPercent(*slot, comp_.bpm);
+                                patchBpm = comp_.bpm;
+                            } else if (previousGraph.nodes != slot->clip_graph->graph.nodes ||
+                                       previousGraph.cables != slot->clip_graph->graph.cables) {
+                                // Topology / non-scalar change (including cable disconnect):
+                                // push the full derived visual graph immediately instead of
+                                // waiting for the next source re-create or dropping the edit.
+                                nodeVisualSettings = core::json::object();
+                                nodeVisualSettings["graph"] = core::clipGraphNodeVisualJson(*slot);
+                                nodeVisualSettings["width"] = comp_.width;
+                                nodeVisualSettings["height"] = comp_.height;
+                                nodeVisualSettings["bpm"] = comp_.bpm;
+                                nodeVisualSettings["speed_percent"] =
+                                    core::clipSpeedPercent(*slot, comp_.bpm);
+                                pushNodeVisualUpdate = true;
+                            }
+                        }
+                        if (previewCell_ && mix_.preview.clip &&
+                            mix_.preview.clip->id == clipId)
+                            mix_.preview.clip = *slot;
+                        if (slot->source != oldSource) {
+                            const std::string id =
+                                slot->source.value("id", std::string());
+                            if (!id.empty()) {
+                                pushSourceUpdate = true;
+                                sourceUpdateId = id;
+                                sourceUpdateSettings =
+                                    slot->source.contains("settings") &&
+                                            slot->source["settings"].is_object()
+                                        ? slot->source["settings"]
+                                        : core::json::object();
+                                sourceUpdateSettings["bpm"] = comp_.bpm;
+                                sourceUpdateSettings["speed_percent"] =
+                                    core::clipSpeedPercent(*slot, comp_.bpm);
+                            }
+                        }
+                        if (slot->source.value("id", std::string()) == "rona_media") {
+                            pushMediaRange = true;
+                            mediaSettings = core::json::object();
+                            mediaSettings["clip_id"] =
+                                static_cast<long long>(slot->id);
+                            mediaSettings["in_point"] =
+                                static_cast<double>(slot->in_point);
+                            mediaSettings["out_point"] =
+                                static_cast<double>(slot->out_point);
+                            mediaSettings["play_mode"] =
+                                static_cast<int>(slot->play_mode);
+                            mediaSettings["speed_percent"] =
+                                core::clipSpeedPercent(*slot, comp_.bpm);
+                        }
+                        found = true;
+                        break;
+                    }
+                    if (found) break;
+                }
+            }
+            if (!found) {
+                closeNodeEditor();
+                return false;
+            }
+            if (pushSourceUpdate) {
+                render::SourceUpdate update;
+                update.clip_id = clipId;
+                update.id = sourceUpdateId;
+                update.settings = std::move(sourceUpdateSettings);
+                render::sendSourceUpdate(mix_, std::move(update));
+            }
+            if (pushMediaRange) {
+                render::SourceUpdate update;
+                update.clip_id = clipId;
+                update.id = "rona_media";
+                update.settings = std::move(mediaSettings);
+                render::sendSourceUpdate(mix_, std::move(update));
+            }
+            if (pushParamPatch) {
+                core::json settings = core::json::object();
+                settings["param_patch"] = paramPatchText;
+                settings["width"] = patchWidth;
+                settings["height"] = patchHeight;
+                settings["speed_percent"] = patchSpeed;
+                settings["bpm"] = patchBpm;
+                render::SourceUpdate update;
+                update.clip_id = clipId;
+                update.id = "rona_nodes";
+                update.settings = std::move(settings);
+                render::sendSourceUpdate(mix_, std::move(update));
+            } else if (pushNodeVisualUpdate) {
+                render::SourceUpdate update;
+                update.clip_id = clipId;
+                update.id = "rona_nodes";
+                update.settings = std::move(nodeVisualSettings);
+                render::sendSourceUpdate(mix_, std::move(update));
+            }
+            const std::string exposedSig = graphExposedSignature(changed);
+            if (exposedSig != nodeEditorExposedSignature_) {
+                nodeEditorExposedSignature_ = exposedSig;
+                rebuildInspector();
+            }
+            if (transformEdited) scheduleInspectorRebuild(120);
+            if (midiClipPanel_ && midiClipDock_ && midiClipDock_->isVisible())
+                refreshMidiClipPanel();
+            if (audioClipPanel_ && audioClipDock_ && audioClipDock_->isVisible())
+                refreshAudioClipPanel();
+            refreshGrid();
+            applyPreviewSource();
+            return true;
+        }
+        core::json settings = core::json::object();
+        bool found = false;
+        bool transformEdited = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            for (core::Layer& layer : comp_.layers) {
+                for (auto& slot : layer.clips) {
+                    if (!slot || slot->id != clipId) continue;
+                    settings = slot->source.contains("settings") &&
+                                       slot->source["settings"].is_object()
+                                   ? slot->source["settings"]
+                                   : core::json::object();
+                    core::json graphJson = changed.toJson();
+                    core::syncSvgDocumentsFromFiles(graphJson);
+                    settings["graph"] = std::move(graphJson);
+                    settings["bpm"] = comp_.bpm;
+                    settings["speed_percent"] = core::clipSpeedPercent(*slot, comp_.bpm);
+                    slot->source["settings"] = settings;
+                    // The canonical Transform node is the source of truth: mirror its values
+                    // into the Clip fields the panel sliders and renderer read.
+                    transformEdited = core::syncClipTransformFromNode(*slot);
+                    if (previewCell_ && mix_.preview.clip &&
+                        mix_.preview.clip->id == clipId)
+                        mix_.preview.clip = *slot;
+                    found = true;
+                    break;
+                }
+                if (found) break;
+            }
+        }
+        if (!found) {
+            closeNodeEditor();
+            return false;
+        }
+        render::SourceUpdate update;
+        update.clip_id = clipId;
+        update.id = "rona_nodes";
+        update.settings = std::move(settings);
+        render::sendSourceUpdate(mix_, std::move(update));
+        if (std::getenv("RONA_NODES_DEBUG"))
+            std::fprintf(stderr, "rona-nodes editor change clip=%llu\n",
+                         static_cast<unsigned long long>(clipId));
+        // The clip panel only lists pinned parameters, so it has to be rebuilt when the
+        // pin list changes ? and once more when the editor closes.
+        const std::string exposedSig = graphExposedSignature(changed);
+        if (exposedSig != nodeEditorExposedSignature_) {
+            nodeEditorExposedSignature_ = exposedSig;
+            rebuildInspector();
+        }
+        if (transformEdited) scheduleInspectorRebuild(120);
+        refreshGrid();
+        applyPreviewSource();
+    return true;
+}
+
 void MainWindow::openNodeEditor(int layer, int column) {
     core::NodeGraph graph;
     uint64_t clipId = 0;
@@ -18155,223 +18731,7 @@ void MainWindow::openNodeEditor(int layer, int column) {
             });
     }
     editor->setOnChanged([this, clipId, clipGraphMode](const core::NodeGraph& changed) {
-        if (clipGraphMode) {
-            bool found = false;
-            bool transformEdited = false;
-            bool pushMediaRange = false;
-            bool pushSourceUpdate = false;
-            bool pushParamPatch = false;
-            bool pushNodeVisualUpdate = false;
-            std::string paramPatchText;
-            core::json nodeVisualSettings = core::json::object();
-            int patchWidth = comp_.width;
-            int patchHeight = comp_.height;
-            int patchSpeed = 100;
-            double patchBpm = comp_.bpm;
-            std::string sourceUpdateId;
-            core::json sourceUpdateSettings = core::json::object();
-            core::json mediaSettings = core::json::object();
-            {
-                std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-                for (core::Layer& layer : comp_.layers) {
-                    for (auto& slot : layer.clips) {
-                        if (!slot || slot->id != clipId || !slot->clip_graph) continue;
-                        const core::json oldSource = slot->source;
-                        const core::NodeGraph previousGraph = slot->clip_graph->graph;
-                        const float oldPosX = slot->pos_x;
-                        const float oldPosY = slot->pos_y;
-                        const float oldScaleX = slot->scale_x;
-                        const float oldScaleY = slot->scale_y;
-                        const float oldRotZ = slot->rotation_z;
-                        const float oldAnchorX = slot->anchor_x;
-                        const float oldAnchorY = slot->anchor_y;
-                        slot->clip_graph->graph = changed;
-                        // First connected clip instrument detaches the automatic layer MIDI
-                        // route; manual re-adding keeps split routing possible.
-                        core::clipGraphReconcileAfterEdit(*slot, previousGraph);
-                        // Node Editor edits flow into the legacy mirror so the existing
-                        // engine/Clip Panel stay in sync; other nodes in the graph are kept.
-                        core::syncClipFromClipGraph(*slot);
-                        transformEdited =
-                            oldPosX != slot->pos_x || oldPosY != slot->pos_y ||
-                            oldScaleX != slot->scale_x || oldScaleY != slot->scale_y ||
-                            oldRotZ != slot->rotation_z || oldAnchorX != slot->anchor_x ||
-                            oldAnchorY != slot->anchor_y;
-                        if (core::clipGraphUsesNodeVisuals(*slot)) {
-                            // Any edited node parameter (Transform, 3D light/camera/material,
-                            // visual FX, etc.) travels as a lightweight param_patch; the
-                            // source is only recreated when topology or node data changed.
-                            const std::string patchText = nodeParamPatchBetween(
-                                previousGraph, slot->clip_graph->graph);
-                            if (!patchText.empty()) {
-                                paramPatchText = patchText;
-                                pushParamPatch = true;
-                                if (slot->source.contains("settings") &&
-                                    slot->source["settings"].is_object()) {
-                                    patchWidth = slot->source["settings"].value(
-                                        "width", comp_.width);
-                                    patchHeight = slot->source["settings"].value(
-                                        "height", comp_.height);
-                                }
-                                patchSpeed = core::clipSpeedPercent(*slot, comp_.bpm);
-                                patchBpm = comp_.bpm;
-                            } else if (previousGraph.nodes != slot->clip_graph->graph.nodes ||
-                                       previousGraph.cables != slot->clip_graph->graph.cables) {
-                                // Topology / non-scalar change (including cable disconnect):
-                                // push the full derived visual graph immediately instead of
-                                // waiting for the next source re-create or dropping the edit.
-                                nodeVisualSettings = core::json::object();
-                                nodeVisualSettings["graph"] = core::clipGraphNodeVisualJson(*slot);
-                                nodeVisualSettings["width"] = comp_.width;
-                                nodeVisualSettings["height"] = comp_.height;
-                                nodeVisualSettings["bpm"] = comp_.bpm;
-                                nodeVisualSettings["speed_percent"] =
-                                    core::clipSpeedPercent(*slot, comp_.bpm);
-                                pushNodeVisualUpdate = true;
-                            }
-                        }
-                        if (previewCell_ && mix_.preview.clip &&
-                            mix_.preview.clip->id == clipId)
-                            mix_.preview.clip = *slot;
-                        if (slot->source != oldSource) {
-                            const std::string id =
-                                slot->source.value("id", std::string());
-                            if (!id.empty()) {
-                                pushSourceUpdate = true;
-                                sourceUpdateId = id;
-                                sourceUpdateSettings =
-                                    slot->source.contains("settings") &&
-                                            slot->source["settings"].is_object()
-                                        ? slot->source["settings"]
-                                        : core::json::object();
-                                sourceUpdateSettings["bpm"] = comp_.bpm;
-                                sourceUpdateSettings["speed_percent"] =
-                                    core::clipSpeedPercent(*slot, comp_.bpm);
-                            }
-                        }
-                        if (slot->source.value("id", std::string()) == "rona_media") {
-                            pushMediaRange = true;
-                            mediaSettings = core::json::object();
-                            mediaSettings["clip_id"] =
-                                static_cast<long long>(slot->id);
-                            mediaSettings["in_point"] =
-                                static_cast<double>(slot->in_point);
-                            mediaSettings["out_point"] =
-                                static_cast<double>(slot->out_point);
-                            mediaSettings["play_mode"] =
-                                static_cast<int>(slot->play_mode);
-                            mediaSettings["speed_percent"] =
-                                core::clipSpeedPercent(*slot, comp_.bpm);
-                        }
-                        found = true;
-                        break;
-                    }
-                    if (found) break;
-                }
-            }
-            if (!found) {
-                closeNodeEditor();
-                return;
-            }
-            if (pushSourceUpdate) {
-                render::SourceUpdate update;
-                update.clip_id = clipId;
-                update.id = sourceUpdateId;
-                update.settings = std::move(sourceUpdateSettings);
-                render::sendSourceUpdate(mix_, std::move(update));
-            }
-            if (pushMediaRange) {
-                render::SourceUpdate update;
-                update.clip_id = clipId;
-                update.id = "rona_media";
-                update.settings = std::move(mediaSettings);
-                render::sendSourceUpdate(mix_, std::move(update));
-            }
-            if (pushParamPatch) {
-                core::json settings = core::json::object();
-                settings["param_patch"] = paramPatchText;
-                settings["width"] = patchWidth;
-                settings["height"] = patchHeight;
-                settings["speed_percent"] = patchSpeed;
-                settings["bpm"] = patchBpm;
-                render::SourceUpdate update;
-                update.clip_id = clipId;
-                update.id = "rona_nodes";
-                update.settings = std::move(settings);
-                render::sendSourceUpdate(mix_, std::move(update));
-            } else if (pushNodeVisualUpdate) {
-                render::SourceUpdate update;
-                update.clip_id = clipId;
-                update.id = "rona_nodes";
-                update.settings = std::move(nodeVisualSettings);
-                render::sendSourceUpdate(mix_, std::move(update));
-            }
-            const std::string exposedSig = graphExposedSignature(changed);
-            if (exposedSig != nodeEditorExposedSignature_) {
-                nodeEditorExposedSignature_ = exposedSig;
-                rebuildInspector();
-            }
-            if (transformEdited) scheduleInspectorRebuild(120);
-            if (midiClipPanel_ && midiClipDock_ && midiClipDock_->isVisible())
-                refreshMidiClipPanel();
-            if (audioClipPanel_ && audioClipDock_ && audioClipDock_->isVisible())
-                refreshAudioClipPanel();
-            refreshGrid();
-            applyPreviewSource();
-            return;
-        }
-        core::json settings = core::json::object();
-        bool found = false;
-        bool transformEdited = false;
-        {
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            for (core::Layer& layer : comp_.layers) {
-                for (auto& slot : layer.clips) {
-                    if (!slot || slot->id != clipId) continue;
-                    settings = slot->source.contains("settings") &&
-                                       slot->source["settings"].is_object()
-                                   ? slot->source["settings"]
-                                   : core::json::object();
-                    core::json graphJson = changed.toJson();
-                    core::syncSvgDocumentsFromFiles(graphJson);
-                    settings["graph"] = std::move(graphJson);
-                    settings["bpm"] = comp_.bpm;
-                    settings["speed_percent"] = core::clipSpeedPercent(*slot, comp_.bpm);
-                    slot->source["settings"] = settings;
-                    // The canonical Transform node is the source of truth: mirror its values
-                    // into the Clip fields the panel sliders and renderer read.
-                    transformEdited = core::syncClipTransformFromNode(*slot);
-                    if (previewCell_ && mix_.preview.clip &&
-                        mix_.preview.clip->id == clipId)
-                        mix_.preview.clip = *slot;
-                    found = true;
-                    break;
-                }
-                if (found) break;
-            }
-        }
-        if (!found) {
-            closeNodeEditor();
-            return;
-        }
-        render::SourceUpdate update;
-        update.clip_id = clipId;
-        update.id = "rona_nodes";
-        update.settings = std::move(settings);
-        render::sendSourceUpdate(mix_, std::move(update));
-        if (std::getenv("RONA_NODES_DEBUG"))
-            std::fprintf(stderr, "rona-nodes editor change clip=%llu\n",
-                         static_cast<unsigned long long>(clipId));
-        // The clip panel only lists pinned parameters, so it has to be rebuilt when the
-        // pin list changes ? and once more when the editor closes.
-        const std::string exposedSig = graphExposedSignature(changed);
-        if (exposedSig != nodeEditorExposedSignature_) {
-            nodeEditorExposedSignature_ = exposedSig;
-            rebuildInspector();
-        }
-        if (transformEdited) scheduleInspectorRebuild(120);
-        refreshGrid();
-        applyPreviewSource();
+        applyClipGraphEdit(clipId, changed, clipGraphMode);
     });
     connect(editor, &QDialog::finished, this, [this](int) {
         // The whole Node Editor session collapses into one app-level undo snapshot.

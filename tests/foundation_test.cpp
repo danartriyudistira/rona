@@ -3181,3 +3181,65 @@ TEST_CASE("ClipRuntimePlan lane providers cover media, MIDI, graph, 3D and HTML 
     CHECK((graphPlan.lanes[1] == ClipLaneSpec{"audio.0", "graph.audio", "audio"}));
     CHECK(clipPlanPreviewKind(graphPlan) == ClipPreviewKind::Video);
 }
+
+TEST_CASE("ClipGraph edit affects every Timeline placement and undo restores it") {
+    using namespace rona::core;
+    Composition comp = Composition::create_default();
+    comp.layers.resize(1);
+    ensureLayerIds(comp);
+    const uint64_t layerId = comp.layers[0].id;
+    Clip clip;
+    clip.id = 77;
+    clip.name = "Shared Clip";
+    clip.source = json{{"id", "rona_media"}, {"type", "obs"}, {"path", "C:/tmp/clip.mp4"}};
+    clip.media_secs = 4.0;
+    REQUIRE(ensureClipGraph(clip));
+    REQUIRE(clip.clip_graph.has_value());
+    NodeGraphNode fx;
+    fx.id = clip.clip_graph->graph.nextNodeId();
+    fx.type = "gltf_mesh";
+    fx.params = json{{"path", "C:/tmp/model.glb"}, {"scale", 1.0f}};
+    clip.clip_graph->graph.nodes.push_back(fx);
+    syncClipGraphFromClip(clip);
+    comp.layers[0].clips[0] = clip;
+    comp.clips[clip.id] = clip;
+    // Two placements reference the same pool clip at different times.
+    comp.timeline.placements = {
+        Placement{1, clip.id, layerId, 0, 1920, 0, false, "A"},
+        Placement{2, clip.id, layerId, 3840, 1920, 0, false, "B"},
+    };
+    ensureTimelinePages(comp);
+    for (int64_t tick : {int64_t{480}, int64_t{4200}}) {
+        const TimelineSnapshot snap = timelineSnapshot(comp, tick);
+        REQUIRE(snap.active.size() == 1);
+        CHECK(snap.active[0].clipId == clip.id);
+    }
+
+    const UndoSnapshot before = UndoSnapshot::capture(comp);
+    // Simulate a Node Editor/command ClipGraph edit: mutate the graph node param, sync mirror.
+    {
+        Clip& live = *comp.layers[0].clips[0];
+        REQUIRE(live.clip_graph.has_value());
+        for (NodeGraphNode& node : live.clip_graph->graph.nodes)
+            if (node.id == fx.id) node.params["scale"] = 2.5f;
+        syncClipFromClipGraph(live);
+        comp.clips[live.id] = live;
+        commitActiveTimeline(comp);
+    }
+    auto graphScaleAt = [&](const Composition& c) {
+        const Clip& current = *c.layers[0].clips[0];
+        for (const NodeGraphNode& node : current.clip_graph->graph.nodes)
+            if (node.id == fx.id) return node.params.value("scale", 0.0f);
+        return 0.0f;
+    };
+    CHECK(graphScaleAt(comp) == Catch::Approx(2.5f));
+    // Both placements still resolve to the same edited pool clip.
+    for (int64_t tick : {int64_t{480}, int64_t{4200}}) {
+        const TimelineSnapshot snap = timelineSnapshot(comp, tick);
+        REQUIRE(snap.active.size() == 1);
+        CHECK(snap.active[0].clipId == clip.id);
+    }
+    // Undo snapshot restores the pre-edit graph parameter (ClipGraph source of truth).
+    comp = before.materialize();
+    CHECK(graphScaleAt(comp) == Catch::Approx(1.0f));
+}

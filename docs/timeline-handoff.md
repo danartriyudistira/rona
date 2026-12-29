@@ -223,12 +223,22 @@ graph lulus test & smoke Windows/Mac.
       `timeline.page.switch` dengan `quantized=false`.
 
 ### Node Editor & ClipGraph bridge
-- [ ] Hubungkan aksi edit ClipGraph/Node Editor/Clip panel ke adapter/command registry yang
+- [x] Hubungkan aksi edit ClipGraph/Node Editor/Clip panel ke adapter/command registry yang
       sama (`MainWindow::executeTimelineCommand`), ClipGraph tetap source of truth, legacy
-      `Clip` tetap mirror.
-- [ ] Tambah command edit clip/ClipGraph yang dibutuhkan Node Editor/MCP tanpa logika media
-      di UI Timeline.
-- [ ] Test: edit graph memengaruhi semua placement clip + undo.
+      `Clip` tetap mirror. **29 Des (Mac):** logika callback `NodeEditorWindow::setOnChanged`
+      diekstrak ke adapter `MainWindow::applyClipGraphEdit(clipId, graph, clipGraphMode)`
+      (sync ClipGraph + mirror `syncClipFromClipGraph`, update renderer `param_patch`/
+      full source/`rona_media`); Node Editor dan command ClipGraph sama-sama memanggil
+      adapter ini; `mutateClipNodeGraph` Clip panel tetap memakai sync core yang sama.
+- [x] Tambah command edit clip/ClipGraph yang dibutuhkan Node Editor/MCP tanpa logika media
+      di UI Timeline. **29 Des (Mac):** command/MCP `timeline.clip.graph.node_param`,
+      `timeline.clip.graph.set_exposed`, `timeline.clip.graph.add_node`,
+      `timeline.clip.graph.remove_node`, `timeline.clip.graph.connect`,
+      `timeline.clip.graph.set` (ganti graph JSON); semua lewat `executeTimelineCommand` →
+      `applyClipGraphEdit` → `commitUndo(true)`.
+- [x] Test: edit graph memengaruhi semua placement clip + undo. **29 Des (Mac):** test
+      `ClipGraph edit affects every Timeline placement and undo restores it` (dua placement
+      pool clip yang sama, edit node ClipGraph, snapshot undo mengembalikan parameter graph).
 
 ### P4 polish, user guide & acceptance v0.3.0
 - [ ] Migrasi bertahap tipe clip legacy (generator/3D/HTML/plugin) ke ClipGraph/capability

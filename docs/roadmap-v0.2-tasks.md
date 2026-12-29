@@ -842,3 +842,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   (`artifacts/benchmarks/micro-20261229-150842.json`). Suite **9562 assertions / 227 test
   cases**, `ctest` 2/2, `ci-local-macos.sh` 8/8 PASS.
 
+- **Node Editor & ClipGraph bridge (29 Des, di atas 0.2.10):** callback `setOnChanged`
+  Node Editor diekstrak ke `MainWindow::applyClipGraphEdit` (satu adapter untuk ClipGraph
+  source of truth + mirror Clip + update renderer); command/MCP baru
+  `timeline.clip.graph.node_param`, `set_exposed`, `add_node`, `remove_node`, `connect`,
+  `set` memanggil adapter + `commitUndo(true)`. Test baru `ClipGraph edit affects every
+  Timeline placement and undo restores it`. Suite **9575 assertions / 228 test cases**,
+  `ctest` 2/2, `ci-local-macos.sh` 8/8 PASS.
+

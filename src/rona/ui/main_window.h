@@ -401,6 +401,10 @@ private:
     /// virtual input sliders and the recorded mouse take.
     void openHtmlSettings(int layer, int column);
     void openNodeEditor(int layer, int column);
+    /// Applies a Node Editor / command graph edit to the pool clip with `clipId`, syncing
+    /// the ClipGraph source of truth, legacy Clip mirror and live renderer updates.
+    bool applyClipGraphEdit(uint64_t clipId, const core::NodeGraph& changed,
+                            bool clipGraphMode);
     /// v0.3 M3 Timeline panel: refresh from comp_, seek transport, add selected clip at
     /// playhead, and accept Session cell drops from the grid.
     void refreshTimelinePanel();
