@@ -737,6 +737,17 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `CookJob` mengirim straight RGBA (`Format_RGBA8888`) dan memakai `HapPreset::HapAlpha`
   (`-format hap_alpha`); resep visual lama `hap`/`hapq` dipetakan ke `hap_alpha` agar cook
   opaque menjadi `NeedsRecook` + fallback live; `RONA_COOK_SMOKE` memverifikasi corner
-  alpha 0 / center alpha 255. Test suite 9198 assertions / 217 test cases (setelah
-  milestone editing UI Timeline).
+  alpha 0 / center alpha 255. Test suite 9224 assertions / 218 test cases (setelah
+  milestone workflow P1 Timeline).
+
+- **v0.3 Timeline P1 workflow (29 Des, di atas 0.2.10):** seek tanpa retrigger
+  (`TimelinePlaybackEvent::Seeked` + `clipTick`; `TimelinePlayer::seek` diff active set),
+  `AudioClipSpec.seekSerial` / `LayerRuntime.placement_seek_serial` (audio/stretcher
+  seek in-place), `needTimelineSeek` untuk OBS native video + `VideoSync.timelineSeekSerial`
+  untuk engine video (tanpa `generation++`/rebuild); layer lock clip
+  (`clipAllowedOnLayer`, validasi `validateTimeline`, add/drop/move UI); compiler modular
+  `ClipRuntimePlan` (`clip_runtime_plan.{h,cpp}`) dipakai preview Timeline untuk capability
+  visual/audio/MIDI/transport. Versi tetap 0.2.10; suite **9224 assertions / 218 test
+  cases**, `ctest` 2/2, release smoke lulus. Belum: ClipLane/PlacementRuntimeService penuh,
+  transport focus/arbiter + command registry, multi-timeline page.
 
