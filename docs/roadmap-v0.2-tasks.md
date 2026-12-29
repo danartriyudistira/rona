@@ -801,3 +801,15 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   `TransportArbiter::resetOverrides()` (lock tetap), reset field placement di LayerRuntime;
   tombol Stop Layer Control lewat command `timeline.stop_all_layers` (MCP tersedia). Versi
   tetap 0.2.10; suite **9507 assertions / 225 test cases**, `ctest` 2/2, release smoke lulus.
+
+- **P1 lane provider media/graph/generic (29 Des, di atas 0.2.10):** `timeline_lanes.cpp`
+  mendaftarkan provider `media.video`, `media.audio`, `graph.visual`, `graph.audio`,
+  `generic.visual` (`TrackedTransportLane`: context/loop/playing/active) di samping
+  `midi.clip` sehingga semua key `ClipRuntimePlan::lanes` punya factory; `timeline.lanes`
+  melaporkan 6 provider. Compiler `ClipRuntimePlan` kini memetakan `rona_nodes` ke
+  `graph.visual` (bukan `generic.visual`). Test baru
+  `ClipRuntimePlan lane providers cover media, MIDI, graph, 3D and HTML clips` (audio-only,
+  HTML, 3D glTF graph, ClipGraph visual+audio). Suite **9529 assertions / 226 test cases**,
+  `ctest` 2/2, `ci-local-macos.sh` 8/8 PASS. Pemindahan aksi engine seek/loop media dari
+  bridge `LayerRuntime` host ke provider masih lanjut.
+

@@ -157,17 +157,23 @@ Urutan disarankan; kerjakan satu paket per commit kecil + test + smoke. Update s
 bagian ini saat selesai agar tim Windows tahu progresnya.
 
 ### P1 sisa — provider `ClipLane` nyata & kurangi hardcode host
-- [ ] Provider `media.video` + `media.audio` (engine/OBS native/ClipGraph lanes): daftarkan
-      di `timeline_lanes.cpp` atau modul provider terpisah; test kontrak lane + smoke.
-- [ ] Provider `graph.visual` / `graph.audio` / `generic.visual`: pastikan kebutuhan
-      transport (seek/loop/start) ditangani di lane provider, bukan cabang tipe clip baru
-      di Timeline/MainWindow.
+- [~] Provider `media.video` + `media.audio` (engine/OBS native/ClipGraph lanes):
+      **29 Des (Mac)** — factory `media.video`, `media.audio`, `graph.visual`, `graph.audio`,
+      `generic.visual`, `midi.clip` sudah terdaftar di `timeline_lanes.cpp`
+      (`TrackedTransportLane` menyimpan context/loop/playing; `timeline.lanes` melaporkan
+      6 provider). Engine seek/loop media masih lewat bridge `LayerRuntime` di host
+      (`needTimelineSeek`, `timelineSeekSerial`, `AudioClipSpec.seekSerial`) — pemindahan
+      aksi engine ke provider adalah langkah berikutnya.
+- [~] Provider `graph.visual` / `graph.audio` / `generic.visual`: terdaftar + compiler
+      `ClipRuntimePlan` mengklasifikasikan `rona_nodes` sebagai `graph.visual` (sebelumnya
+      fallback `generic.visual`); engine transport tetap bridge host sampai refactor selesai.
 - [ ] Pindahkan cabang hardcode `MainWindow::syncAudioEngine()` dan
       `MainWindow::enforceUiTransport()` secara bertahap ke provider. Jangan mengubah
       perilaku seek/scrub/loop yang sudah lulus; verifikasi dengan `rona-tests`, release
       smoke, dan uji manual Timeline media/MIDI/node graph.
-- [ ] Perluas test compiler `ClipRuntimePlan` per tipe clip (media/MIDI/generator/3D/HTML/
-      ClipGraph) dan test bahwa plan menghasilkan `lanes[]` yang tepat.
+- [x] Perluas test compiler `ClipRuntimePlan` per tipe clip (media/MIDI/generator/3D/HTML/
+      ClipGraph) dan test bahwa plan menghasilkan `lanes[]` yang tepat
+      (`ClipRuntimePlan lane providers cover media, MIDI, graph, 3D and HTML clips`).
 
 **Exit:** tidak ada cabang `if (sourceId/extension/nodeType)` baru di Timeline/MainWindow;
 provider bisa ditambah modul baru tanpa mengubah Timeline; `midi.clip` + provider media/

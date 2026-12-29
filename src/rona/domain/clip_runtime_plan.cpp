@@ -93,8 +93,10 @@ ClipRuntimePlan compileClipRuntimePlan(const Composition& composition, const Cli
     // the only place that translates legacy clip/ClipGraph details into these keys.
     if (plan.hasVisual) {
         std::string provider = "generic.visual";
-        if (graphVisual) provider = "graph.visual";
-        else if (!plan.videoAssets.empty()) provider = "media.video";
+        if (graphVisual || sourceId == "rona_nodes")
+            provider = "graph.visual";
+        else if (!plan.videoAssets.empty())
+            provider = "media.video";
         else if (clipHasSplitMediaGraph(clip) && clipEngineHasVideoLane(clip))
             provider = "media.video";
         plan.lanes.push_back(ClipLaneSpec{"visual", provider, "visual"});

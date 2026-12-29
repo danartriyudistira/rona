@@ -3023,3 +3023,75 @@ TEST_CASE("Legacy opaque HAP cooks are remapped to HAP Alpha for recook") {
     audio.codec = "hapq";
     CHECK(cookRecipeFromMeta(audio).codec == "hapq");
 }
+
+TEST_CASE("ClipRuntimePlan lane providers cover media, MIDI, graph, 3D and HTML clips") {
+    using namespace rona::core;
+    Composition comp = Composition::create_default();
+    comp.bpm = 120.0f;
+
+    // Legacy audio-only media -> media.audio lane, audio preview.
+    Clip audioOnly;
+    audioOnly.id = 30;
+    audioOnly.source = json{{"id", "ffmpeg_source"},
+                            {"type", "obs"},
+                            {"settings", json{{"local_file", "C:/tmp/song.mp3"}}}};
+    audioOnly.media_secs = 3.0;
+    const ClipRuntimePlan audioPlan = compileClipRuntimePlan(comp, audioOnly);
+    CHECK_FALSE(audioPlan.hasVisual);
+    CHECK(audioPlan.hasAudio);
+    CHECK_FALSE(audioPlan.hasMidi);
+    REQUIRE(audioPlan.lanes.size() == 1);
+    CHECK((audioPlan.lanes[0] == ClipLaneSpec{"audio.0", "media.audio", "audio"}));
+    CHECK(clipPlanPreviewKind(audioPlan) == ClipPreviewKind::Audio);
+
+    // Browser/HTML source -> generic.visual lane, generator preview.
+    Clip html;
+    html.id = 31;
+    html.source = json{{"id", "browser_source"},
+                       {"type", "obs"},
+                       {"settings", json{{"local_file", false},
+                                         {"url", "https://example.com"}}}};
+    const ClipRuntimePlan htmlPlan = compileClipRuntimePlan(comp, html);
+    CHECK(htmlPlan.hasVisual);
+    REQUIRE(htmlPlan.lanes.size() == 1);
+    CHECK((htmlPlan.lanes[0] == ClipLaneSpec{"visual", "generic.visual", "visual"}));
+    CHECK(clipPlanPreviewKind(htmlPlan) == ClipPreviewKind::Generator);
+
+    // 3D glTF node graph (rona_nodes) -> graph.visual, not generic.visual.
+    Clip gltf;
+    gltf.id = 32;
+    gltf.source = json{
+        {"id", "rona_nodes"},
+        {"type", "obs"},
+        {"settings",
+         json{{"graph",
+               json{{"nodes", json::array({json{{"id", 1},
+                                                {"type", "gltf_mesh"},
+                                                {"params", {{"path", "C:/tmp/model.glb"}}}},
+                                           json{{"id", 2}, {"type", "output"}}})}}}}}};
+    const ClipRuntimePlan gltfPlan = compileClipRuntimePlan(comp, gltf);
+    CHECK(gltfPlan.hasVisual);
+    REQUIRE(gltfPlan.lanes.size() == 1);
+    CHECK((gltfPlan.lanes[0] == ClipLaneSpec{"visual", "graph.visual", "visual"}));
+    CHECK(clipPlanPreviewKind(gltfPlan) == ClipPreviewKind::Generator);
+
+    // ClipGraph with media + visual effect node -> graph.visual + graph.audio lanes.
+    Clip clipGraph;
+    clipGraph.id = 33;
+    clipGraph.source = json{{"id", "rona_media"}, {"type", "obs"}, {"path", "C:/tmp/clip.mp4"}};
+    clipGraph.media_secs = 4.0;
+    REQUIRE(ensureClipGraph(clipGraph));
+    REQUIRE(clipGraph.clip_graph.has_value());
+    NodeGraphNode fx;
+    fx.id = clipGraph.clip_graph->graph.nextNodeId();
+    fx.type = "gltf_mesh";
+    fx.params = json{{"path", "C:/tmp/model.glb"}};
+    clipGraph.clip_graph->graph.nodes.push_back(fx);
+    const ClipRuntimePlan graphPlan = compileClipRuntimePlan(comp, clipGraph);
+    CHECK(graphPlan.hasVisual);
+    CHECK(graphPlan.hasAudio);
+    REQUIRE(graphPlan.lanes.size() == 2);
+    CHECK((graphPlan.lanes[0] == ClipLaneSpec{"visual", "graph.visual", "visual"}));
+    CHECK((graphPlan.lanes[1] == ClipLaneSpec{"audio.0", "graph.audio", "audio"}));
+    CHECK(clipPlanPreviewKind(graphPlan) == ClipPreviewKind::Video);
+}
