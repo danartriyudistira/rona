@@ -781,8 +781,6 @@ private:
     QToolButton* layerTransportStop_ = nullptr;
     bool transportPaused_ = false;         ///< global transport pause (all clips + clock)
     bool previewStoppedByTransport_ = false; ///< stop froze the preview clip too
-    std::array<RotaryKnob*, 8> dashboardSliders_{};
-    std::array<QLabel*, 8> dashboardLabels_{};
     QDockWidget* dashboardDock_ = nullptr;
     QDockWidget* timelineDock_ = nullptr;
     TimelinePanel* timelinePanel_ = nullptr;

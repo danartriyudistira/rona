@@ -3331,33 +3331,6 @@ void MainWindow::buildUi() {
     compLayout->setContentsMargins(6, 6, 6, 6);
     compLayout->setSpacing(6);
 
-    // --- Dashboard (8 Global Macro Links 1..8)  -  rotary knobs, top of the Composition panel ---
-    auto* dashSection = new InspectorSection(QStringLiteral("Dashboard (Links 1-8)"), compPage);
-    compLayout->addWidget(dashSection);
-    QVBoxLayout* dashBody = dashSection->body();
-    auto* dashRow = new QHBoxLayout();
-    dashRow->setSpacing(4);
-    for (int d = 0; d < 8; ++d) {
-        auto* knob = new RotaryKnob(compPage);
-        knob->setRange(0, 1000);
-        knob->setTitle(QStringLiteral("Link %1").arg(d + 1));
-        knob->setToolTip(QStringLiteral(
-            "Global Dashboard Link %1 (0..100%%)  -  bind any slider via Gear -> Dashboard "
-            " |  drag up/down, Shift = fine, double-click = reset")
-                             .arg(d + 1));
-        knob->setValue(std::clamp(
-            static_cast<int>(std::lround(comp_.dashboard[static_cast<size_t>(d)] * 1000.0f)), 0,
-            1000));
-        dashboardSliders_[static_cast<size_t>(d)] = knob;
-        connect(knob, &RotaryKnob::valueChanged, this, [this, d](int v) {
-            const float norm = std::clamp(v / 1000.0f, 0.0f, 1.0f);
-            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-            comp_.dashboard[static_cast<size_t>(d)] = norm;
-        });
-        dashRow->addWidget(knob, 1);
-    }
-    dashBody->addLayout(dashRow);
-
     // Collapsible green sections, like Resolume's inspector groups.
     auto* canvasSection = new InspectorSection(QStringLiteral("Composition"), compPage);
     compLayout->addWidget(canvasSection);
@@ -26923,22 +26896,6 @@ void MainWindow::removeDeck(size_t deckIndex) {
 }
 
 void MainWindow::refreshDashboardPanel() {
-    std::array<float, 8> vals{};
-    {
-        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        vals = comp_.dashboard;
-    }
-    for (size_t d = 0; d < 8; ++d) {
-        if (dashboardSliders_[d]) {
-            const QSignalBlocker b(dashboardSliders_[d]);
-            dashboardSliders_[d]->setValue(
-                std::clamp(static_cast<int>(std::lround(vals[d] * 1000.0f)), 0, 1000));
-        }
-        if (dashboardLabels_[d]) {
-            dashboardLabels_[d]->setText(
-                QStringLiteral("%1%").arg(static_cast<int>(std::lround(vals[d] * 100.0f))));
-        }
-    }
     syncDashboardPanel();
 }
 
@@ -27051,15 +27008,6 @@ bool MainWindow::applyDashboardTargetLocked(const std::string& target, float val
             if (!parseIndexToken(parts[2], index, 7)) return false;
             const float v = std::clamp(value, 0.0f, 1.0f);
             comp_.dashboard[static_cast<size_t>(index)] = v;
-            if (dashboardSliders_[static_cast<size_t>(index)]) {
-                const QSignalBlocker block(dashboardSliders_[static_cast<size_t>(index)]);
-                dashboardSliders_[static_cast<size_t>(index)]->setValue(
-                    std::clamp(static_cast<int>(std::lround(v * 1000.0f)), 0, 1000));
-            }
-            if (dashboardLabels_[static_cast<size_t>(index)]) {
-                dashboardLabels_[static_cast<size_t>(index)]->setText(
-                    QStringLiteral("%1%").arg(static_cast<int>(std::lround(v * 100.0f))));
-            }
             return true;
         }
         if ((parts[1] == "fx" || parts[1] == "effect") && parts.size() >= 4) {

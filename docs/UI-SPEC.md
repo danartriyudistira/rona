@@ -112,7 +112,6 @@ patterns rather than introducing another UI kit.
 | `PreviewDisplay` | `src/rona/ui/preview_display.h` | Native libobs display host for Preview/Composition monitors: fit modes, zoom/pan, 90% safe area, transform editing, interactive-source forwarding |
 | `TimelinePanel` | `src/rona/ui/timeline_panel.h` | Timeline dock: dual ruler, tool row, page tabs, layer rows, placement blocks, playhead, markers, loop, scrub, keyboard edits, density/collapse |
 | `TrimBar` | `src/rona/ui/trim_bar.h` | Clip trim bar: in/out handles (cyan/magenta), playhead, cue markers |
-| `RotaryKnob` | `src/rona/ui/rotary_knob.h` | Dashboard Link 1–8 rotary knob; drag up/down, Shift = fine, double-click reset |
 | `DashboardPanel` / `DashboardCanvasWidget` | `src/rona/ui/dashboard_panel.h` | Dashboard dock with layout combo, MIDI status, Edit in Browser, Performance Mode, embedded canvas |
 | `FileBrowser` | `src/rona/ui/file_browser.h` | Files dock: path bar, media filter, search, favorites, drag/double-click into cells |
 | `AudioClipPanel` | `src/rona/ui/audio_clip_panel.h` | Audio Clip/Warp editor: waveform, markers, loop brackets, warp controls, BPM snap |

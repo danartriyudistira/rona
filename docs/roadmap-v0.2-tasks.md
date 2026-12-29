@@ -983,3 +983,9 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   posisi target dan memanggil `QTabBar::moveTab()` saat dilepas (urutan tab ikut tersimpan
   di layout). Drag tab ke tab bar group lain menabify ke group tersebut. Build, suite,
   `ctest` 2/2, dan release smoke lulus.
+
+- **Hapus Dashboard Links 1-8 dari tab Composition (30 Des, di atas 0.2.10):** section
+  `Dashboard (Links 1-8)` beserta 8 rotary knob dihapus dari panel Composition; data
+  `comp_.dashboard` dan Dashboard dock tetap dipertahankan. Binding knob lama dan array
+  `dashboardSliders_`/`dashboardLabels_` dibersihkan. Build, suite, `ctest` 2/2, release
+  smoke lulus.
