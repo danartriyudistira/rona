@@ -132,7 +132,7 @@ public:
     void setEffectScope(EffectScope scope);
     void rebuildLayerEffects();
     void rebuildCompositionEffects();
-    void trigger(int layer, int column);
+    bool trigger(int layer, int column);
     void launchColumn(int column);
     /// Independent Layer Control display groups: M/A/V sliders, left controls
     /// (X/B/S/blend/name/lock/bus) and right controls (monitor/transport/transition).

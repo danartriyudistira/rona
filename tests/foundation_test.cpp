@@ -2628,6 +2628,12 @@ TEST_CASE("Transport arbiter guards Session triggers in Timeline Armed focus") {
     arbiter.resetOverrides();
     CHECK(arbiter.owner(10) == LayerOwner::SessionLive);
     CHECK(arbiter.owner(20) == LayerOwner::Locked);
+    // Legacy layers without ids must not fail Session triggers while focus allows them.
+    arbiter.setFocus(TransportFocus::SessionLive);
+    CHECK(arbiter.noteSessionLaunch(0, false));
+    arbiter.setFocus(TransportFocus::TimelineArmed);
+    CHECK_FALSE(arbiter.noteSessionLaunch(0, false));
+    CHECK(arbiter.noteSessionLaunch(0, true));
     arbiter.setFocus(TransportFocus::SessionLive);
     CHECK(arbiter.canSessionLaunch(10, false));
 }

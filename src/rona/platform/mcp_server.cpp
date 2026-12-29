@@ -122,8 +122,8 @@ struct McpServer::Impl {
             if (!window) return QJsonObject{{"error", "RONA window is not ready"}};
             const int layer = input.value("layer").toInt(0);
             const int column = input.value("column").toInt(0);
-            window->trigger(layer, column);
-            return QJsonObject{{"triggered", true}, {"layer", layer}, {"column", column}};
+            const bool triggered = window->trigger(layer, column);
+            return QJsonObject{{"triggered", triggered}, {"layer", layer}, {"column", column}};
         }
         if (method == QStringLiteral("timeline.commands")) {
             if (!window) return QJsonObject{{"error", "RONA window is not ready"}};

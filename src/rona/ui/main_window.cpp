@@ -2483,6 +2483,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     // projects bring their own canvas size.
     comp_.width = 1920;
     comp_.height = 1080;
+    // Layer ids are required by Timeline layer-lock and TransportArbiter ownership even for
+    // legacy/v2 projects that do not serialize them; assign them in memory at startup.
+    core::ensureLayerIds(comp_);
     registerTimelineCommands();
     render::registerBuiltinTimelineLanes(timelineLaneRegistry_);
 
@@ -13525,6 +13528,7 @@ void MainWindow::resetProject() {
         comp_ = core::Composition::create_default();
         comp_.width = 1920;
         comp_.height = 1080;
+        core::ensureLayerIds(comp_);
         timelinePlayback_.stop();
         timelineConfigValid_ = false;
         timelineConfigured_ = {};
@@ -13730,6 +13734,9 @@ bool MainWindow::openProjectPath(const QString& path) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_ = std::move(loaded);
+        // Legacy v2 projects have no serialized Layer::id; assign stable ids before the
+        // Timeline/TransportArbiter guards start tracking per-layer ownership.
+        core::ensureLayerIds(comp_);
         timelinePlayback_.stop();
         timelineConfigValid_ = false;
         timelineConfigured_ = {};
@@ -19395,6 +19402,7 @@ void MainWindow::restoreUndoState(const UndoState& state) {
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
         comp_ = state.snapshot.materialize();
+        core::ensureLayerIds(comp_);
         timelinePlayback_.stop();
         timelineConfigValid_ = false;
         timelineConfigured_ = {};
@@ -24966,28 +24974,35 @@ void MainWindow::addVideosDialog() {
     for (const QString& file : files) addVideo(file);
 }
 
-void MainWindow::trigger(int layer, int column) {
+bool MainWindow::trigger(int layer, int column) {
     bool queued = false;
     bool hadClip = false;
+    bool accepted = false;
     {
         std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
-        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return;
+        if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) return false;
+        if (comp_.layers[static_cast<size_t>(layer)].id == 0) core::ensureLayerIds(comp_);
         const bool explicitOverride =
             (QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier) != 0;
         const uint64_t layerId = comp_.layers[static_cast<size_t>(layer)].id;
         if (!transportArbiter_.noteSessionLaunch(layerId, explicitOverride)) {
-            setStatusNotice(
-                QStringLiteral("Layer %1 dikuasai Timeline — Alt+klik untuk Override atau Arm off")
-                    .arg(layer + 1),
-                3.0);
-            return;
+            if (transportArbiter_.isLocked(layerId))
+                setStatusNotice(
+                    QStringLiteral("Layer %1 terkunci \u2014 unlock untuk trigger").arg(layer + 1),
+                    3.0);
+            else
+                setStatusNotice(
+                    QStringLiteral("Layer %1 dikuasai Timeline \u2014 Alt+klik untuk Override atau Arm off")
+                        .arg(layer + 1),
+                    3.0);
+            return false;
         }
         if (mix_.layers.size() < comp_.layers.size()) mix_.layers.resize(comp_.layers.size());
         if (lastLayerColumn_.size() < comp_.layers.size())
             lastLayerColumn_.resize(comp_.layers.size(), -1);
 
         const auto& clips = comp_.layers[layer].clips;
-        if (column < 0 || column >= static_cast<int>(clips.size())) return;
+        if (column < 0 || column >= static_cast<int>(clips.size())) return false;
         lastLayerColumn_[static_cast<size_t>(layer)] = column;
 
         syncSessionControllerLocked();
@@ -25006,6 +25021,7 @@ void MainWindow::trigger(int layer, int column) {
             hadClip = true;
         }
         if (!liveMode_ && !queued) render::takeProgram(mix_);
+        accepted = true;
     }
     // All widget work happens after releasing mix_.mutex. Triggering is intentionally
     // decoupled from edit selection (lastCell_): the Clip inspector is NOT rebuilt here, so
@@ -25013,6 +25029,7 @@ void MainWindow::trigger(int layer, int column) {
     refreshGrid();
     if (hadClip) applyPreviewSource();
     syncResolumeLink();
+    return accepted;
 }
 
 void MainWindow::applyTriggerLocked(int layer, int column) {

@@ -66,9 +66,11 @@ public:
     }
 
     /// Records an accepted Session launch. Returns false when the launch is denied.
+    /// A zero layer id (legacy/unassigned project) cannot be ownership-tracked, but it
+    /// must not make Session triggers fail while focus allows them.
     bool noteSessionLaunch(uint64_t layerId, bool explicitOverride) {
-        if (layerId == 0) return false;
         if (!canSessionLaunch(layerId, explicitOverride)) return false;
+        if (layerId == 0) return true;
         const LayerOwner before = owner(layerId);
         if (before == LayerOwner::Timeline)
             owners_[layerId] = LayerOwner::SessionOverride;

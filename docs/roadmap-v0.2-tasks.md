@@ -912,3 +912,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   blok kanan). Preferensi `layerControl/showLeftControls`/`showRightControls` (migrasi dari
   `showControls`/`compact`). Versi tetap 0.2.10; suite **16782 assertions / 229 test cases**,
   `ctest` 2/2, startup GUI mode baru lulus.
+
+- **Fix trigger rejected pada project legacy v2 (29 Des, di atas 0.2.10):** project v2
+  (termasuk Rona Demo V020) tidak punya `Layer::id`; `TransportArbiter::noteSessionLaunch`
+  lama menolak layer id 0 sehingga cell tidak jalan dan Composition/Preview Monitor gelap.
+  Fix: `ensureLayerIds(comp_)` di constructor/reset/openProject/restoreUndo, defensive
+  `noteSessionLaunch(0)` mengikuti fokus/override, `MainWindow::trigger()` mengembalikan
+  bool dan MCP `composition.trigger` melaporkan hasil sebenarnya (bukan selalu true), pesan
+  notice membedakan layer terkunci vs Timeline Armed. Suite **16785 assertions / 229 test cases**, `ctest` 2/2, release smoke lulus.
