@@ -143,6 +143,9 @@ void LayerStrip::setCompactMode(bool compact) {
         videoFader_->setGeometry(46, 0, 20, totalHeight);
         for (IconButton* button : {gear_, autopilot_, prev_, playPause_, next_})
             button->hide();
+        renaming_ = false;
+        dragReady_ = false;
+        suppressClick_ = false;
         nameEdit_->hide();
         hovered_ = Region::None;
         pressed_ = Region::None;
