@@ -29,6 +29,7 @@
 #include <cmath>
 
 #include "rona/domain/clip_index.h"
+#include "rona/domain/clip_runtime_plan.h"
 #include "rona/domain/model.h"
 #include "rona/engine/audio_engine.h"
 #include "rona/ui/clip_cell.h"
@@ -82,14 +83,6 @@ QString timecodeLabelText(int64_t ticks, double bpm) {
         .arg((whole / 60) % 60, 2, 10, QLatin1Char('0'))
         .arg(whole % 60, 2, 10, QLatin1Char('0'))
         .arg(frames, 2, 10, QLatin1Char('0'));
-}
-
-std::string lowerExtension(const std::string& path) {
-    const auto dot = path.find_last_of('.');
-    if (dot == std::string::npos) return {};
-    std::string ext = path.substr(dot + 1);
-    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return ext;
 }
 
 QString compactButtonStyle() {
@@ -798,11 +791,10 @@ protected:
                     }
                 }
                 if (delta < -minStart) delta = -minStart;
-                int row = yToRow(pos.y());
-                if (row < 0) row = pressRow_;
-                int rowDelta = row - pressRow_;
-                if (minRow <= maxRow)
-                    rowDelta = std::clamp(rowDelta, -minRow, rowCount() - 1 - maxRow);
+                // Clips are locked to their source layer: Timeline move is horizontal-only.
+                int rowDelta = 0;
+                (void)minRow;
+                (void)maxRow;
                 dragDelta_ = delta;
                 dragRowDelta_ = rowDelta;
                 owner_->previewBlocks_.clear();
@@ -1409,30 +1401,15 @@ void TimelinePanel::setComposition(const core::Composition& composition) {
     clipKinds_.clear();
     midiOverlays_.clear();
     std::map<uint64_t, std::string> newAudioPaths;
-    auto classify = [](const core::Clip& clip) {
-        const std::string sourceId = clip.source.value("id", std::string());
-        if (sourceId == "rona_midi" || sourceId == "rona_midi_out" ||
-            !clip.midi_clip.notes.empty())
-            return ClipKind::Midi;
-        std::string path = core::clipSourceMediaFile(clip);
-        if (path.empty()) path = clip.source.value("path", sourceId);
-        const std::string ext = lowerExtension(path);
-        static const char* videoExts[] = {"mp4", "mov", "mkv", "webm", "avi", "m4v",
-                                          "ts",  "mpg", "mpeg", "mxf", "wmv"};
-        static const char* audioExts[] = {"wav", "mp3", "flac", "ogg", "aiff",
-                                          "aif", "m4a", "aac",  "opus"};
-        for (const char* e : videoExts)
-            if (ext == e) return ClipKind::Video;
-        for (const char* e : audioExts)
-            if (ext == e) return ClipKind::Audio;
-        if (sourceId == "rona_media" || sourceId == "ffmpeg_source" ||
-            sourceId == "vlc_source" || clip.media_secs.value_or(0.0) > 0.0)
-            return ClipKind::Video;
-        return ClipKind::Generator;
-    };
     auto collect = [&](const core::Clip& clip) {
         if (!clip.name.empty()) clipNames_.emplace(clip.id, clip.name);
-        clipKinds_.emplace(clip.id, classify(clip));
+        const core::ClipRuntimePlan plan = core::compileClipRuntimePlan(composition, clip);
+        ClipKind kind = ClipKind::Generator;
+        if (core::clipPlanIsMidiOnly(plan)) kind = ClipKind::Midi;
+        else if (core::clipPlanIsAudioOnly(plan)) kind = ClipKind::Audio;
+        else if (plan.hasVisual)
+            kind = plan.videoAssets.empty() ? ClipKind::Generator : ClipKind::Video;
+        clipKinds_[clip.id] = kind;
         core::MidiClipData midi = clip.midi_clip;
         if (midi.notes.empty() && clip.clip_graph) {
             core::MidiClipData extracted;
@@ -1445,8 +1422,10 @@ void TimelinePanel::setComposition(const core::Composition& composition) {
             overlay.lengthBeats = midi.length_beats > 0.0f ? midi.length_beats : 4.0f;
             midiOverlays_[clip.id] = std::move(overlay);
         }
-        const std::string audioPath = core::clipPlaybackAudioFile(clip);
-        if (!audioPath.empty()) newAudioPaths[clip.id] = audioPath;
+        if (!plan.previewAudioAsset.empty())
+            newAudioPaths[clip.id] = plan.previewAudioAsset;
+        else if (!plan.audioAssets.empty())
+            newAudioPaths[clip.id] = plan.audioAssets.front();
     };
     for (const auto& [id, clip] : composition.clips) {
         (void)id;

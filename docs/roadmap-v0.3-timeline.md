@@ -656,7 +656,19 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   (`midi_clip`/`clipGraphMidiData`) di atas thumbnail. Clip tanpa audio/MIDI hanya
   menampilkan thumbnail/placeholder netral. Thumbnail baru dari capture ikut di-refresh ke
   panel Timeline.
-- **Belum (M4/M5 polish):** command registry internal UI+MCP, Add scene/column to timeline,
-  sinkronisasi voice audio-block, autosave/recovery Timeline khusus (sudah ikut autosave
-  snapshot global), dan finalisasi rilis v0.3.0.
+- **P1 workflow (29 Des): seek tanpa retrigger + layer lock + ClipRuntimePlan:**
+  `TimelinePlaybackEvent` punya `Kind::Seeked` + `clipTick`; `TimelinePlayer::seek()` mengirim
+  `Started/Stopped/Seeked` berbasis diff active set sehingga placement yang tetap aktif tidak
+  di-retrigger. Runtime: `LayerRuntime.placement_seek_serial`, `AudioClipSpec.seekSerial`
+  (voice/stretcher seek in-place tanpa rebuild), `TransportRuntime.needTimelineSeek` untuk
+  OBS native video (set_time + pertahankan paused/playing), dan `VideoSync.timelineSeekSerial`
+  force-seek untuk engine video. Layer lock: `clipAllowedOnLayer()` + validasi
+  `validateTimeline()`, `addClipToTimeline()/drop/Add at Playhead` menolak layer salah,
+  move panel horizontal-only, `onTimelineEdit(Move)` cek pemilik layer. Compiler modular
+  awal `core::ClipRuntimePlan` (`clip_runtime_plan.{h,cpp}`) untuk capability
+  visual/audio/midi/preview/transport; panel Timeline memakai plan ini untuk preview.
+  Test suite **9224 assertions / 218 test cases**, `ctest` 2/2, release smoke lulus.
+- **Belum (lanjutan P1–P4):** `ClipLane` runtime penuh + `PlacementRuntimeService`,
+  transport focus/arbiter + command registry, multi-timeline page/tab, autosave/recovery
+  Timeline khusus, dan finalisasi rilis v0.3.0.
 

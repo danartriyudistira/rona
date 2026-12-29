@@ -137,6 +137,8 @@ TimelinePlaybackEvent TimelinePlayer::eventFor(const PlacementInfo& info,
     event.layerId = info.placement.layerId;
     event.layerIndex = info.layerIndex;
     event.tick = tick;
+    event.clipTick = info.placement.offsetTick +
+                     std::max<int64_t>(0, tick - info.placement.startTick);
     return event;
 }
 
@@ -222,7 +224,11 @@ std::vector<TimelinePlaybackEvent> TimelinePlayer::seek(int64_t tick) {
     for (const PlacementInfo& info : sorted_) {
         if (std::find(active_.begin(), active_.end(), info.placement.id) == active_.end())
             continue;
-        events.push_back(eventFor(info, TimelinePlaybackEvent::Kind::Started, tick));
+        const bool wasActive = oldActive.count(info.placement.id) > 0;
+        events.push_back(eventFor(info,
+                                  wasActive ? TimelinePlaybackEvent::Kind::Seeked
+                                            : TimelinePlaybackEvent::Kind::Started,
+                                  tick));
     }
     return events;
 }

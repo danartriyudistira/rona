@@ -66,6 +66,7 @@ uint64_t voiceKeyOf(const AudioClipSpec& spec) {
 struct Voice {
     uint64_t clipId = 0;
     uint64_t generation = 0;
+    int64_t seekSerial = 0;
     std::string path;
     uint64_t nativeClipId = 0;
     const media::AudioCache* nativeCache = nullptr; ///< which cache the reader points at
@@ -1543,17 +1544,19 @@ private:
         double seekTo = 0.0;
         const bool seekRequested = peekSeek(voice.clipId, seekTo);
         const bool newTrigger = !voice.primed || voice.generation != spec.generation;
-        if (newTrigger || seekRequested) {
+        const bool serialSeek = voice.seekSerial != spec.seekSerial;
+        if (newTrigger || seekRequested || serialSeek) {
             const double target = seekRequested ? seekTo : spec.position;
             voice.generation = spec.generation;
+            voice.seekSerial = spec.seekSerial;
             voice.clock.seek(target);
             if (newTrigger) {
                 voice.inputDirection = direction;
                 voice.clock.direction = direction;
             }
             voice.endedReported = false;
-            voice.delayRemaining =
-                newTrigger ? std::max(0.0, spec.startDelaySeconds) : 0.0;
+            if (newTrigger)
+                voice.delayRemaining = std::max(0.0, spec.startDelaySeconds);
             voice.stretch->setRate(voice.clock.velocity());
             voice.stretch->setPitch(spec.pitch);
             voice.stretch->seek(target);

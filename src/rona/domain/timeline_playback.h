@@ -73,13 +73,15 @@ private:
 
 /// Boundary event emitted by TimelinePlayer when a placement starts or stops.
 struct TimelinePlaybackEvent {
-    enum class Kind { Started, Stopped, Looped };
+    enum class Kind { Started, Stopped, Seeked, Looped };
     Kind kind = Kind::Started;
     uint64_t placementId = 0;
     uint64_t clipId = 0;
     uint64_t layerId = 0;
     int layerIndex = -1;
     int64_t tick = 0;
+    /// Clip-local tick for Started/Seeked: offsetTick + max(0, tick - startTick).
+    int64_t clipTick = 0;
     bool operator==(const TimelinePlaybackEvent&) const = default;
 };
 

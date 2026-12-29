@@ -411,6 +411,7 @@ add_library(rona-core STATIC
     src/rona/domain/gltf_clip.cpp
     src/rona/domain/timeline.cpp
     src/rona/domain/timeline_playback.cpp
+    src/rona/domain/clip_runtime_plan.cpp
     src/rona/domain/cook.cpp
     src/rona/domain/session_controller.cpp
     src/rona/platform/atomic_file.cpp

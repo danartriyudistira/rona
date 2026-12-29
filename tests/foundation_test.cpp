@@ -8,6 +8,7 @@
 #include "nodes/modules/utility/utility_control.h"
 #include "rona/domain/audio_idle.h"
 #include "rona/domain/clip_index.h"
+#include "rona/domain/clip_runtime_plan.h"
 #include "rona/domain/cook.h"
 #include "rona/domain/gltf_clip.h"
 #include "rona/domain/model.h"
@@ -628,10 +629,16 @@ TEST_CASE("Timeline validation detects overlap, orphans and invalid ticks") {
     const uint64_t layerA = comp.layers[0].id;
     const uint64_t layerB = comp.layers[1].id;
 
+    Clip clipB;
+    clipB.id = 51;
+    clipB.name = "Source B";
+    comp.layers[1].clips[0] = clipB;
+    comp.clips[51] = clipB;
+
     Timeline timeline;
     Placement p1{1, 50, layerA, 0, 1920, 0, false, "A"};
     Placement p2{2, 50, layerA, 1920, 1920, 0, false, "B"};
-    Placement p3{3, 50, layerB, 0, 960, 0, false, "C"};
+    Placement p3{3, 51, layerB, 0, 960, 0, false, "C"};
     timeline.placements = {p1, p2, p3};
     std::string error;
     CHECK(validateTimeline(timeline, comp, &error));
@@ -1982,6 +1989,76 @@ TEST_CASE("Timeline batch placement edits move multi-selection atomically") {
     CHECK(timeline.placements.size() == 2);
 }
 
+TEST_CASE("Timeline clip layer ownership and runtime plan capabilities") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(2);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    const uint64_t layerB = comp.layers[1].id;
+
+    Clip media;
+    media.id = 10;
+    media.name = "Video Clip";
+    media.source = {{"id", "rona_media"}, {"path", "C:/tmp/clip.mp4"}};
+    media.media_secs = 5.0;
+    comp.layers[0].clips.resize(1);
+    comp.layers[0].clips[0] = media;
+    comp.clips[10] = media;
+
+    Clip midi;
+    midi.id = 11;
+    midi.name = "Midi Clip";
+    midi.source = makePureMidiClipSource();
+    midi.midi_clip.length_beats = 4.0f;
+    midi.midi_clip.notes.push_back(MidiClipNote{60, 0.0, 1.0, 0.8f, 1.0f});
+    comp.layers[1].clips.resize(1);
+    comp.layers[1].clips[0] = midi;
+    comp.clips[11] = midi;
+
+    Clip poolOnly;
+    poolOnly.id = 12;
+    poolOnly.name = "Pool Only";
+    poolOnly.source = {{"id", "plasma"}};
+    comp.clips[12] = poolOnly;
+
+    CHECK(clipAllowedOnLayer(comp, 10, layerA));
+    CHECK_FALSE(clipAllowedOnLayer(comp, 10, layerB));
+    CHECK(clipAllowedOnLayer(comp, 11, layerB));
+    CHECK_FALSE(clipAllowedOnLayer(comp, 11, layerA));
+    // Pool-only clips with no slot membership are not locked until assigned.
+    CHECK(clipAllowedOnLayer(comp, 12, layerA));
+    CHECK(clipAllowedOnLayer(comp, 12, layerB));
+
+    Timeline timeline;
+    timeline.placements = {
+        Placement{1, 10, layerA, 0, 3840, 0, true, "A"},
+        Placement{2, 11, layerB, 0, 3840, 0, true, "B"},
+    };
+    std::string error;
+    CHECK(validateTimeline(timeline, comp, &error));
+    timeline.placements.push_back(Placement{3, 10, layerB, 3840, 1920, 0, false, "Cross"});
+    CHECK_FALSE(validateTimeline(timeline, comp, &error));
+    CHECK(error.find("locked to another layer") != std::string::npos);
+
+    const ClipRuntimePlan mediaPlan = compileClipRuntimePlan(comp, media);
+    CHECK(mediaPlan.hasVisual);
+    CHECK(mediaPlan.hasAudio);
+    CHECK_FALSE(mediaPlan.hasMidi);
+    CHECK(mediaPlan.previewAudioAsset == "C:/tmp/clip.mp4");
+    CHECK(mediaPlan.durationSeconds == Catch::Approx(5.0));
+
+    const ClipRuntimePlan midiPlan = compileClipRuntimePlan(comp, midi);
+    CHECK(midiPlan.hasMidi);
+    CHECK_FALSE(midiPlan.hasVisual);
+    CHECK_FALSE(midiPlan.hasAudio);
+    CHECK(clipPlanIsMidiOnly(midiPlan));
+
+    const ClipRuntimePlan genPlan = compileClipRuntimePlan(comp, poolOnly);
+    CHECK(genPlan.hasVisual);
+    CHECK_FALSE(genPlan.hasMidi);
+    CHECK_FALSE(clipPlanIsMidiOnly(genPlan));
+}
+
 TEST_CASE("TimelinePlayback transport: play, stop, seek, loop and Session override rules") {
     Composition comp = Composition::create_default();
     comp.layers.resize(2);
@@ -2107,6 +2184,26 @@ TEST_CASE("TimelinePlayback transport: play, stop, seek, loop and Session overri
     CHECK(timelineEffectivePlayMode(PlayMode::Bounce, true) == PlayMode::Loop);
     CHECK(timelineEffectivePlayMode(PlayMode::OnceClear, false) == PlayMode::OnceClear);
     CHECK(timelineEffectivePlayMode(PlayMode::Random, false) == PlayMode::Random);
+
+    // Seeking inside the same active placement emits Seeked (not Started/Stopped), so the
+    // runtime can seek the existing media/voice/graph without retriggering it.
+    playback.configure(comp);
+    playback.seek(0);
+    playback.play();
+    events = playback.seek(960);
+    bool sawSeeked = false, sawStarted = false, sawStopped = false;
+    for (const auto& e : events) {
+        if (e.kind == TimelinePlaybackEvent::Kind::Seeked && e.placementId == 1) {
+            sawSeeked = true;
+            CHECK(e.tick == 960);
+            CHECK(e.clipTick == 960);
+        }
+        if (e.kind == TimelinePlaybackEvent::Kind::Started) sawStarted = true;
+        if (e.kind == TimelinePlaybackEvent::Kind::Stopped) sawStopped = true;
+    }
+    CHECK(sawSeeked);
+    CHECK_FALSE(sawStarted);
+    CHECK_FALSE(sawStopped);
 
     // Without loop, the playhead clamps to timeline duration and pauses.
     comp.timeline.loop = TimelineLoop{};

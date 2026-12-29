@@ -25,6 +25,9 @@ struct AudioClipSpec {
     /// split ClipGraphs with multiple media.audio nodes set clipId << 32 | nodeId.
     uint64_t voiceId = 0;
     uint64_t generation = 0;
+    /// Monotonic seek token: changing it seeks the existing voice in place (timeline
+    /// scrub/seek) without treating the clip as a new trigger or reopening the decoder.
+    int64_t seekSerial = 0;
     std::string path;        ///< media file; decoded lazily to a 48 kHz stereo cache
     /// When non-zero, audio comes from that clip's own media source (AudioCache) instead
     /// of a decoded file cache, so no FFmpeg subprocess is involved.

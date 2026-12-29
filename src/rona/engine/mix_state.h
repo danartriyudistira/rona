@@ -29,6 +29,9 @@ struct LayerRuntime {
     /// local offset at seek/start). 0 for Session playback. Media playheads start from the
     /// corresponding beat-derived seconds.
     int64_t placement_clip_start_tick = 0;
+    /// Incremented on Timeline `Seeked`/scrub jumps while the same placement stays active.
+    /// Consumers seek the existing media/voice/graph in place without restarting the clip.
+    int64_t placement_seek_serial = 0;
     /// Placement.loop: loop/loop-extend the clip for the full placement length while the
     /// Timeline owns this layer (even if the source clip's own play mode is not Loop).
     bool placement_loop = false;

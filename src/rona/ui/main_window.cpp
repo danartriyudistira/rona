@@ -7635,6 +7635,7 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
             rt.clip_id = st.activeClipId;
             rt.placement_id = 0; // Session launch/stop takes ownership of the layer
             rt.placement_clip_start_tick = 0;
+            rt.placement_seek_serial = 0;
             rt.placement_loop = false;
             rt.instance_key = core::sessionClipInstanceKey(st.activeClipId);
             rt.generation = st.generation;
@@ -7763,16 +7764,23 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
             rt.active_deck = column ? comp_.current_deck : render::kNoActiveDeck;
             rt.clip_id = ev.clipId;
             rt.placement_id = ev.placementId;
-            int64_t clipStartTick = 0;
+            int64_t clipStartTick = ev.clipTick;
+            if (clipStartTick == 0 && ev.tick != 0) {
+                for (const core::Placement& placement : comp_.timeline.placements) {
+                    if (placement.id != ev.placementId) continue;
+                    clipStartTick = placement.offsetTick +
+                                    std::max<int64_t>(0, ev.tick - placement.startTick);
+                    break;
+                }
+            }
             bool placementLoop = false;
             for (const core::Placement& placement : comp_.timeline.placements) {
                 if (placement.id != ev.placementId) continue;
-                clipStartTick = placement.offsetTick +
-                                std::max<int64_t>(0, ev.tick - placement.startTick);
                 placementLoop = placement.loop;
                 break;
             }
             rt.placement_clip_start_tick = clipStartTick;
+            rt.placement_seek_serial = 0;
             rt.placement_loop = placementLoop;
             rt.instance_key = core::placementInstanceKey(ev.placementId);
             rt.queued.reset();
@@ -7782,10 +7790,30 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
             rt.active_since_beat = beat;
             changed = true;
             triggeredNow = true;
+        } else if (ev.kind == core::TimelinePlaybackEvent::Kind::Seeked) {
+            // Same placement stays active: move its media/visual position without restarting
+            // the clip (no generation bump, no decoder/graph rebuild).
+            if (rt.placement_id != ev.placementId) continue;
+            int64_t clipStartTick = ev.clipTick;
+            bool placementLoop = rt.placement_loop;
+            for (const core::Placement& placement : comp_.timeline.placements) {
+                if (placement.id != ev.placementId) continue;
+                if (clipStartTick == 0)
+                    clipStartTick = placement.offsetTick +
+                                    std::max<int64_t>(0, ev.tick - placement.startTick);
+                placementLoop = placement.loop;
+                break;
+            }
+            rt.placement_clip_start_tick = clipStartTick;
+            rt.placement_loop = placementLoop;
+            rt.placement_seek_serial++;
+            changed = true;
+            triggeredNow = true;
         } else if (ev.kind == core::TimelinePlaybackEvent::Kind::Stopped) {
             if (rt.placement_id != ev.placementId) continue; // Session override/newer placement won
             rt.placement_id = 0;
             rt.placement_clip_start_tick = 0;
+            rt.placement_seek_serial = 0;
             rt.placement_loop = false;
             rt.active.reset();
             rt.active_deck = render::kNoActiveDeck;
@@ -10893,6 +10921,7 @@ void MainWindow::syncAudioEngine() {
         float layerGainAudio = 1.0f;
         float layerGainPan = 0.0f;
         int64_t timelineClipStartTick = 0; ///< Timeline offsetTick/local start (0 = Session)
+        int64_t timelineSeekSerial = 0;    ///< Timeline Seeked serial (in-place seek, no restart)
         bool timelineLoop = false;         ///< Placement.loop (loop-extend inside placement)
     };
     std::vector<Pending> pending;   // clips that need stretching
@@ -10997,6 +11026,8 @@ void MainWindow::syncAudioEngine() {
                 entry.cookedAudioPath = cookedAudioPath;
                 entry.timelineClipStartTick =
                     rt.placement_id != 0 ? rt.placement_clip_start_tick : 0;
+                entry.timelineSeekSerial =
+                    rt.placement_id != 0 ? rt.placement_seek_serial : 0;
                 entry.timelineLoop = rt.placement_id != 0 && rt.placement_loop;
                 pending.push_back(std::move(entry));
             }
@@ -11039,6 +11070,8 @@ void MainWindow::syncAudioEngine() {
                  entry.layerGainPan = gain.pan;
                  entry.timelineClipStartTick =
                      rt.placement_id != 0 ? rt.placement_clip_start_tick : 0;
+                 entry.timelineSeekSerial =
+                     rt.placement_id != 0 ? rt.placement_seek_serial : 0;
                  entry.timelineLoop = rt.placement_id != 0 && rt.placement_loop;
                  pending.push_back(std::move(entry));
             }
@@ -11498,6 +11531,7 @@ void MainWindow::syncAudioEngine() {
         spec.voiceId = (clip.id << 32) | static_cast<uint64_t>(graphLane.nodeId);
         if (spec.voiceId == 0) spec.voiceId = clip.id << 32 | 1ULL;
         spec.generation = item.generation;
+        spec.seekSerial = item.timelineSeekSerial;
         spec.path = graphLane.lane.asset.path;
         if (spec.path.empty()) return;
         spec.layerIndex = item.layerIndex;
@@ -11609,6 +11643,7 @@ void MainWindow::syncAudioEngine() {
             spec.clipId = item.clip->id;
             spec.voiceId = (item.clip->id << 32) | 0xFFFF0001ULL;
             spec.generation = item.generation;
+            spec.seekSerial = item.timelineSeekSerial;
             spec.path = item.cookedAudioPath;
             spec.directPcm = true;
             spec.position = timelineOffsetSecondsForTick(item.timelineClipStartTick);
@@ -11634,6 +11669,7 @@ void MainWindow::syncAudioEngine() {
         render::AudioClipSpec spec;
         spec.clipId = item.clip->id;
         spec.generation = item.generation;
+        spec.seekSerial = item.timelineSeekSerial;
         spec.path = core::clipPlaybackAudioFile(*item.clip);
         if (!core::clipHasSplitMediaGraph(*item.clip) &&
             item.clip->source.value("id", std::string()) == "rona_media" &&
@@ -11777,6 +11813,7 @@ void MainWindow::syncAudioEngine() {
         hashAdd(spec.clipId);
         hashAdd(spec.voiceId);
         hashAdd(spec.generation);
+        hashAdd(static_cast<uint64_t>(spec.seekSerial));
         hashAdd(static_cast<uint64_t>(std::hash<std::string>{}(spec.path)));
         hashAdd(static_cast<uint64_t>(spec.nativeClipId));
         hashAdd(spec.directPcm ? 1ULL : 0ULL);
@@ -12085,6 +12122,7 @@ void MainWindow::enforceUiTransport() {
         // Pointer into comp_/the preview clip; both stay alive for this UI-thread pass.
         const core::Clip* clip = nullptr;
         bool timelineLoop = false;
+        int64_t timelineSeekSerial = 0;
     };
     std::vector<Entry> entries;
     entries.reserve(8);
@@ -12100,7 +12138,8 @@ void MainWindow::enforceUiTransport() {
             const bool ready = l < mix_.readyLayerGenerations.size() &&
                                mix_.readyLayerGenerations[l] == rt.generation;
             entries.push_back({static_cast<int>(l), false, rt.generation, ready, slot,
-                               rt.placement_id != 0 && rt.placement_loop});
+                               rt.placement_id != 0 && rt.placement_loop,
+                               rt.placement_id != 0 ? rt.placement_seek_serial : 0});
             outputIds.push_back(slot->id);
         }
         if (mix_.preview.clip) {
@@ -12126,7 +12165,8 @@ void MainWindow::enforceUiTransport() {
                     continue;
                 entries.push_back({static_cast<int>(l), false, rt.generation,
                                    mix_.readyProgramGeneration == mix_.program.generation,
-                                   slot, rt.placement_id != 0 && rt.placement_loop});
+                                   slot, rt.placement_id != 0 && rt.placement_loop,
+                                   rt.placement_id != 0 ? rt.placement_seek_serial : 0});
                 outputIds.push_back(slot->id);
             }
         }
@@ -12276,7 +12316,9 @@ void MainWindow::enforceUiTransport() {
         if (head.valid && !warpVideo) {
             VideoSync& sync = videoSync_[clip.id];
             videoSync = &sync;
-            needHeadProbe = sync.generation != entry.generation ||
+            const bool timelineJump = sync.generation == entry.generation &&
+                                      sync.timelineSeekSerial != entry.timelineSeekSerial;
+            needHeadProbe = sync.generation != entry.generation || timelineJump ||
                             now >= sync.nextProbeAt ||
                             (sync.pausedKnown && sync.lastPaused != clipPaused);
         }
@@ -12440,10 +12482,19 @@ void MainWindow::enforceUiTransport() {
                     // cue/play start first, then force video onto that position next tick.
                     sync = VideoSync{};
                     sync.generation = entry.generation;
+                    sync.timelineSeekSerial = entry.timelineSeekSerial;
                     sync.forceSeek = true;
                     sync.nextProbeAt = now + 0.03;
                     obs_source_release(source);
                     continue;
+                }
+                if (sync.timelineSeekSerial != entry.timelineSeekSerial) {
+                    // Timeline Seeked: the engine voice was seeked in place; move the video
+                    // onto the new source position without resetting sync/generation.
+                    sync.timelineSeekSerial = entry.timelineSeekSerial;
+                    sync.forceSeek = true;
+                    sync.lastSeekAt = -10.0;
+                    sync.nextProbeAt = now + 0.03;
                 }
                 if (clipPaused || head.velocity == 0.0) {
                     if (!sync.pausedKnown || !sync.lastPaused)
@@ -12544,10 +12595,20 @@ void MainWindow::enforceUiTransport() {
             state.ended = false;
             state.awaitingIn = false;
             state.needStartSeek = true;
+            state.needTimelineSeek = false;
+            state.timelineSeekSerial = entry.timelineSeekSerial;
             state.fastLoopReady = false;
             state.pausedKnown = false;
             state.lastPaused = false;
             state.nextProbeAt = 0.0;
+        } else if (state.timelineSeekSerial != entry.timelineSeekSerial) {
+            state.timelineSeekSerial = entry.timelineSeekSerial;
+            state.needTimelineSeek = true;
+            state.manualTime = -1.0;
+            state.dirSign = 0;
+            state.ended = false;
+            state.awaitingIn = false;
+            state.fastLoopReady = false;
         }
         if (state.playMode != static_cast<int>(playMode)) {
             state.playMode = static_cast<int>(playMode);
@@ -12648,6 +12709,14 @@ void MainWindow::enforceUiTransport() {
         }
 
         if (clipPaused) {
+            if (state.needTimelineSeek) {
+                state.needTimelineSeek = false;
+                const double previewTarget =
+                    std::clamp(start + timelineOffsetSec, in, std::max(in, out));
+                obs_source_media_set_time(
+                    source, static_cast<int64_t>(std::llround(previewTarget * 1000.0)));
+                state.lastSeekAt = now;
+            }
             if (!state.pausedKnown || !state.lastPaused)
                 obs_source_media_play_pause(source, true);
             state.pausedKnown = true;
@@ -12688,6 +12757,24 @@ void MainWindow::enforceUiTransport() {
             effOut = std::clamp(in + span, in + 0.05, out);
         const double playStart = std::clamp(
             start + timelineOffsetSec, in, std::max(in, effOut));
+        if (state.needTimelineSeek) {
+            // Timeline seek/scrub on a still-active placement: move the existing OBS
+            // source to the new clip-local position without restarting it (no generation
+            // bump, no VideoSync reset) and preserve the playing/paused state.
+            state.needTimelineSeek = false;
+            state.ended = false;
+            state.awaitingIn = true;
+            state.lastSeekAt = now;
+            state.manualTime = entry.clip->direction == 1 ? effOut : playStart;
+            state.lastManualMs = -1;
+            const bool wasPaused = state.pausedKnown && state.lastPaused;
+            obs_source_media_set_time(
+                source, static_cast<int64_t>(std::llround(playStart * 1000.0)));
+            state.pausedKnown = true;
+            state.lastPaused = wasPaused;
+            if (!wasPaused && entry.clip->direction == 0)
+                obs_source_media_play_pause(source, false);
+        }
 
         const bool manual =
             entry.clip->direction != 0 || playMode == core::PlayMode::Bounce;
@@ -16600,9 +16687,16 @@ void MainWindow::onTimelineEdit(const TimelineEditRequest& request) {
                     const int targetRow =
                         std::clamp(row + request.rowDelta, 0,
                                    std::max(0, static_cast<int>(comp_.layers.size()) - 1));
+                    const uint64_t targetLayerId =
+                        comp_.layers[static_cast<size_t>(targetRow)].id;
+                    if (!core::clipAllowedOnLayer(comp_, existing->clipId, targetLayerId)) {
+                        failWith("clip terkunci ke layer asalnya");
+                        valid = false;
+                        break;
+                    }
                     core::Placement updated = *existing;
                     updated.startTick = existing->startTick + request.deltaTicks;
-                    updated.layerId = comp_.layers[static_cast<size_t>(targetRow)].id;
+                    updated.layerId = targetLayerId;
                     edited.push_back(updated);
                 }
                 if (!valid) break;
@@ -16893,18 +16987,36 @@ void MainWindow::onTimelineAddClip(int layerRow, int64_t tick) {
         setStatusNotice(QStringLiteral("Pilih clip di Session dulu untuk Add at Playhead"), 3.0);
         return;
     }
+    if (layerRow != sl) {
+        layerRow = sl;
+        setStatusNotice(
+            QStringLiteral("Clip dikunci ke layer asalnya — ditempatkan di Layer %1").arg(sl + 1),
+            3.0);
+    }
     addClipToTimeline(sl, sc, layerRow, tick);
 }
 
 void MainWindow::onTimelineDropClip(int sessionLayer, int sessionColumn, int layerRow,
                                     int64_t tick) {
     if (!timelineUiEnabled()) return;
+    if (layerRow != sessionLayer) {
+        setStatusNotice(
+            QStringLiteral("Clip Layer %1 hanya bisa diletakkan di Layer %1").arg(sessionLayer + 1),
+            3.0);
+        return;
+    }
     addClipToTimeline(sessionLayer, sessionColumn, layerRow, tick);
 }
 
 void MainWindow::addClipToTimeline(int sessionLayer, int sessionColumn, int layerRow,
                                    int64_t tick) {
     if (!timelineUiEnabled()) return;
+    if (layerRow != sessionLayer) {
+        setStatusNotice(
+            QStringLiteral("Clip Layer %1 hanya bisa diletakkan di Layer %1").arg(sessionLayer + 1),
+            3.0);
+        return;
+    }
     uint64_t placementId = 0;
     int64_t finalTick = tick;
     QString clipName;

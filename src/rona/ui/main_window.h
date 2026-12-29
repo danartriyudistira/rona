@@ -802,6 +802,9 @@ private:
         bool awaitingIn = false;
         /// One-shot trigger seek to the clip's play start (cue, or In when unset).
         bool needStartSeek = true;
+        /// Timeline `Seeked` position jump: seek existing source without restarting it.
+        bool needTimelineSeek = false;
+        int64_t timelineSeekSerial = 0;
         uint64_t generation = 0;
         int playMode = -1;
         int direction = -1;
@@ -888,6 +891,7 @@ private:
     /// Per-clip baseline of the constant OBS pipeline/audio-output offset.
     struct VideoSync {
         uint64_t generation = 0;
+        int64_t timelineSeekSerial = 0;
         double bias = 0.0;
         int samples = 0;
         double lastSeekAt = -10.0;

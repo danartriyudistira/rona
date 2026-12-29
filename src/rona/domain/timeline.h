@@ -113,6 +113,11 @@ bool placementConflicts(const Timeline& timeline, const Placement& candidate,
 bool validateTimeline(const Timeline& timeline, const Composition& composition,
                       std::string* error = nullptr);
 
+/// True when `clipId` may be placed on `layerId`. A clip that lives in Session/deck slots
+/// belongs to those layer(s) and cannot be placed on another layer; a pool-only clip with
+/// no slot membership is allowed anywhere until assigned.
+bool clipAllowedOnLayer(const Composition& composition, uint64_t clipId, uint64_t layerId);
+
 /// Deterministic repair used by project load and before saving a v3 project:
 /// - assigns missing layer ids (`ensureLayerIds`) and adds grid/deck clips to the pool,
 /// - assigns unique non-zero marker/placement ids from `Composition.next_id`,

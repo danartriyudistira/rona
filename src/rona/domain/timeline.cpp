@@ -143,6 +143,30 @@ bool placementConflicts(const Timeline& timeline, const Placement& candidate,
     return false;
 }
 
+bool clipAllowedOnLayer(const Composition& composition, uint64_t clipId, uint64_t layerId) {
+    if (clipId == 0 || layerId == 0) return false;
+    bool assigned = false;
+    bool matches = false;
+    for (const Layer& layer : composition.layers) {
+        for (const auto& slot : layer.clips) {
+            if (!slot || slot->id != clipId) continue;
+            assigned = true;
+            if (layer.id == layerId) matches = true;
+        }
+    }
+    for (const Deck& deck : composition.decks) {
+        for (size_t li = 0; li < deck.clips.size() && li < composition.layers.size(); ++li) {
+            if (composition.layers[li].id != layerId) continue;
+            for (const auto& slot : deck.clips[li]) {
+                if (!slot || slot->id != clipId) continue;
+                assigned = true;
+                matches = true;
+            }
+        }
+    }
+    return !assigned || matches;
+}
+
 bool validateTimeline(const Timeline& timeline, const Composition& composition,
                       std::string* error) {
     auto fail = [&](const std::string& message) {
@@ -177,6 +201,9 @@ bool validateTimeline(const Timeline& timeline, const Composition& composition,
         if (placement.layerId == 0 || !layerExists(composition, placement.layerId))
             return fail("placement " + std::to_string(placement.id) +
                         " references missing layer " + std::to_string(placement.layerId));
+        if (!clipAllowedOnLayer(composition, placement.clipId, placement.layerId))
+            return fail("placement " + std::to_string(placement.id) + " clip " +
+                        std::to_string(placement.clipId) + " is locked to another layer");
         if (placement.startTick < 0) return fail("placement has negative start tick");
         if (placement.lengthTicks <= 0) return fail("placement has non-positive length");
         if (placement.offsetTick < 0) return fail("placement has negative offset tick");
