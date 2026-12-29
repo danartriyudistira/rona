@@ -880,8 +880,14 @@ TEST_CASE("rona project stores and round-trips Stage Mapping reference") {
     REQUIRE(loaded.stage_mapping.advancedDisplay == true);
     REQUIRE(loaded.stage_mapping.autoConnect == false);
 
-    const std::string resolved = resolveRsmPath("C:/shows/main.rona", "stage/main-hall.rsm");
+    // Use an absolute project path native to the host OS (Windows drive paths are not
+    // absolute according to std::filesystem on POSIX, so a literal C:/ path only works on
+    // Windows). The relative rsm reference must resolve next to the .rona directory.
+    const fs::path hostProject = fs::temp_directory_path() / "shows" / "main.rona";
+    const std::string resolved = resolveRsmPath(hostProject.string(), "stage/main-hall.rsm");
     REQUIRE(fs::path(resolved).is_absolute());
+    REQUIRE(fs::path(resolved) ==
+            (hostProject.parent_path() / "stage" / "main-hall.rsm").lexically_normal());
     REQUIRE(resolved.find("main-hall.rsm") != std::string::npos);
     fs::remove(projectPath);
 }
