@@ -73,7 +73,7 @@ private:
 
 /// Boundary event emitted by TimelinePlayer when a placement starts or stops.
 struct TimelinePlaybackEvent {
-    enum class Kind { Started, Stopped, Seeked, Looped };
+    enum class Kind { Started, Stopped, Seeked, Looped, PageSwitched };
     Kind kind = Kind::Started;
     uint64_t placementId = 0;
     uint64_t clipId = 0;
@@ -82,6 +82,12 @@ struct TimelinePlaybackEvent {
     int64_t tick = 0;
     /// Clip-local tick for Started/Seeked: offsetTick + max(0, tick - startTick).
     int64_t clipTick = 0;
+    /// PageSwitched metadata: old/new page id, page-local start tick and whether the
+    /// switch was quantized at a boundary. Defaults keep existing events unchanged.
+    uint64_t fromPageId = 0;
+    uint64_t toPageId = 0;
+    int64_t newPageTick = 0;
+    bool quantized = false;
     bool operator==(const TimelinePlaybackEvent&) const = default;
 };
 
@@ -97,6 +103,9 @@ public:
     /// Replaces placements/layers/loop/clip names from a composition snapshot. Active
     /// playback state is cleared (call seek() to (re)start).
     void configure(const Composition& composition);
+    /// Same as configure(composition) but from an explicit Timeline page + layer id order
+    /// (used by TimelinePlayback page switching). Active state is cleared.
+    void configureTimeline(const Timeline& timeline, const std::vector<uint64_t>& layerIds);
     void setLoop(const TimelineLoop& loop) { loop_ = loop; }
     const TimelineLoop& loop() const { return loop_; }
     const Timeline& timeline() const { return timeline_; }
@@ -188,6 +197,13 @@ public:
     bool playing() const { return clock_.playing(); }
     double bpm() const { return clock_.bpm(); }
     int64_t tick() const { return player_.tick(); }
+    /// Active Timeline page id (0 for legacy single-timeline compositions).
+    uint64_t pageId() const { return pageId_; }
+    bool hasPage(uint64_t pageId) const;
+    std::vector<uint64_t> pageIds() const;
+    bool pageSwitchPending() const { return pendingPageId_ != 0; }
+    uint64_t pendingPageId() const { return pendingPageId_; }
+    int64_t pendingPageSwitchTick() const { return pendingBoundaryTick_; }
     double beat() const { return timelineTicksToBeat(player_.tick()); }
     double ticks() const { return clock_.ticks(); }
     int64_t durationTicks() const { return player_.durationTicks(); }
@@ -203,6 +219,11 @@ public:
     std::vector<TimelinePlaybackEvent> stop();
     /// Explicit transport jump; wraps into loop when enabled, emits Stopped/Started events.
     std::vector<TimelinePlaybackEvent> seek(int64_t tick);
+    /// Switches page immediately (stopped or playing) or queues the switch at the next bar
+    /// boundary / old-page loop end when quantized && playing. Emits Stopped old page,
+    /// PageSwitched, and Started new page (when playing) from the new page start tick.
+    std::vector<TimelinePlaybackEvent> requestPageSwitch(uint64_t pageId, bool quantized = true);
+    std::vector<TimelinePlaybackEvent> switchPage(uint64_t pageId);
 
     /// Interactive scrub (Timeline ruler drag). `beginScrub()` holds the song clock and
     /// remembers the playing state; `scrubTo(tick)` re-seats the active placement set at
@@ -228,8 +249,23 @@ public:
     std::vector<uint64_t> activePlacementIds() const { return player_.activePlacementIds(); }
 
 private:
+    struct PageEntry {
+        uint64_t id = 0;
+        Timeline timeline;
+    };
+    const PageEntry* findPage(uint64_t pageId) const;
+    static int64_t pageStartTick(const Timeline& timeline);
+    std::vector<TimelinePlaybackEvent> performPageSwitch(uint64_t targetPageId,
+                                                         int64_t atTick, bool quantized,
+                                                         bool advanceOld);
+
     SongClock clock_;
     TimelinePlayer player_;
+    std::vector<uint64_t> layerIds_;
+    std::vector<PageEntry> pages_;
+    uint64_t pageId_ = 0;
+    uint64_t pendingPageId_ = 0;
+    int64_t pendingBoundaryTick_ = 0;
     bool seeded_ = false;
     bool scrubbing_ = false;
     bool playBeforeScrub_ = false;

@@ -1084,6 +1084,11 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     header->addWidget(caption_, 1);
     root->addLayout(header);
 
+    // Multi-timeline page strip (tab-like buttons generated from Composition pages).
+    pageBar_ = new QHBoxLayout();
+    pageBar_->setSpacing(4);
+    root->addLayout(pageBar_);
+
     // Tool row: transport, tools, edit actions, zoom, add.
     auto* bar = new QHBoxLayout();
     bar->setSpacing(4);
@@ -1209,6 +1214,16 @@ void TimelinePanel::handleKey(QKeyEvent* event) {
     if (!event) return;
     const bool ctrl = event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier);
     const bool shift = event->modifiers() & Qt::ShiftModifier;
+    if (ctrl && event->key() == Qt::Key_PageUp) {
+        if (onPageSwitchDelta) onPageSwitchDelta(-1);
+        event->accept();
+        return;
+    }
+    if (ctrl && event->key() == Qt::Key_PageDown) {
+        if (onPageSwitchDelta) onPageSwitchDelta(1);
+        event->accept();
+        return;
+    }
     switch (event->key()) {
         case Qt::Key_Space:
             toggleTransportFromCanvas();
@@ -1419,6 +1434,15 @@ void TimelinePanel::setComposition(const core::Composition& composition) {
     markers_ = composition.timeline.markers;
     loop_ = composition.timeline.loop;
     bpm_ = composition.bpm > 1.0f ? composition.bpm : 120.0f;
+    pages_.clear();
+    for (const core::TimelinePage& page : composition.timeline_pages) {
+        PageInfo info;
+        info.id = page.id;
+        info.name = page.name;
+        info.active = page.id == composition.active_timeline_id;
+        pages_.push_back(std::move(info));
+    }
+    rebuildPageStrip();
     clipNames_.clear();
     clipKinds_.clear();
     midiOverlays_.clear();
@@ -1766,6 +1790,70 @@ void TimelinePanel::nudgeSelected(int64_t deltaTicks) {
     emitEdit(request);
 }
 
+void TimelinePanel::rebuildPageStrip() {
+    if (!pageBar_) return;
+    while (QLayoutItem* item = pageBar_->takeAt(0)) {
+        if (QWidget* widget = item->widget()) {
+            widget->hide();
+            widget->setParent(nullptr);
+            widget->deleteLater();
+        }
+        delete item;
+    }
+    auto addPageButton = [this](const QString& text, const QString& tip, bool checkable,
+                                bool checked, std::function<void()> onClick) {
+        auto* button = new QPushButton(text, this);
+        button->setCheckable(checkable);
+        button->setChecked(checked);
+        button->setFixedHeight(20);
+        button->setFocusPolicy(Qt::NoFocus);
+        button->setCursor(Qt::PointingHandCursor);
+        button->setToolTip(tip);
+        ui::applyStoredStyle(button, compactButtonStyle());
+        connect(button, &QPushButton::clicked, this, [onClick] {
+            if (onClick) onClick();
+        });
+        pageBar_->addWidget(button);
+    };
+    for (const PageInfo& page : pages_) {
+        const uint64_t id = page.id;
+        const QString label =
+            QString::fromStdString(page.name.empty() ? std::string("Timeline") : page.name);
+        addPageButton(label,
+                      QStringLiteral("Pindah Timeline page (Ctrl+PageUp/PageDown)"), true,
+                      page.active, [this, id] {
+                          if (onPageSwitch) onPageSwitch(id);
+                      });
+    }
+    pageBar_->addStretch(1);
+    addPageButton(QStringLiteral("+ Page"), QStringLiteral("Tambah Timeline page kosong"),
+                  false, false, [this] {
+                      if (onPageAdd) onPageAdd();
+                  });
+    uint64_t activeId = 0;
+    bool activeFound = false;
+    for (const PageInfo& page : pages_) {
+        if (page.active) {
+            activeId = page.id;
+            activeFound = true;
+            break;
+        }
+    }
+    if (activeFound) {
+        addPageButton(QStringLiteral("Dup"), QStringLiteral("Duplikat Timeline page aktif"),
+                      false, false, [this, activeId] {
+                          if (onPageDuplicate) onPageDuplicate(activeId);
+                      });
+        if (pages_.size() > 1) {
+            addPageButton(QStringLiteral("Del"),
+                          QStringLiteral("Hapus Timeline page aktif (minimal satu page tersisa)"),
+                          false, false, [this, activeId] {
+                              if (onPageRemove) onPageRemove(activeId);
+                          });
+        }
+    }
+}
+
 void TimelinePanel::refreshCaption() {
     if (timecodeLabel_)
         timecodeLabel_->setText(timecodeLabelText(playheadTick_, bpm_));
@@ -1779,7 +1867,13 @@ void TimelinePanel::refreshCaption() {
         state += QStringLiteral(" · %1 selected").arg(selectedIds_.size());
     const int64_t bar = playheadTick_ / kBarTicks + 1;
     const int64_t beat = (playheadTick_ % kBarTicks) / kBeatTicks + 1;
-    caption_->setText(QStringLiteral("Bar %1 · Beat %2 · %3").arg(bar).arg(beat).arg(state));
+        QString pageSuffix;
+    for (const PageInfo& page : pages_) {
+        if (!page.active) continue;
+        if (!page.name.empty()) pageSuffix = QStringLiteral(" · Page %1").arg(QString::fromStdString(page.name));
+        break;
+    }
+    caption_->setText(QStringLiteral("Bar %1 · Beat %2 · %3%4").arg(bar).arg(beat).arg(state).arg(pageSuffix));
 }
 
 } // namespace rona::ui

@@ -2698,6 +2698,153 @@ TEST_CASE("TimelinePlayback transport: play, stop, seek, loop and Session overri
     CHECK(playback.tick() == 960);
 }
 
+TEST_CASE("TimelinePlayback switches pages immediately, quantized at bar and loop end") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(1);
+    ensureLayerIds(comp);
+    const uint64_t layerA = comp.layers[0].id;
+    Clip clip;
+    clip.id = 10;
+    clip.name = "Clip";
+    clip.source = {{"id", "plasma"}};
+    comp.clips[10] = clip;
+    comp.next_id = 11;
+
+    const uint64_t page1 = ensureTimelinePages(comp);
+    activeTimeline(comp).placements = {Placement{1, 10, layerA, 0, 1920, 0, false, "P1"}};
+    syncActiveTimeline(comp);
+    const uint64_t page2 = addTimelinePage(comp, "Two");
+    activeTimeline(comp).loop = TimelineLoop{true, 1920, 5760};
+    activeTimeline(comp).placements = {Placement{2, 10, layerA, 1920, 3840, 0, false, "P2"}};
+    syncActiveTimeline(comp);
+    REQUIRE(setActiveTimelinePage(comp, page1));
+
+    // Stopped switch: PageSwitched event, new page mirrored in player, no Started.
+    TimelinePlayback playback;
+    playback.configure(comp);
+    CHECK(playback.pageId() == page1);
+    CHECK((playback.pageIds() == std::vector<uint64_t>{page1, page2}));
+    CHECK(playback.hasPage(page2));
+    CHECK_FALSE(playback.hasPage(999999));
+    auto events = playback.requestPageSwitch(page2, true);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == TimelinePlaybackEvent::Kind::PageSwitched);
+    CHECK(events[0].fromPageId == page1);
+    CHECK(events[0].toPageId == page2);
+    CHECK(events[0].newPageTick == 1920);
+    CHECK_FALSE(events[0].quantized);
+    CHECK(playback.pageId() == page2);
+    CHECK(playback.tick() == 1920);
+    CHECK(playback.timeline() == findTimelinePage(comp, page2)->timeline);
+    CHECK_FALSE(playback.playing());
+    CHECK(playback.activePlacementIds().empty());
+
+    // Immediate playing switch: stop old, PageSwitched, start new at page loop start.
+    REQUIRE(setActiveTimelinePage(comp, page1));
+    playback.configure(comp);
+    REQUIRE(playback.play().size() == 1);
+    CHECK(playback.tick() == 0);
+    playback.advanceTicks(100);
+    events = playback.requestPageSwitch(page2, false);
+    REQUIRE(events.size() == 3);
+    CHECK(events[0].kind == TimelinePlaybackEvent::Kind::Stopped);
+    CHECK(events[0].placementId == 1);
+    CHECK(events[1].kind == TimelinePlaybackEvent::Kind::PageSwitched);
+    CHECK(events[1].fromPageId == page1);
+    CHECK(events[1].toPageId == page2);
+    CHECK_FALSE(events[1].quantized);
+    CHECK(events[2].kind == TimelinePlaybackEvent::Kind::Started);
+    CHECK(events[2].placementId == 2);
+    CHECK(events[2].tick == 1920);
+    CHECK(playback.pageId() == page2);
+    CHECK(playback.playing());
+    CHECK(playback.tick() == 1920);
+    CHECK((playback.activePlacementIds() == std::vector<uint64_t>{2}));
+
+    // Quantized playing switch queues until the next bar boundary.
+    REQUIRE(setActiveTimelinePage(comp, page1));
+    TimelinePlayback queued;
+    queued.configure(comp);
+    REQUIRE(queued.play().size() == 1);
+    queued.advanceTicks(100);
+    events = queued.requestPageSwitch(page2, true);
+    CHECK(events.empty());
+    CHECK(queued.pageSwitchPending());
+    CHECK(queued.pendingPageId() == page2);
+    CHECK(queued.pendingPageSwitchTick() == 7680);
+    CHECK(queued.pageId() == page1);
+    events = queued.advanceTicks(7600); // crosses bar boundary at 7680
+    bool sawPageSwitched = false;
+    bool sawNewStarted = false;
+    for (const TimelinePlaybackEvent& event : events) {
+        if (event.kind == TimelinePlaybackEvent::Kind::PageSwitched) {
+            sawPageSwitched = true;
+            CHECK(event.quantized);
+            CHECK(event.tick == 7680);
+            CHECK(event.toPageId == page2);
+            CHECK(event.newPageTick == 1920);
+        }
+        if (event.kind == TimelinePlaybackEvent::Kind::Started) {
+            CHECK(event.placementId == 2);
+            CHECK(event.tick == 1920);
+            sawNewStarted = true;
+        }
+    }
+    CHECK(sawPageSwitched);
+    CHECK(sawNewStarted);
+    CHECK_FALSE(queued.pageSwitchPending());
+    CHECK(queued.pageId() == page2);
+    CHECK(queued.playing());
+    CHECK(queued.tick() == 1920);
+
+    // Old-page loop end is an earlier quantized boundary than the next bar.
+    TimelineLoop loop;
+    loop.enabled = true;
+    loop.startTick = 0;
+    loop.endTick = 3840;
+    CHECK(setActiveTimelinePage(comp, page1));
+    activeTimeline(comp).loop = loop;
+    syncActiveTimeline(comp);
+    TimelinePlayback loopQueued;
+    loopQueued.configure(comp);
+    REQUIRE(loopQueued.play().size() == 1);
+    loopQueued.advanceTicks(3000);
+    events = loopQueued.requestPageSwitch(page2, true);
+    CHECK(events.empty());
+    CHECK(loopQueued.pendingPageSwitchTick() == 3840);
+    events = loopQueued.advanceTicks(1000); // crosses loop end -> pending page switch
+    bool loopSwitch = false;
+    for (const TimelinePlaybackEvent& event : events) {
+        if (event.kind == TimelinePlaybackEvent::Kind::PageSwitched) {
+            loopSwitch = true;
+            CHECK(event.quantized);
+            CHECK(event.tick == 3840);
+            CHECK(event.newPageTick == 1920);
+        }
+    }
+    CHECK(loopSwitch);
+    CHECK(loopQueued.pageId() == page2);
+    CHECK(loopQueued.tick() == 1920);
+    CHECK(loopQueued.playing());
+
+    // stop()/seek() cancel a pending page switch.
+    REQUIRE(setActiveTimelinePage(comp, page1));
+    TimelinePlayback cancel;
+    cancel.configure(comp);
+    REQUIRE(cancel.play().size() == 1);
+    cancel.requestPageSwitch(page2, true);
+    CHECK(cancel.pageSwitchPending());
+    cancel.stop();
+    CHECK_FALSE(cancel.pageSwitchPending());
+    cancel.seek(0);
+    cancel.requestPageSwitch(page2, true);
+    cancel.seek(100);
+    CHECK_FALSE(cancel.pageSwitchPending());
+
+    // TransportContext carries the page id through PlaybackTick.
+    CHECK(PlaybackTick::fromPlayback(queued).pageId == page2);
+}
+
 TEST_CASE("TransportScheduler carries Timeline boundary identity and sample offsets") {
     TransportScheduler scheduler;
     scheduler.schedule(TransportEventKind::TimelineStart, 1.0, 2, -1, 11, 77, 5, 3840);

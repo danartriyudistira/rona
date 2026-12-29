@@ -3,6 +3,7 @@
 #include <QPixmap>
 #include <QWidget>
 
+class QHBoxLayout;
 class QKeyEvent;
 class QLabel;
 class QPushButton;
@@ -97,6 +98,12 @@ public:
     /// Editing gestures/keyboard commands (move, trim, split, duplicate, delete, nudge,
     /// markers, loop region).
     std::function<void(const TimelineEditRequest&)> onEdit;
+    /// Multi-timeline page tab strip (wired to the shared timeline.page.* commands).
+    std::function<void(uint64_t pageId)> onPageSwitch;
+    std::function<void()> onPageAdd;
+    std::function<void(uint64_t pageId)> onPageDuplicate;
+    std::function<void(uint64_t pageId)> onPageRemove;
+    std::function<void(int delta)> onPageSwitchDelta;
 
     // Visual test hook: optional standalone capture target.
     QSize sizeHint() const override { return QSize(720, 240); }
@@ -117,6 +124,11 @@ private:
         uint64_t layerId = 0;
         int64_t startTick = 0;
         int64_t lengthTicks = 0;
+    };
+    struct PageInfo {
+        uint64_t id = 0;
+        std::string name;
+        bool active = false;
     };
     enum class ClipKind { Generator, Video, Audio, Midi };
     struct MidiOverlay {
@@ -151,6 +163,7 @@ private:
     int64_t snapValue(int64_t tick) const;
     int64_t snapStep() const;
     void emitEdit(TimelineEditRequest request);
+    void rebuildPageStrip();
     void refreshCaption();
     void updatePlayButton();
     void updateToolButtons();
@@ -166,6 +179,8 @@ private:
     std::map<uint64_t, std::vector<float>> waveforms_;
     std::map<uint64_t, int> waveformAttempts_;
     QTimer* waveformTimer_ = nullptr;
+    std::vector<PageInfo> pages_;
+    QHBoxLayout* pageBar_ = nullptr;
     core::TimelineLoop loop_;
     float bpm_ = 120.0f;
     int64_t playheadTick_ = 0;

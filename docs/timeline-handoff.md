@@ -37,7 +37,7 @@ Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push 
   Timeline lengkap dan disetujui.
 - UI Timeline tampil default (`kTimelineFeatureEnabled = true`), `RONA_TIMELINE_UI=0`
   menyembunyikannya. Jalankan build repo, bukan app v0.2.10 terinstal.
-- `rona-tests`: **9413 assertions / 223 test cases lulus**.
+- `rona-tests`: **9482 assertions / 224 test cases lulus**.
 - `ctest`: **2/2 lulus** (termasuk `framework-boundaries`).
 - Release smoke Windows + theme/update/cook smokes lulus.
 - Working tree bersih; file user-local tidak di-commit: `AGENTS.md`, `DESIGN.md`,
@@ -111,6 +111,18 @@ Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push 
   `active_timeline_id` saat konfigurasi playback, jadi switch page stopped memuat page
   baru di play berikutnya.
 
+### P3 page switch + tab strip (commit terbaru)
+- `TimelinePlayback` memuat semua `TimelinePage` (via `configure`), punya `pageId()`,
+  `hasPage()`, `pageIds()`, `requestPageSwitch(pageId, quantized)` dan `switchPage`.
+  `PageSwitched` event membawa `fromPageId/toPageId/newPageTick/quantized`; switch playing
+  quantized berhenti di bar berikutnya / loop end page lama, lalu `Stopped` old + `Started`
+  new. `stop/seek/scrubTo` membatalkan pending switch.
+- `PlacementRuntimeService`/`PlacementRuntimeChange` punya `PageSwitched` + `pageId` di
+  `TransportContext`; `MainWindow` menerapkan page switch (page aktif + config bookkeeping)
+  dan siapkan `timeline.page.switch` dengan param `quantized` + status pending.
+- Panel Timeline punya tab strip page (`+ Page`, `Dup`, `Del`, klik tab,
+  `Ctrl/Cmd+PageUp/PageDown`) yang memanggil command `timeline.page.*`.
+
 ### Dokumen riset/rencana
 - `docs/timeline-workflow-research.md` — riset lengkap 6 topik + prinsip modular Node
   Editor (`ClipRuntimePlan`, `ClipLane`, `TransportContext`, command registry), P0–P4,
@@ -125,7 +137,7 @@ Dari root repo (butuh Xcode CLT, Qt, OBS sudah di-bootstrap sesuai `docs/macos-p
 ```bash
 ./scripts/bootstrap-macos.sh          # sekali saja bila vendor belum ada
 ./scripts/build-macos.sh Release      # atau Debug; binary build/bin/rona*
-./scripts/test-macos.sh               # Catch2 tests (harus >= 9413 assertions / 223 cases)
+./scripts/test-macos.sh               # Catch2 tests (harus >= 9482 assertions / 224 cases)
 ctest --test-dir build --output-on-failure   # 2/2 termasuk framework-boundaries
 ./scripts/ci-local-macos.sh           # build + tests + semua smoke (OBS/theme/cook/update)
 ```
@@ -155,14 +167,11 @@ Checklist validasi khusus perubahan Windows terakhir di Mac:
    `timeline.command`/`timeline.commands`); lanjutkan:
    - Bridge aksi Node Editor/Clip panel ke `MainWindow::executeTimelineCommand`.
    - Tambahkan command `timeline.page.*` bersama P3; ClipGraph tetap source of truth.
-3. **P3 multi-timeline page/tab (model core sudah selesai):**
-   - `TimelinePlayback`/`TimelinePlayer` + `pageId`/`PageSwitchEvent`; switch stopped
-     (sudah via command + reconfigure) dan quantized di bar/loop boundary saat playing;
-     override policy saat switch; `TransportContext.pageId` sudah tersedia.
-   - UI tab strip (tambah/hapus/duplikat/rename/reorder memakai helper
-     `add/duplicate/remove/moveTimelinePage` + command `timeline.page.*`), shortcut pindah
-     page, simpan posisi tab/playhead per page, undo entry membawa page id dan restore
-     mengaktifkan page.
+3. **P3 multi-timeline page/tab (hampir lengkap; sisa polish):**
+   - Rename page + reorder via drag/command sudah ada helper (`moveTimelinePage`); tambah
+     dialog rename bila perlu; simpan posisi playhead per page; undo entry membawa page id
+     dan restore mengaktifkan page (saat ini snapshot sudah menyimpan pages + active id).
+   - Tampilkan badge "Page switch queued - bar N" di panel saat pending switch.
 4. **P4 polish & rilis:** migrasi tipe legacy ke ClipGraph/provider, dokumentasi user-guide,
    performance/benchmark seek/scrub, acceptance v0.3.0, baru kemudian bump/rilis setelah
    approval bersama. Jangan ubah versi 0.2.10 selama pengembangan.

@@ -4920,6 +4920,43 @@ void MainWindow::buildUi() {
         timelinePanel_->onEdit = [this](const TimelineEditRequest& request) {
             onTimelineEdit(request);
         };
+        auto runTimelinePageCommand = [this](const char* id, const core::json& params) {
+            std::string error;
+            if (!executeTimelineCommand(id, params.dump(), nullptr, &error) &&
+                !error.empty()) {
+                setStatusNotice(
+                    QStringLiteral("Timeline: %1").arg(QString::fromStdString(error)), 3.0);
+            }
+        };
+        timelinePanel_->onPageSwitch = [runTimelinePageCommand](uint64_t pageId) {
+            runTimelinePageCommand("timeline.page.switch", core::json{{"pageId", pageId}});
+        };
+        timelinePanel_->onPageAdd = [runTimelinePageCommand] {
+            runTimelinePageCommand("timeline.page.add", core::json::object());
+        };
+        timelinePanel_->onPageDuplicate = [runTimelinePageCommand](uint64_t pageId) {
+            runTimelinePageCommand("timeline.page.duplicate",
+                                   core::json{{"pageId", pageId}});
+        };
+        timelinePanel_->onPageRemove = [runTimelinePageCommand](uint64_t pageId) {
+            runTimelinePageCommand("timeline.page.remove", core::json{{"pageId", pageId}});
+        };
+        timelinePanel_->onPageSwitchDelta = [this, runTimelinePageCommand](int delta) {
+            if (comp_.timeline_pages.empty()) return;
+            const int count = static_cast<int>(comp_.timeline_pages.size());
+            int index = 0;
+            for (int i = 0; i < count; ++i) {
+                if (comp_.timeline_pages[static_cast<size_t>(i)].id ==
+                    comp_.active_timeline_id) {
+                    index = i;
+                    break;
+                }
+            }
+            const int target = ((index + delta) % count + count) % count;
+            const uint64_t pageId =
+                comp_.timeline_pages[static_cast<size_t>(target)].id;
+            runTimelinePageCommand("timeline.page.switch", core::json{{"pageId", pageId}});
+        };
         timelinePanel_->onAddAtPlayhead = [this](int layerRow, int64_t tick) {
             onTimelineAddClip(layerRow, tick);
         };
@@ -7755,6 +7792,19 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
             changed = true;
             continue;
         }
+        if (change.kind == core::PlacementRuntimeChange::Kind::PageSwitched) {
+            transportArbiter_.noteTimelineSeek();
+            if (change.toPageId != 0) {
+                if (core::setActiveTimelinePage(comp_, change.toPageId)) {
+                    timelineConfiguredPageId_ = comp_.active_timeline_id;
+                    timelineConfigured_ = comp_.timeline;
+                    timelinePanelDirty_ = true;
+                }
+                timelinePlayheadTick_ = timelinePlayback_.tick();
+            }
+            changed = true;
+            continue;
+        }
         int layer = change.layerIndex;
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) {
             layer = -1;
@@ -8193,15 +8243,16 @@ void MainWindow::tick() {
         // tick delta is the fallback executor.
         if (timelinePlayback_.playing() && beatDelta > 0.0) {
             const auto timelineEvents = timelinePlayback_.advanceBeats(beatDelta);
-            bool looped = false;
+            bool reseat = false;
             for (const auto& ev : timelineEvents) {
-                if (ev.kind == core::TimelinePlaybackEvent::Kind::Looped) {
-                    looped = true;
+                if (ev.kind == core::TimelinePlaybackEvent::Kind::Looped ||
+                    ev.kind == core::TimelinePlaybackEvent::Kind::PageSwitched) {
+                    reseat = true;
                     break;
                 }
             }
             const bool engineRunning = render::AudioEngine::instance().running();
-            if (!engineRunning || looped || !timelinePlayback_.playing()) {
+            if (!engineRunning || reseat || !timelinePlayback_.playing()) {
                 applyTimelineEventsLocked(timelineEvents, clock_.beat(), changed, triggeredNow);
             }
         }
@@ -8297,7 +8348,10 @@ void MainWindow::tick() {
     perf::perf().logIfDue(stderr, now);
 
     if (changed || gotThumbs) refreshGrid();
-    if (gotThumbs && timelinePanel_) refreshTimelinePanel();
+    if ((gotThumbs || timelinePanelDirty_) && timelinePanel_) {
+        timelinePanelDirty_ = false;
+        refreshTimelinePanel();
+    }
     // Keep the Layer Control transport indicators truthful when playback is launched from
     // a cell, column header, shortcut, autopilot, or another panel (not only by clicking
     // the transport button itself). `activeCount` was computed under the tick lock above,
@@ -17420,17 +17474,68 @@ void MainWindow::registerTimelineCommands() {
         spec.id = "timeline.page.switch";
         spec.label = "Switch Timeline Page";
         spec.category = "page";
-        spec.description = "Make another Timeline page active (stopped); playhead resets";
+        spec.description = "Switch active page (stopped immediate; playing queued at bar/loop boundary unless quantized=false)";
         spec.params = {
-            cmdParam("pageId", core::TimelineCommandParamType::Id, true, "Target page id")};
-        spec.handler = [this, pageReject, pageData, afterPageMutation](const core::json& params) {
+            cmdParam("pageId", core::TimelineCommandParamType::Id, true, "Target page id"),
+            cmdParam("quantized", core::TimelineCommandParamType::Bool, false,
+                     "Queue switch at next bar/loop boundary while playing")};
+        spec.handler = [this, pageData, afterPageMutation](const core::json& params) {
             core::TimelineCommandResult result;
-            const std::string reject = pageReject();
-            if (!reject.empty()) {
-                result.error = reject;
+            const uint64_t pageId = jsonU64(params, "pageId", 0);
+            if (!core::findTimelinePage(comp_, pageId)) {
+                result.error = "timeline page tidak ditemukan";
                 return result;
             }
-            const uint64_t pageId = jsonU64(params, "pageId", 0);
+            const bool playbackActive =
+                timelinePlayback_.playing() || !timelinePlayback_.activePlacementIds().empty();
+            if (playbackActive) {
+                if (!timelinePlayback_.hasPage(pageId)) {
+                    result.error = "page belum dikenali playback Timeline";
+                    return result;
+                }
+                if (pageId == timelinePlayback_.pageId() &&
+                    !timelinePlayback_.pageSwitchPending()) {
+                    result.ok = true;
+                    result.data = pageData();
+                    return result;
+                }
+                const bool quantized = jsonBool(
+                    params, "quantized",
+                    comp_.launch_quantise != core::LaunchQuantise::Off);
+                bool changed = false;
+                bool triggeredNow = false;
+                {
+                    std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+                    syncTimelinePlaybackConfigurationLocked();
+                    const auto events =
+                        timelinePlayback_.requestPageSwitch(pageId, quantized);
+                    applyTimelineEventsLocked(events, clock_.beat(), changed, triggeredNow);
+                    publishSchedulerQueueLocked();
+                    if (!liveMode_ && triggeredNow) render::takeProgram(mix_);
+                }
+                if (changed) refreshGrid();
+                refreshTimelinePanel();
+                const bool pending = timelinePlayback_.pageSwitchPending();
+                if (pending) {
+                    const int64_t pendingTick = timelinePlayback_.pendingPageSwitchTick();
+                    setStatusNotice(
+                        QStringLiteral("Page switch queued - bar %1")
+                            .arg(pendingTick / (core::kTimelinePpq * 4) + 1),
+                        3.0);
+                } else {
+                    timelinePanelDirty_ = false;
+                    commitUndo(true);
+                    rebuildInspector();
+                }
+                result.ok = true;
+                result.data = pageData();
+                result.data["pending"] = pending;
+                if (pending) {
+                    result.data["pendingPageId"] = timelinePlayback_.pendingPageId();
+                    result.data["pendingTick"] = timelinePlayback_.pendingPageSwitchTick();
+                }
+                return result;
+            }
             if (pageId == comp_.active_timeline_id) {
                 result.ok = true;
                 result.data = pageData();

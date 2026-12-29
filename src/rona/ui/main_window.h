@@ -753,6 +753,7 @@ private:
     QDockWidget* timelineDock_ = nullptr;
     TimelinePanel* timelinePanel_ = nullptr;
     int64_t timelinePlayheadTick_ = 0;
+    bool timelinePanelDirty_ = false;
     DashboardPanel* dashboardPanel_ = nullptr;
     QAction* dashboardPerformanceAction_ = nullptr;
     platform::DashboardServer* dashboardServer_ = nullptr;

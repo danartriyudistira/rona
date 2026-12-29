@@ -87,20 +87,27 @@ int64_t SongClock::advanceTicks(double deltaTicks, int* wrapped) {
 }
 
 void TimelinePlayer::configure(const Composition& composition) {
-    timeline_ = composition.timeline;
+    std::vector<uint64_t> layerIds;
+    layerIds.reserve(composition.layers.size());
+    for (const Layer& layer : composition.layers) layerIds.push_back(layer.id);
+    configureTimeline(composition.timeline, layerIds);
+}
+
+void TimelinePlayer::configureTimeline(const Timeline& timeline,
+                                       const std::vector<uint64_t>& layerIds) {
+    timeline_ = timeline;
     loop_ = timeline_.loop;
     sorted_.clear();
     all_.clear();
-    layerOrder_.clear();
+    layerOrder_ = layerIds;
     overriddenLayers_.clear();
     active_.clear();
     tick_ = 0;
     seeded_ = false;
-    for (const Layer& layer : composition.layers) layerOrder_.push_back(layer.id);
     for (const Placement& placement : timeline_.placements) {
         int layerIndex = -1;
-        for (size_t i = 0; i < composition.layers.size(); ++i)
-            if (composition.layers[i].id == placement.layerId) {
+        for (size_t i = 0; i < layerIds.size(); ++i)
+            if (layerIds[i] == placement.layerId) {
                 layerIndex = static_cast<int>(i);
                 break;
             }
@@ -389,13 +396,122 @@ std::vector<TimelinePlaybackEvent> TimelinePlayer::stop(int64_t resetTick) {
 }
 
 void TimelinePlayback::configure(const Composition& composition) {
+    layerIds_.clear();
+    layerIds_.reserve(composition.layers.size());
+    for (const Layer& layer : composition.layers) layerIds_.push_back(layer.id);
+    pages_.clear();
+    if (!composition.timeline_pages.empty()) {
+        pages_.reserve(composition.timeline_pages.size());
+        for (const TimelinePage& page : composition.timeline_pages)
+            pages_.push_back(PageEntry{page.id, page.timeline});
+        if (!findPage(composition.active_timeline_id))
+            pageId_ = pages_.front().id;
+        else
+            pageId_ = composition.active_timeline_id;
+    } else {
+        pageId_ = 0;
+    }
+    const Timeline& timeline =
+        pages_.empty() ? composition.timeline : findPage(pageId_)->timeline;
     clock_.setBpm(static_cast<double>(composition.bpm));
-    clock_.setLoop(composition.timeline.loop);
-    player_.configure(composition);
-    player_.setLoop(composition.timeline.loop);
+    clock_.setLoop(timeline.loop);
+    player_.configureTimeline(timeline, layerIds_);
+    player_.setLoop(timeline.loop);
     clock_.pause();
     clock_.seekTick(0);
     seeded_ = false;
+    scrubbing_ = false;
+    playBeforeScrub_ = false;
+    pendingPageId_ = 0;
+    pendingBoundaryTick_ = 0;
+}
+
+const TimelinePlayback::PageEntry* TimelinePlayback::findPage(uint64_t pageId) const {
+    if (pageId == 0) return nullptr;
+    for (const PageEntry& page : pages_)
+        if (page.id == pageId) return &page;
+    return nullptr;
+}
+
+bool TimelinePlayback::hasPage(uint64_t pageId) const {
+    if (pages_.empty()) return pageId == 0;
+    return findPage(pageId) != nullptr;
+}
+
+std::vector<uint64_t> TimelinePlayback::pageIds() const {
+    std::vector<uint64_t> out;
+    out.reserve(pages_.size());
+    for (const PageEntry& page : pages_) out.push_back(page.id);
+    return out;
+}
+
+int64_t TimelinePlayback::pageStartTick(const Timeline& timeline) {
+    if (timeline.loop.enabled && timeline.loop.endTick > timeline.loop.startTick)
+        return timeline.loop.startTick;
+    return 0;
+}
+
+std::vector<TimelinePlaybackEvent> TimelinePlayback::performPageSwitch(
+    uint64_t targetPageId, int64_t atTick, bool quantized, bool advanceOld) {
+    std::vector<TimelinePlaybackEvent> events;
+    const PageEntry* target = findPage(targetPageId);
+    if (!target) return events;
+    const uint64_t fromId = pageId_;
+    const bool playingNow = clock_.playing();
+    if (advanceOld && atTick > player_.tick()) {
+        auto oldEvents = player_.advanceTo(atTick);
+        events.insert(events.end(), oldEvents.begin(), oldEvents.end());
+    }
+    auto stopped = player_.stop(atTick);
+    events.insert(events.end(), stopped.begin(), stopped.end());
+
+    TimelinePlaybackEvent switched;
+    switched.kind = TimelinePlaybackEvent::Kind::PageSwitched;
+    switched.tick = atTick;
+    switched.fromPageId = fromId;
+    switched.toPageId = targetPageId;
+    switched.newPageTick = pageStartTick(target->timeline);
+    switched.quantized = quantized;
+    events.push_back(switched);
+
+    pageId_ = targetPageId;
+    pendingPageId_ = 0;
+    pendingBoundaryTick_ = 0;
+    player_.configureTimeline(target->timeline, layerIds_);
+    player_.setLoop(target->timeline.loop);
+    clock_.setLoop(target->timeline.loop);
+    clock_.seekTick(switched.newPageTick);
+    seeded_ = false;
+    if (playingNow) {
+        auto reseeded = player_.seek(switched.newPageTick);
+        events.insert(events.end(), reseeded.begin(), reseeded.end());
+        seeded_ = true;
+    } else {
+        (void)player_.stop(switched.newPageTick); // silent reposition to page start
+    }
+    return events;
+}
+
+std::vector<TimelinePlaybackEvent> TimelinePlayback::requestPageSwitch(uint64_t targetId,
+                                                                       bool quantized) {
+    if (!findPage(targetId) || targetId == pageId_) return {};
+    if (quantized && clock_.playing() && !scrubbing_) {
+        const int64_t tick = player_.tick();
+        const int64_t barTicks = static_cast<int64_t>(kTimelinePpq) * 4;
+        int64_t boundary = (std::max<int64_t>(0, tick) / barTicks + 1) * barTicks;
+        const TimelineLoop oldLoop = player_.loop();
+        if (oldLoop.enabled && oldLoop.endTick > oldLoop.startTick &&
+            oldLoop.endTick > tick && oldLoop.endTick < boundary)
+            boundary = oldLoop.endTick;
+        pendingPageId_ = targetId;
+        pendingBoundaryTick_ = boundary;
+        return {};
+    }
+    return performPageSwitch(targetId, player_.tick(), quantized && clock_.playing(), false);
+}
+
+std::vector<TimelinePlaybackEvent> TimelinePlayback::switchPage(uint64_t targetId) {
+    return requestPageSwitch(targetId, false);
 }
 
 void TimelinePlayback::setBpm(double bpm) { clock_.setBpm(bpm); }
@@ -428,10 +544,14 @@ std::vector<TimelinePlaybackEvent> TimelinePlayback::stop() {
     seeded_ = false;
     scrubbing_ = false;
     playBeforeScrub_ = false;
+    pendingPageId_ = 0;
+    pendingBoundaryTick_ = 0;
     return events;
 }
 
 std::vector<TimelinePlaybackEvent> TimelinePlayback::seek(int64_t tick) {
+    pendingPageId_ = 0;
+    pendingBoundaryTick_ = 0;
     clock_.seekTick(tick);
     seeded_ = true;
     return player_.seek(clock_.tick());
@@ -446,6 +566,8 @@ void TimelinePlayback::beginScrub() {
 
 std::vector<TimelinePlaybackEvent> TimelinePlayback::scrubTo(int64_t tick) {
     if (!scrubbing_) beginScrub();
+    pendingPageId_ = 0;
+    pendingBoundaryTick_ = 0;
     clock_.seekTick(tick);
     seeded_ = true;
     return player_.seek(clock_.tick());
@@ -463,6 +585,12 @@ std::vector<TimelinePlaybackEvent> TimelinePlayback::advanceTicks(double deltaTi
     if (!clock_.playing() || !(deltaTicks > 0.0) || !std::isfinite(deltaTicks)) return {};
     int localWrapped = 0;
     int64_t newTick = clock_.advanceTicks(deltaTicks, &localWrapped);
+    if (pendingPageId_ != 0 && (newTick >= pendingBoundaryTick_ || localWrapped > 0)) {
+        const uint64_t target = pendingPageId_;
+        const int64_t boundary = pendingBoundaryTick_;
+        if (wrapped) *wrapped = 0;
+        return performPageSwitch(target, boundary, true, true);
+    }
     const TimelineLoop loop = player_.loop();
     const int64_t duration = player_.durationTicks();
     if (!loop.enabled && duration > 0 && newTick >= duration) {

@@ -710,6 +710,21 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   meng-commit mirror ke page aktif. Test suite **9413 assertions / 223 test cases**,
   `ctest` 2/2, release smoke lulus.
 
+- **P3 page switch + tab strip (29 Des):** `TimelinePlayer::configureTimeline(timeline,
+  layerIds)` + `TimelinePlayback` menyimpan semua `TimelinePage` (`pageId`, `hasPage`,
+  `pageIds`, `requestPageSwitch(pageId, quantized)`, `switchPage`). Switch stopped/reset
+  langsung; switch saat playing immediate atau quantized di boundary bar berikutnya / loop
+  end page lama (`PageSwitchEvent` dengan `fromPageId/toPageId/newPageTick/quantized`),
+  diikuti `Stopped` page lama + `Started` page baru; `stop()/seek()/scrubTo()` membatalkan
+  pending switch. `PlacementRuntimeService`/`PlacementRuntimeChange::PageSwitched` dan
+  `TransportContext.pageId` ikut membawa identitas page; `MainWindow` meng-apply
+  `PageSwitched` (update page aktif + bookkeeping config playback tanpa reconfigure paksa)
+  dan tick loop memaksa apply/reseat saat page switch. Command `timeline.page.switch`
+  menerima `quantized` (default mengikuti `launch_quantise`) dan melaporkan status pending;
+  panel Timeline punya tab strip page (`+ Page`, `Dup`, `Del`, klik tab, shortcut
+  `Ctrl/Cmd+PageUp/PageDown`) yang memanggil command yang sama. Test suite **9482 assertions
+  / 224 test cases**, `ctest` 2/2, release smoke lulus.
+
 - **Belum (lanjutan P1-P4):** provider `ClipLane` engine nyata di host (refactor
   `syncAudioEngine()`/`enforceUiTransport()`), bridge Node Editor ke command registry,
   multi-timeline page/tab, autosave/recovery Timeline khusus, dan finalisasi rilis v0.3.0.

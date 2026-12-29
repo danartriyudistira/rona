@@ -91,8 +91,8 @@ Command yang sudah terdaftar di host:
 - `timeline.marker.add`
 - `timeline.loop.toggle|set`
 - `timeline.clip.add`
-- `timeline.page.list|add|duplicate|remove|switch|move` (multi-page core; mutasi ditolak
-  saat Timeline playing sampai switch quantized tersedia)
+- `timeline.page.list|add|duplicate|remove|switch|move` (`switch` mendukung `quantized`;
+  mutasi add/remove/duplicate ditolak saat Timeline playing)
 
 Jalur pemakaian:
 - Panel Timeline → `MainWindow::onTimelineEdit()` → `TimelineCommandRegistry::execute()`.
@@ -138,7 +138,7 @@ timelineCommands_.registerCommand(std::move(spec));
 ## 4. Baseline verifikasi bersama
 
 Baseline saat ini (commit setelah P1/P2 + fondasi kolaborasi):
-- `rona-tests`: **9413 assertions / 223 test cases**.
+- `rona-tests`: **9482 assertions / 224 test cases**.
 - `ctest`: **2/2** (termasuk `framework-boundaries`).
 - Release smoke Windows lulus; Mac menjalankan `./scripts/ci-local-macos.sh`.
 - Versi tetap **0.2.10 beku**; jangan bump versi/tag/GitHub Release sampai v0.3.0
@@ -149,6 +149,7 @@ Test baru yang menjaga kontrak:
 - `PlacementRuntimeService creates lanes once and seeks without retrigger`
 - `TimelineCommandRegistry validates typed params and dispatches`
 - `Timeline pages migrate, edit, duplicate, switch and round-trip`
+- `TimelinePlayback switches pages immediately, quantized at bar and loop end`
 - test lama Timeline/arbiter/playback tetap wajib hijau.
 
 ## 5. Pembagian kerja yang saling melengkapi
@@ -175,7 +176,7 @@ Aturan sinkronisasi:
 1. **Provider lane nyata di host**: `timelineLaneRegistry_` belum diisi provider engine;
    `syncAudioEngine()`/`enforceUiTransport()` masih punya cabang media/MIDI/video legacy.
    Refactor bertahap ke `ClipLane` tanpa mengubah perilaku seek/scrub/loop yang sudah lulus.
-2. **Multi-timeline page/tab**: model + serialisasi + repair + undo + command `timeline.page.*` sudah ada; sisa switching quantized saat playing dan UI tab strip.
+2. **Multi-timeline page/tab**: model + serialisasi + repair + undo + command `timeline.page.*` + switch quantized + tab strip UI sudah ada; sisa rename/reorder polish + simpan posisi playhead per page.
 3. **Node Editor → command registry**: hubungkan aksi Node Editor/Clip panel ke command
    Timeline yang sama; ClipGraph tetap source of truth edit clip.
 4. **P2 sisa kecil**: tombol “Stop All Layers”, UI lock layer, badge ownership per layer.

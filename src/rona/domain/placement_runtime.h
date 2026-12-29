@@ -46,7 +46,7 @@ struct PlaybackTick {
 
     static PlaybackTick fromPlayback(const TimelinePlayback& playback, uint64_t pageId = 0) {
         PlaybackTick tick;
-        tick.pageId = pageId;
+        tick.pageId = pageId != 0 ? pageId : playback.pageId();
         tick.songTick = playback.tick();
         tick.bpm = playback.bpm();
         tick.playing = playback.playing();
@@ -92,7 +92,7 @@ private:
 /// Generic runtime change emitted after applying Timeline playback events. Host UI/runtime
 /// maps this onto LayerRuntime/render/audio state without inspecting clip types.
 struct PlacementRuntimeChange {
-    enum class Kind { Started, Seeked, Stopped, Looped };
+    enum class Kind { Started, Seeked, Stopped, Looped, PageSwitched };
     Kind kind = Kind::Started;
     uint64_t placementId = 0;
     uint64_t clipId = 0;
@@ -102,6 +102,8 @@ struct PlacementRuntimeChange {
     int64_t placementClipStartTick = 0;
     bool placementLoop = false;
     int64_t seekSerial = 0;
+    uint64_t fromPageId = 0;
+    uint64_t toPageId = 0;
     TransportContext context;
     ClipRuntimePlan plan;
 };

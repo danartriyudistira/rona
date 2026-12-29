@@ -138,6 +138,18 @@ std::vector<PlacementRuntimeChange> PlacementRuntimeService::apply(
             change.kind = PlacementRuntimeChange::Kind::Looped;
             change.layerIndex = -1;
             change.context.songTick = event.tick;
+            change.context.pageId = playback.pageId;
+            changes.push_back(std::move(change));
+            continue;
+        }
+        if (event.kind == TimelinePlaybackEvent::Kind::PageSwitched) {
+            PlacementRuntimeChange change;
+            change.kind = PlacementRuntimeChange::Kind::PageSwitched;
+            change.layerIndex = -1;
+            change.fromPageId = event.fromPageId;
+            change.toPageId = event.toPageId;
+            change.context.pageId = event.toPageId;
+            change.context.songTick = event.tick;
             changes.push_back(std::move(change));
             continue;
         }

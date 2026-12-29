@@ -773,3 +773,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   meng-commit mirror ke page aktif dan playback config membandingkan page id. Versi tetap
   0.2.10; suite **9413 assertions / 223 test cases**, `ctest` 2/2, release smoke lulus.
   Belum: tab strip UI page, switch quantized saat playing, provider lane engine nyata.
+
+- **v0.3 Timeline P3 page switch + tab strip (29 Des, di atas 0.2.10):**
+  `TimelinePlayback` multi-page (`requestPageSwitch`/`switchPage`, `PageSwitched` event,
+  quantized di bar/loop boundary, immediate saat stopped/`quantized=false`),
+  `TimelinePlayer::configureTimeline`, `PlacementRuntimeService`/`TransportContext.pageId`,
+  MainWindow apply/reseat page switch, command `timeline.page.switch` dengan status
+  pending, dan tab strip halaman di panel Timeline (`+ Page`/`Dup`/`Del`/klik tab/
+  `Ctrl+Cmd+PageUp/Down`). Versi tetap 0.2.10; suite **9482 assertions / 224 test cases**,
+  `ctest` 2/2, release smoke lulus. Belum: provider lane engine nyata, bridge Node Editor.
