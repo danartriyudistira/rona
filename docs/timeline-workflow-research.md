@@ -14,6 +14,10 @@ Dokumen ini menjawab enam area:
 5. clip hanya boleh dipakai di layer miliknya,
 6. perilaku seek Timeline agar visual tidak retrigger dan mengikuti transport/durasi clip.
 
+Plus prinsip arsitektur **§1A**: ekosistem Node Editor/ClipGraph sebagai sumber kebenaran
+clip, compiler `ClipRuntimePlan` + `ClipLane` registry, Timeline/panel tidak boleh
+hardcode tipe clip, dan command registry bersama UI/Node Editor/MCP.
+
 ---
 
 ## 1. Ringkasan eksekutif
@@ -48,6 +52,177 @@ Temuan utama dari kode saat ini:
 5. Kerjakan bertahap: **P1 layer-lock & seek tanpa retrigger** (paling terasa di UI),
    **P2 transport focus/override policy**, **P3 multi-page model+tab**. Setiap fase punya
    test murni + smoke sebelum lanjut.
+
+---
+
+## 1A. Prinsip ekosistem Node Editor: modular, capability-driven, tanpa hardcode
+
+Timeline **tidak boleh tahu** apakah sebuah clip itu media video, audio, MIDI, generator,
+3D, HTML, VST, atau node/plugin baru. Pengetahuan itu milik **ClipGraph + NodeRegistry +
+compiler/runtime lane**. Timeline hanya mengurus waktu, placement, layer, transport, dan
+menitipkan konteks transport ke runtime clip.
+
+### 1A.1 Lapisan arsitektur yang direkomendasikan
+
+```text
+┌──────────────────────────────────────────────────────────────────────────┐
+│ UI / MCP / Command Registry (satu sumber aksi)                           │
+│  Timeline panel, Session grid, Node Editor, Clip panel, MCP tools        │
+└───────────────────────────────┬──────────────────────────────────────────┘
+                                │ command/query murni (tanpa logika media)
+┌───────────────────────────────▼──────────────────────────────────────────┐
+│ rona-core / domain (headless, tanpa Qt/OBS)                              │
+│  Timeline, Placement, Page, SongClock, TimelinePlayer, TransportArbiter,│
+│  TimelineCommandRegistry, ClipRuntimePlan (data/kontrak)                │
+└───────────────────────────────┬──────────────────────────────────────────┘
+                                │ PlacementRuntimeEvent + TransportContext
+┌───────────────────────────────▼──────────────────────────────────────────┐
+│ ClipGraph compiler & Runtime Lane Registry (modular)                     │
+│  ClipGraph (canonical per clip) -> ClipRuntimePlan:                     │
+│    visual lanes (media.video / node graph / 3D / generator / HTML / 3D) │
+│    audio lanes (media.audio / clip instrument / VST / synth)            │
+│    midi lanes (midi_clip / MIDI out / arpeggiator)                      │
+│    preview providers (thumbnail / waveform / midi overlay)              │
+│    transport policy (timeline driver, loopable, free-run, hold)         │
+│  Lane interface: start(ctx) stop() seek(ctx, localTime)                 │
+│                  setPlaying(bool) setLoop(...)                           │
+└───────────────────────────────┬──────────────────────────────────────────┘
+                                │
+┌───────────────────────────────▼──────────────────────────────────────────┐
+│ Renderer / AudioEngine / NodeGraphSource / VST / OBS native              │
+│  Setiap lane mengeksekusi seek/loop/play dengan caranya sendiri.         │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+Prinsipnya: **Timeline adalah scheduler + kontrak transport**, bukan tempat `if
+(clip adalah media) ... else if (clip adalah MIDI) ...`. Menambah tipe node/clip baru
+cukup menambah NodeRegistry/module + compiler lane; Timeline, panel, MCP, undo, dan
+save/load tidak berubah.
+
+### 1A.2 Kontrak data yang mengganti cabang hardcode
+
+Usulan kontrak murni (boleh tinggal di `rona-core` atau `engine` plan compiler):
+
+```text
+ClipRuntimePlan {
+  clipId, graphHash, durationTicks, durationSeconds, loopable
+  visualLanes[] : { laneId, kindProvider, previewSource, driverLinks[] }
+  audioLanes[]  : { laneId, assetOrProvider, trimIn/out, warp, loopPolicy }
+  midiLanes[]   : { laneId, noteProvider, lengthBeats, route }
+  preview       : { thumbnailProvider(), waveformProvider(), midiOverlayProvider() }
+  transport     : { clockMode, timelineDriven, freezeOnEnd, startOffsetRule }
+}
+TransportContext {
+  pageId, placementId, instanceKey
+  songTick, clipTick, clipSeconds, localBeat
+  playing, paused, loop, seekSerial   // seekSerial naik saat Seeked, bukan saat Started
+}
+```
+
+- **Semua** info ini diturunkan dari `ClipGraph` + metadata NodeRegistry (mis. port
+  `Timeline`, `Texture`, `Audio`, `Midi`, `Material`, `Camera`, `Light`; node metadata
+  `loopable`, `preview`, `timelineDriver`). Tidak ada lagi deteksi ekstensi file
+  (`mp4`, `wav`, `mp3`) atau source id (`rona_media`, `rona_midi`) di Timeline panel /
+  MainWindow untuk memutuskan perilaku.
+- Legacy `Clip` fields tetap menjadi mirror kompatibilitas; `ensureClipGraph()` dan
+  adapter yang sudah ada (`clipSupportsNodeGraph`, `clipGraph*`, `clipGraphMidiData`,
+  `clipGraphAudioLanes`, `clipGraphUsesNodeVisuals`, `clipEngineVideoFile`, dll.) menjadi
+  jalur migrasi menuju graph canonical untuk **semua** tipe clip, bukan hanya media/MIDI.
+
+### 1A.3 Runtime lane: satu antarmuka untuk semua sumber
+
+Ganti cabang `syncAudioEngine` / `enforceUiTransport` / `applyTimelineEventsLocked` per
+jenis clip dengan registry runtime lane:
+
+```cpp
+struct ClipLane {
+  virtual void start(const TransportContext&) = 0;   // masuk active set
+  virtual void seek(const TransportContext&) = 0;    // Seeked / scrub, tanpa rebuild
+  virtual void setPlaying(bool playing) = 0;         // play/pause, tidak restart
+  virtual void stop() = 0;
+  virtual void setLoop(const TimelineLoop&, bool placementLoop) = 0;
+  virtual PreviewFrames preview(...) = 0;            // optional thumbnail/waveform/midi
+};
+```
+
+Contoh implementasi modular:
+
+- **media.video + media.audio** lane: OBS `ffmpeg_source`/`rona_media`, AudioEngine voice,
+  ClipGraph split lanes, cooked sidecar, warp cache — semua di balik lane media yang
+  menangani `seek(localSeconds)` tanpa retrigger. Node `media.audio.timeline` /
+  `Timeline` cable tetap menjadi kontrak graph, bukan `if (source == "rona_media")`.
+- **node graph visual** lane (`rona_nodes`/ClipGraph visual): NodeGraphSource menerima
+  `TransportContext` (song tick/clip time/seekSerial); node internal (media.video, 3D
+  camera, generator, effect, animation/keyframe) mengevaluasi frame dari konteks itu.
+  Seek tidak rebuild graph; cukup `seekSerial`/local time berubah.
+- **MIDI clip / instrument** lane: MIDI note provider → LayerSynth/VST/clip instrument;
+  `midi_clip` node + timeline driver menentukan loop/phase; Timeline tidak membaca
+  `clip.midi_clip` langsung.
+- **3D / generator / HTML / plugin baru** lane: Daftarkan provider di registry; tidak
+  menambah kode di Timeline.
+- **Audio** lane menjadi satu-satunya pemilik `AudioEngine`/voice/vst; Timeline hanya
+  mengirim `Start/Stop/Seeked` + context.
+
+Keuntungan langsung untuk kebutuhan sebelumnya:
+
+- **Seek tanpa retrigger** (§7) menjadi sifat alami semua lane: `Seeked` hanya memanggil
+  `lane.seek(ctx)`; tidak ada `generation++`, tidak ada `if video ... else if audio`.
+- **Layer lock** (§6) cukup memeriksa metadata ownership clip/layer; berlaku sama untuk
+  semua tipe node/graph.
+- **Layer clip preview** (thumbnail/waveform/MIDI overlay) memakai `preview` provider dari
+  plan. Untuk media, provider bisa melihat asset file; untuk node graph, renderer preview /
+  waveform node / MIDI node yang sama dipakai di Node Editor, sehingga preview Timeline
+  identik dengan perilaku graph. Heuristik klasifikasi ekstensi di `timeline_panel.cpp`
+  saat ini harus diganti dengan capability ini.
+- **Multi-timeline page** (§4–5) cukup meneruskan `pageId` pada `TransportContext` dan
+  menjalankan `stop/start/seek` lintas lane; tidak ada pengetahuan page di AudioEngine/OBS.
+
+### 1A.4 Registry modular & command registry
+
+- **NodeRegistry sudah ada** (`src/nodes/core/node_registry.*`) dengan `NodePortSpec`,
+  `NodeParamSpec`, `NodeTypeSpec` dan modul registrasi. Perluas metadata spec (bukan
+  hardcode di UI) untuk: capability transport (`loopable`, `timelineDriven`, `holdOnEnd`,
+  `seekable`), preview provider, domain (`Visual/Audio/Midi/...`), dan schema output.
+- **ClipPlanCompiler**: satu tempat kompilasi `Clip/ClipGraph -> ClipRuntimePlan`, cache
+  ber-fingerprint (seperti `clipGraphAudioPlanFingerprint`). Timeline, preview, MCP, dan
+  test membaca plan yang sama.
+- **CommandRegistry internal** (satu sumber aksi UI/Node Editor/MCP): setiap aksi Timeline
+  (`timeline.place`, `timeline.move`, `timeline.trim`, `timeline.split`,
+  `timeline.seek`, `timeline.page.switch`, dll.) dan Node Editor memakai command id,
+  parameter typed, enabled/canExecute, dan implementation murni. UI tidak boleh memanggil
+  `comp_.timeline` langsung tanpa command.
+- **Editor ↔ Timeline bridge**: Node Editor tetap mengedit `ClipGraph` (source of truth);
+  `syncClipFromClipGraph` / `syncClipGraphFromClip` menjaga mirror; Sidebar/Clip panel
+  tidak mengubah `Clip` tanpa lewat adapter/command registry. Perubahan graph di Node
+  Editor otomatis memengaruhi semua placement clip itu (satu sumber, banyak instance).
+- **Placement identity vs lane identity**: `instanceKey(placementId)` harus konsisten
+  untuk semua lane (visual/audio/midi/plugin), bukan hanya audio voice; cache renderer,
+  decoder, MIDI sequencer, dan VST instance dipisah per instance Key + graphHash.
+
+### 1A.5 Utang hardcode yang perlu diganti (temuan di kode sekarang)
+
+| Lokasi | Hardcode sekarang | Ganti dengan |
+|---|---|---|
+| `timeline_panel.cpp` `classify()` + thumbnail/MIDI/waveform overlay | deteksi `source id`, ekstensi file, `midi_clip`, `clipPlaybackAudioFile` langsung | `ClipPreviewService`/`ClipRuntimePlan.preview` provider (renderer thumbnail, audio peaks lane, MIDI lane) |
+| `MainWindow::syncAudioEngine()` | cabang `rona_media`/`clip_graph`/cooked/warped/`nativeClipId` | `AudioLane` compiler + plan; AudioEngine menerima lane spec generik |
+| `MainWindow::enforceUiTransport()` | `srcId == "rona_nodes"`, head OBS, `ffmpeg_source` vs `vlc` vs node graph, generation reset | `ClipLane` visual/native/graph; semua lane menerima `TransportContext`; seek lewat lane |
+| `MainWindow::applyTimelineEventsLocked()` | lookup kolom Session dan set `LayerRuntime` manual; scan placement | `PlacementRuntimeService` headless yang menjalankan plan/lane; UI hanya render state |
+| `clipSupportsNodeGraph()` | hanya media/MIDI; generator/3D/HTML masih legacy | migrasi bertahap semua tipe ke ClipGraph/capability provider (legacy wrapper tetap kompatibel) |
+| `timeline_playback.*` | sudah generik (baik) | pertahankan murni; jangan pernah tambah include OBS/Qt/node di core |
+| `AudioEngine`/OBS source APIs | dipanggil langsung dari `MainWindow` | dipanggil lane implementation; Timeline tidak tahu API media |
+
+### 1A.6 Aturan kontribusi modul baru (agar tetap modular)
+
+1. Tipe node/clip baru = daftarkan `NodeTypeSpec` + provider/compiler; **tidak boleh**
+   menambah `if (nodeType == "...")` di Timeline/MainWindow/panel Timeline.
+2. Perilaku waktu (loopable, durasi, timeline-driven, hold-on-end, preview) dideklarasikan
+   sebagai metadata/spek node atau dihasilkan compiler, bukan konstanta di UI.
+3. Semua aksi edit Timeline lewat `TimelineCommandRegistry`; MCP/CLI/UI memanggil command
+   yang sama dengan parameter typed (mengikuti pola FilmCraft “every action is a command”).
+4. Core/domain tetap bebas Qt/OBS (gate `framework-boundaries`); lane runtime berada di
+   layer engine/nodes dan berbicara lewat kontrak data, bukan pointer widget.
+5. Test baru untuk modul cukup menguji compiler plan + lane contract; test Timeline tidak
+   perlu berubah saat tipe clip baru ditambah.
 
 ---
 
@@ -412,20 +587,34 @@ void requestSeekInstance(uint64_t voiceKeyOrInstanceKey, double mediaSeconds);
 // serial berubah, engine menerapkan seek ke voice yang sudah ada tanpa recreate.
 ```
 
-`MainWindow`:
-- `applyTimelineEventsLocked()`:
-  - `Started` → generation++, set clip/placement, `placement_clip_start_tick = ev.clipTick`,
-    minta source start seek/offset (perilaku sekarang).
-  - `Seeked` → update `placement_clip_start_tick`/`placement_seek_serial`, panggil
-    `audio.requestSeek...` dan untuk non-engine video set `needSeekPosition` (bukan
-    `needStartSeek`); tidak `generation++`, tidak clear active, tidak reset `VideoSync`
-    kecuali perlu koreksi drift.
-- `syncAudioEngine()` menyusun `AudioClipSpec.position` dari
-  `timelineTicksToSeconds(placement_clip_start_tick, comp_.bpm)` (plus wrap untuk loop),
-  dan membawa `seekSerial`; perubahan serial memicu seek posisi di voice tanpa restart.
+`PlacementRuntimeService` (headless, menggantikan logika UI di
+`MainWindow::applyTimelineEventsLocked()`):
+- `Started` → buat/aktifkan lane dari `ClipRuntimePlan` untuk `placementId`; kirim
+  `TransportContext { songTick, clipTick, clipSeconds, playing, loop, seekSerial=0 }`.
+- `Seeked` → **tidak membuat lane baru / tidak menaikkan generation**; kirim
+  `TransportContext` baru ke lane yang sudah ada; lane melakukan seek internal (media lane:
+  AudioEngine `requestSeek` per `instanceKey`, OBS `media_set_time`, node graph lane:
+  update waktu/seekSerial, MIDI lane: reposition sequencer, plugin lane: seek host).
+- `Stopped` → `lane.stop()` + lepas runtime; `Looped`/page switch → event sesuai diff.
+- `PlacementRuntimeService` tidak mengenal OBS/AudioEngine/NodeGraph; ia hanya memanggil
+  `ClipLane` interface dari registry (lihat §1A). Tidak ada `if (media) ... if (midi) ...`
+  di MainWindow/panel.
+
+`MainWindow` menjadi tipis:
+- meneruskan event `Started/Stopped/Seeked/Looped` + `TransportContext` ke
+  `PlacementRuntimeService`, lalu refresh UI;
 - `timelineScrubBegin/ScrubTick/ScrubEnd` memakai jalur `Seeked` yang sama; saat scrub,
   clock ditahan (`beginScrub`), jadi tidak ada boundary advance; visual/audio mengikuti
-  posisi scrub tanpa retrigger.
+  posisi scrub tanpa retrigger;
+- preview Timeline (thumbnail/waveform/MIDI) diambil dari `ClipRuntimePlan.preview`
+  provider, bukan klasifikasi ekstensi/source id.
+
+Untuk media lane, `AudioClipSpec.position` dihitung dari
+`timelineTicksToSeconds(placement_clip_start_tick, comp_.bpm)` (plus wrap loop) dan
+membawa `seekSerial`; `AudioEngine`/media lane menerapkan seek posisi ke voice yang sama.
+Untuk node graph lane, `TransportContext` diteruskan ke `NodeGraphSource`/renderer;
+node internal (media/3D/generator/keyframe) mengevaluasi waktu lokal tanpa rebuild graph.
+Implementasi detail lane tetap modular dan tidak mengubah `TimelinePlayer` (tetap murni).
 
 ### 7.4 Kasus tepi yang harus diuji
 
@@ -446,54 +635,65 @@ void requestSeekInstance(uint64_t voiceKeyOrInstanceKey, double mediaSeconds);
 
 ## 8. Rencana implementasi bertahap
 
-### P0 — Kontrak & test (1–2 hari)
+### P0 — Kontrak, arsitektur capability & test (2–3 hari)
 
 - Update `docs/arrangement-mode.md`: revisi keputusan #4 (layer lock) dan #3 (stop vs
-  override), tambah bagian transport focus & multi-page mengacu dokumen ini.
-- Tambah test kerangka untuk event `Seeked`, owner layer, dan arbiter (masih boleh skip
-  implementasi UI).
+  override), tambah bagian transport focus, multi-page, dan kontrak modular Node
+  Editor/ClipRuntimePlan (§1A).
+- Definisikan kontrak data murni `ClipRuntimePlan`, `TransportContext`, `ClipLane`
+  (di domain/engine boundary) + test kerangka; belum mengubah perilaku UI.
+- Audit & daftar hardcode yang akan dipindahkan dari `timeline_panel.cpp`,
+  `MainWindow::syncAudioEngine()`, `enforceUiTransport()`,
+  `applyTimelineEventsLocked()` (lihat tabel §1A.5).
 
-**Exit:** dokumen kontrak disetujui; tidak ada kode perilaku berubah.
+**Exit:** dokumen kontrak & interface disetujui; test kerangka lulus; tidak ada perubahan
+perilaku.
 
-### P1 — Seek tanpa retrigger + layer lock (prioritas tertinggi, 3–5 hari)
+### P1 — Runtime lane & seek tanpa retrigger (prioritas tertinggi, 4–7 hari)
 
-1. Ubah `TimelinePlayer::seek()` mengeluarkan `Started/Stopped/Seeked` berdasarkan diff
-   active set; tambah `clipTick` di event; update test `TimelinePlayback`.
-2. `TimelinePlayback::scrubTo()` dan loop wrap memakai diff yang sama; pastikan loop wrap
-   tidak retrigger placement yang tetap aktif.
-3. `MainWindow::applyTimelineEventsLocked()` + `LayerRuntime.placement_seek_serial`:
-   `Seeked` update posisi tanpa `generation++`; `syncAudioEngine` kirim seek position
-   serial; `AudioEngine` tambah `requestSeek` per instance/voice.
-4. `enforceUiTransport`: tambah state `seekPosition` untuk non-engine video (set time +
-   pertahankan paused/playing), jangan reset sync/generation pada `Seeked`.
-5. Layer lock:
-   - Tambah owner layer clip (`Clip::ownerLayerId` additive atau helper dari slot);
-   - `validateTimeline`/`repairTimeline` tolak/betulkan placement lintas layer;
-   - `addClipToTimeline`, `onTimelineAddClip`, drag/drop panel, `onTimelineEdit(Move)`,
-     duplicate dibatasi sesuai owner layer; UI not-allowed + notice;
-   - test core + UI smoke.
+1. **Plan compiler & lane registry**: perluas `ClipGraph` compiler agar menghasilkan
+   `ClipRuntimePlan` (visual/audio/midi/preview/transport) untuk semua tipe clip yang ada
+   (media, MIDI, generator/ronta_nodes, 3D, cooked/warped) memakai adapter/NodeRegistry,
+   bukan cabang baru di MainWindow. Tambah test compiler per tipe + fingerprint cache.
+2. **Timeline events generik**: `TimelinePlayer::seek()` mengeluarkan
+   `Started/Stopped/Seeked`; `clipTick`; loop wrap memakai diff yang sama.
+3. **PlacementRuntimeService + ClipLane**: implementasi lane media (OBSEngine/native/
+   ClipGraph/cooked/warped), node-graph visual, MIDI/instrument, generator; semua
+   menerima `TransportContext`; `Seeked` memanggil `lane.seek()` tanpa generation/rebuild.
+   `AudioEngine` `requestSeek` per instance/voice + `seekSerial`.
+4. **UI tipis**: `MainWindow`/`timeline_panel` tidak lagi memeriksa source id/ekstensi;
+   preview Timeline ambil dari plan.preview provider (thumbnail/waveform/MIDI overlay).
+5. **Layer lock** untuk semua tipe clip/graph: `ownerLayerId`, validasi/repair,
+   drag/drop/move/duplicate dibatasi; UI notice.
+6. Test: unit diff event, lane contract per tipe, seek tanpa generation/restart,
+   layer lock, preview provider, suite + smoke.
 
-**Exit:** seek/scrub tidak menaikkan generation dan tidak memicu restart sumber (test
-assertion + log); clip tidak bisa ditaruh/dipindah ke layer lain; suite lulus.
+**Exit:** seek/scrub tidak menaikkan generation/merestart sumber untuk media maupun node
+graph; clip tidak bisa lintas layer; tidak ada penambahan cabang `if node/media/midi` di
+Timeline/MainWindow.
 
-### P2 — Transport focus & arbiter (2–4 hari)
+### P2 — Transport focus, arbiter & command registry (3–5 hari)
 
 - `core::TransportArbiter` murni (focus TimelineArmed/SessionLive, LayerOwner, override
   eksplisit, canLaunch/canEdit), test unit.
+- `TimelineCommandRegistry` / `CommandRegistry` shared UI+Node Editor+MCP untuk aksi
+  Timeline (place/move/trim/split/seek/page/…), parameter typed, enabled/canExecute.
 - MainWindow: semua jalur trigger (cell, column, keyboard, MIDI/OSC/MCP) lewat arbiter;
   toggle Arm/Return to Timeline; badge layer; edit lock saat playing; notice konflik.
 - Putuskan dan implementasikan kontrak stop Timeline vs override (default rekomendasi §3.3)
   plus aksi “Stop All Layers”.
 
 **Exit:** trigger Session pada layer Timeline-owned tidak langsung override saat Armed;
-override eksplisit berfungsi; tidak ada jalur bocor; test transisi + smoke.
+override eksplisit berfungsi; tidak ada jalur bocor; semua aksi Timeline lewat registry;
+test transisi + smoke.
 
 ### P3 — Multi-timeline page/tab (4–7 hari)
 
 1. Model `TimelinePage` + `Composition.timelines`/`active_timeline_id`; serialisasi
    additive v3 (single-page tetap menulis `timeline`), migrasi load; repair id page.
-2. `TimelinePlayback`/`TimelinePlayer` page id + `PageSwitchEvent`; switch stopped dan
-   quantized saat playing; override policy saat switch.
+2. `TimelinePlayback`/`TimelinePlayer` page id + `PageSwitchEvent`; `TransportContext.pageId`;
+   switch stopped dan quantized saat playing; override policy saat switch; lane stop/start
+   generik lintas page.
 3. UI tab strip (tambah/hapus/duplikat/rename/reorder), page switch shortcut, simpan
    posisi tab/playhead per page; undo entry membawa page id dan restore mengaktifkan page.
 4. Test: roundtrip multi-page, switching page stopped/playing, loop/marker per page,
@@ -502,11 +702,14 @@ override eksplisit berfungsi; tidak ada jalur bocor; test transisi + smoke.
 **Exit:** pengguna bisa membuat 2+ page, menyusun clip di masing-masing, memutar dan
 berpindah page tanpa suara layer lama tertinggal; proyek satu page tetap kompatibel.
 
-### P4 — Polish & dokumentasi (2–3 hari)
+### P4 — Migrasi Node Editor penuh & polish (3–5 hari)
 
-- Dokumentasi user-guide: mode/focus, override, layer lock, multi-page, shortcut.
+- Migrasi bertahap tipe clip legacy (generator/3D/HTML/plugin) ke ClipGraph/capability
+  provider; legacy wrapper tetap dimuat sebagai adapter; test roundtrip.
+- Dokumentasi user-guide: mode/focus, override, layer lock, multi-page, shortcut, cara
+  menambah node/timeline capability baru.
 - Performance check: seek scratch/benchmark (tidak ada lonjakan xrun/restart), CPU repaint
-  block thumbnails, cache peak waveform.
+  block thumbnails, cache peak waveform/plan compiler.
 - Update roadmap status dan acceptance v0.3.0; tetap `0.2.10` tanpa rilis sampai approval.
 
 ---
@@ -522,7 +725,10 @@ berpindah page tanpa suara layer lama tertinggal; proyek satu page tetap kompati
 | Page switch saat playing menimbulkan klik/voice tertinggal | Quantized switch di boundary bar/loop; selalu `Stopped` page lama + rebuild scheduler; smoke dengan audio engine. |
 | Soft mode masih bisa dibocori jalur trigger lain (MIDI/OSC/MCP) | Semua jalur lewat `TransportArbiter`; grep/test jalur trigger; tidak ada `launch` langsung ke `mix_.layers`. |
 | Edit Timeline saat live menghentikan transport | Lock edit saat playing atau pause otomatis dengan notice; test UI. |
-| Regresi performa/waveform decode | Poll waveform non-blocking; batasi retry; cache di AudioEngine; test smoke. |
+| Regresi performa/waveform decode | Poll waveform non-blocking; batasi retry; cache di AudioEngine; test smoke; preview via provider cache. |
+| Refactor lane/plan merusak clip legacy atau menambah hardcode baru | P0 audit + golden tests roundtrip/plan untuk media/MIDI/generator/3D; adapter legacy dipertahankan; review melarang `source id`/ekstensi baru di Timeline/MainWindow; test framework-boundaries. |
+| Node Editor dan Timeline berbeda sumber kebenaran | ClipGraph source of truth; edit Node Editor → sync mirror/command registry → plan compiler; test edit graph memengaruhi beberapa placement + undo. |
+| Plugin/lane baru memblokir Timeline core | Kontrak `ClipLane`/`ClipRuntimePlan` versioned; provider registry di layer engine/nodes; core hanya data; test kontrak tanpa OBS/Qt. |
 
 ---
 
@@ -542,6 +748,15 @@ berpindah page tanpa suara layer lama tertinggal; proyek satu page tetap kompati
    sumber menahan frame terakhir / senyap sampai placement end?
 6. **Format:** setuju menambah field additive multi-page di format v3 sebelum v0.3.0
    dirilis, tanpa bump versi metadata rilis (tetap 0.2.10 selama pengembangan)?
+7. **Modular Node Editor:** setuju Timeline tidak mengenal tipe node/clip dan semua
+   perilaku/preview melalui `ClipRuntimePlan` + `ClipLane` registry (Compile dari
+   ClipGraph + NodeRegistry), bukan cabang `if media/midi/video`? Implementasi P1
+   memasukkan compiler/lane registry untuk tipe yang ada dan menghapus klasifikasi
+   ekstensi di panel Timeline.
+8. **Command Registry:** setuju aksi Timeline (UI + Node Editor + MCP) memakai satu
+   CommandRegistry dengan parameter typed, dan ClipGraph menjadi source of truth edit clip
+   (legacy `Clip` tetap mirror kompatibilitas)?
 
-Jika keenam default di atas disetujui, implementasi dimulai dari **P1 (seek tanpa retrigger
-+ layer lock)**, lalu **P2 (transport focus)**, lalu **P3 (multi-page)**.
+Jika default di atas disetujui, implementasi dimulai dari **P0 kontrak modular**, lalu
+**P1 (ClipRuntimePlan/ClipLane + seek tanpa retrigger + layer lock)**, lalu **P2
+(transport focus + command registry)**, lalu **P3 (multi-page)**.
