@@ -3340,16 +3340,13 @@ void MainWindow::buildUi() {
     presetLabel->setMinimumWidth(76);
     ui::applyStoredStyle(presetLabel, QStringLiteral("color:#8E8E93;font-size:10px;"));
     canvasPreset_ = new QComboBox(compPage);
-    canvasPreset_->addItem(QStringLiteral("RONA   1920x1080 (ikuti komposisi RONA)"),
-                           QSize(1920, 1080));
+    canvasPreset_->addItem(QStringLiteral("16:9   1920x1080"), QSize(1920, 1080));
     canvasPreset_->addItem(QStringLiteral("16:9   1280x720"), QSize(1280, 720));
-    canvasPreset_->addItem(QStringLiteral("16:9   2560x1440"), QSize(2560, 1440));
-    canvasPreset_->addItem(QStringLiteral("16:9   3840x2160"), QSize(3840, 2160));
     canvasPreset_->addItem(QStringLiteral("9:16   1080x1920"), QSize(1080, 1920));
     canvasPreset_->addItem(QStringLiteral("4:3    1440x1080"), QSize(1440, 1080));
     canvasPreset_->addItem(QStringLiteral("1:1    1080x1080"), QSize(1080, 1080));
     canvasPreset_->addItem(QStringLiteral("21:9   2560x1080"), QSize(2560, 1080));
-    canvasPreset_->addItem(QStringLiteral("Custom (input manual)"), QVariant());
+    canvasPreset_->addItem(QStringLiteral("Custom"), QVariant());
     presetRow->addWidget(presetLabel);
     presetRow->addWidget(canvasPreset_, 1);
     canvasBody->addLayout(presetRow);

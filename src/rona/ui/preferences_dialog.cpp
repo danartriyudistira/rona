@@ -459,8 +459,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     canvasPreset_ = new QComboBox(videoPage_);
     canvasPreset_->setObjectName(QStringLiteral("canvasPresetCombo"));
     canvasPreset_->setMinimumWidth(260);
-    canvasPreset_->addItem(QStringLiteral("RONA   1920 x 1080 (ikuti komposisi RONA)"),
-                           QSize(1920, 1080));
+    canvasPreset_->addItem(QStringLiteral("16:9   1920 x 1080 (Full HD)"), QSize(1920, 1080));
     canvasPreset_->addItem(QStringLiteral("16:9   1280 x 720 (HD)"), QSize(1280, 720));
     canvasPreset_->addItem(QStringLiteral("16:9   2560 x 1440 (QHD)"), QSize(2560, 1440));
     canvasPreset_->addItem(QStringLiteral("16:9   3840 x 2160 (4K UHD)"), QSize(3840, 2160));
@@ -468,7 +467,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     canvasPreset_->addItem(QStringLiteral("4:3    1440 x 1080"), QSize(1440, 1080));
     canvasPreset_->addItem(QStringLiteral("1:1    1080 x 1080 (Square)"), QSize(1080, 1080));
     canvasPreset_->addItem(QStringLiteral("21:9   2560 x 1080 (Ultrawide)"), QSize(2560, 1080));
-    canvasPreset_->addItem(QStringLiteral("Custom (input manual)"), QVariant());
+    canvasPreset_->addItem(QStringLiteral("Custom"), QVariant());
     canvasForm->addRow(QStringLiteral("Preset"), canvasPreset_);
 
     auto* canvasSizeRow = new QWidget(videoPage_);
