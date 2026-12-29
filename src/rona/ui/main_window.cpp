@@ -6080,9 +6080,11 @@ void MainWindow::resetLayout() {
     applyDefaultDockLayout();
     applyDefaultSizes();
     layoutRestored_ = false;
-    // applyDefaultDockLayout() shows every dock (including MIDI Clip); re-apply the feature
-    // toggle so a disabled MIDI DAW keeps the dock hidden and its Panels action removed.
+    // applyDefaultDockLayout() shows every dock (including MIDI Clip and Timeline); re-apply
+    // the feature toggles so a disabled MIDI DAW / Timeline Editor keeps its dock hidden and
+    // its Panels action removed.
     applyMidiDawEnabled(core::midiDawEnabled(), false);
+    if (timelineDock_) applyTimelineEditorEnabled(timelineUiEnabled());
 }
 
 void MainWindow::showAboutSplash() {
