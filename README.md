@@ -151,19 +151,26 @@ Benchmark & analisa performa: [docs/performance.md](docs/performance.md).
 
 ## Rencana pengembangan
 
-- **v0.2.0** *(sekarang)* — penyempurnaan + 3D: compositor effect per clip/layer (G6),
-  Container pinned parameters + param patch nested, MIDI Synth Macros, engine 3D + node
-  glTF/GLB PBR, project default `Rona Demo V020` (4 layer × 5 halaman genre: Tech House, Acid Trance,
-  Dubstep, Drum & Bass, Gamelan Fusion) yang mendemokan seluruh modul sekaligus menjadi
-  bahan benchmark, dan perbaikan stabilitas/FFT/MIDI.
-- **v0.1.0** — pondasi: clip grid, Live/Studio, clip panel, Node Editor, efek, proyek
-  `.rona`.
-- **v0.3.0 (ditunda - menunggu diskusi/evaluasi fitur sebelumnya)** - **Timeline /
-  Arrange**: panel Timeline sementara disembunyikan dari UI; rencana awal panel
-  Timeline berdampingan dengan Session dan clip grid di-drag ke Timeline untuk
-  disusun sebagai sequence audio-visual dengan perilaku track DAW.
+Rilis saat ini: **v0.2.10** (Early Alpha, pre-release) — rilis final lini v0.2.
+Roadmap rilis lengkap: [docs/roadmap-master.md](docs/roadmap-master.md).
 
-Detail visi, model data, milestone, dan gate v0.2.0:
+- **v0.3.0 — RONA Basic VJ** *(pre-release, bertahap alpha/beta/rc)*: Module System +
+  App Template `basic`/`studio`; modul bawaan `midi`, `timeline`, `node-editor`,
+  `engine3d`, `fx-advanced`, `control` terpasang tetapi **non-aktif** di `basic`
+  (hot-toggle tanpa restart); efek/opsi lanjutan tersembunyi di `basic`; onboarding
+  pemula; Timeline P4 + published panel; gate G1–G7 + 3D P0.
+- **v0.4.0 — Add-on Platform 1.0** *(pre-release)*: SDK add-on (`content`/`service`/
+  `native`), Add-on Manager + katalog, add-on pertama (Three.js, VST pack, content).
+- **v0.5.0 — Ekosistem & RC** *(pre-release)*: hardening, signing, API stabil, RC.
+- **v1.0.0 — Rilis Resmi RONA** (stable): Basic VJ default + add-on platform terbukti +
+  installer signed + format/API 1.0.
+
+Dokumen terkait:
+[roadmap-master.md](docs/roadmap-master.md) ·
+[module-system.md](docs/architecture/module-system.md) ·
+[v1-basic-template.md](docs/architecture/v1-basic-template.md) ·
+[addon-platform.md](docs/architecture/addon-platform.md) ·
+[division-directive-2026-12-30.md](docs/division-directive-2026-12-30.md) ·
 [roadmap-v0.3-timeline.md](docs/roadmap-v0.3-timeline.md) ·
 [roadmap-v0.2-tasks.md](docs/roadmap-v0.2-tasks.md).
 
