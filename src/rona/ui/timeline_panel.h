@@ -71,6 +71,18 @@ public:
     int64_t durationTicks() const;
     void setSelectedRow(int row);
     int selectedRow() const { return selectedRow_; }
+    /// Timeline track density: Normal (50px rows), Compact (36px), Slim (28px) — lets the
+    /// dock show many more tracks like After Effects. Geometry is read by TimelineCanvas.
+    enum class TrackDensity { Normal, Compact, Slim };
+    void setTrackDensity(TrackDensity density);
+    TrackDensity trackDensity() const { return trackDensity_; }
+    void cycleTrackDensity();
+    /// Collapses the timecode/caption row and page strip to a single toolbar row.
+    void setHeaderCollapsed(bool collapsed);
+    bool headerCollapsed() const { return headerCollapsed_; }
+    int rowHeight() const;
+    int gutterWidth() const;
+    int rulerHeight() const;
     void setZoom(double pxPerTick);
     double zoom() const { return pxPerTick_; }
     void fitToWidth();
@@ -168,6 +180,8 @@ private:
     int64_t snapStep() const;
     void emitEdit(TimelineEditRequest request);
     void rebuildPageStrip();
+    void applyTrackDensity();
+    void applyHeaderCollapsed();
     void refreshCaption();
     void updatePlayButton();
     void updateToolButtons();
@@ -185,6 +199,13 @@ private:
     QTimer* waveformTimer_ = nullptr;
     std::vector<PageInfo> pages_;
     QHBoxLayout* pageBar_ = nullptr;
+    QWidget* headerRowWidget_ = nullptr;
+    QWidget* pageBarWidget_ = nullptr;
+    QWidget* toolBarWidget_ = nullptr;
+    QPushButton* densityButton_ = nullptr;
+    QPushButton* collapseButton_ = nullptr;
+    TrackDensity trackDensity_ = TrackDensity::Normal;
+    bool headerCollapsed_ = false;
     core::TimelineLoop loop_;
     float bpm_ = 120.0f;
     int64_t playheadTick_ = 0;

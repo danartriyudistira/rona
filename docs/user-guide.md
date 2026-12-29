@@ -341,6 +341,18 @@ Preset:
 Analisa juga menandai rekomendasi: DXV (software decode, berat), bitrate tinggi, >30fps,
 downscale, audio bukan 48 kHz, atau media missing.
 
+## Layout Timeline — header collapse & kepadatan track
+
+- Tombol **▾/▸** di toolbar Timeline meng-collapse header (menyembunyikan baris timecode
+  dan tab page) sehingga hanya satu baris toolbar yang tersisa; tab page juga otomatis
+  tersembunyi saat hanya ada satu Timeline page.
+- Tombol **Rows 36/28/50** menggilir kepadatan track Timeline seperti After Effects:
+  - **Normal** 50 px, gutter 176 px, ruler 30 px
+  - **Compact** 36 px, gutter 132 px, ruler 26 px (default)
+  - **Slim** 28 px, gutter 112 px, ruler 22 px
+- Pilihan collapse & density disimpan di `layout.ini` (`timeline/headerCollapsed`,
+  `timeline/trackDensity`) dan dipulihkan saat aplikasi dibuka.
+
 ## Freeze / Cook Clip (visual + audio)
 
 Freeze merender output berat clip sekali ke cache lalu memutarnya kembali saat live tanpa

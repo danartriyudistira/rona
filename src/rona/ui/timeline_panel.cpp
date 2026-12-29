@@ -23,12 +23,14 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <filesystem>
 #include <cctype>
 #include <cmath>
 
@@ -36,6 +38,7 @@
 #include "rona/domain/clip_runtime_plan.h"
 #include "rona/domain/model.h"
 #include "rona/engine/audio_engine.h"
+#include "rona/platform/paths.h"
 #include "rona/ui/clip_cell.h"
 #include "rona/ui/theme.h"
 
@@ -167,7 +170,7 @@ public:
         setAcceptDrops(true);
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
-        setMinimumHeight(150);
+        setMinimumHeight(80);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         setCursor(Qt::PointingHandCursor);
         setToolTip(QStringLiteral(
@@ -180,19 +183,19 @@ protected:
     enum class DragKind { None, Move, TrimStart, TrimEnd };
 
     int rowCount() const { return std::max(1, static_cast<int>(owner_->rows_.size())); }
-    int contentHeight() const { return kRulerHeight + rowCount() * kRowHeight; }
+    int contentHeight() const { return owner_->rulerHeight() + rowCount() * owner_->rowHeight(); }
     int64_t xToTick(double x) const {
         return std::max<int64_t>(
             0, static_cast<int64_t>(std::llround(
-                   (x - kGutterWidth + owner_->scrollPx_) / owner_->pxPerTick_)));
+                   (x - owner_->gutterWidth() + owner_->scrollPx_) / owner_->pxPerTick_)));
     }
     double tickToX(int64_t tick) const {
-        return kGutterWidth + static_cast<double>(tick) * owner_->pxPerTick_ -
+        return owner_->gutterWidth() + static_cast<double>(tick) * owner_->pxPerTick_ -
                owner_->scrollPx_;
     }
     int yToRow(double y) const {
-        if (y < kRulerHeight || owner_->rows_.empty()) return -1;
-        const int row = static_cast<int>((y - kRulerHeight) / kRowHeight);
+        if (y < owner_->rulerHeight() || owner_->rows_.empty()) return -1;
+        const int row = static_cast<int>((y - owner_->rulerHeight()) / owner_->rowHeight());
         return row >= 0 && row < static_cast<int>(owner_->rows_.size()) ? row : -1;
     }
     int64_t snapTick(int64_t tick) const { return owner_->snapValue(tick); }
@@ -200,7 +203,7 @@ protected:
     QRectF blockRect(int row, int64_t startTick, int64_t lengthTicks) const {
         const double x = tickToX(startTick);
         const double w = std::max(4.0, static_cast<double>(lengthTicks) * owner_->pxPerTick_);
-        return QRectF(x, kRulerHeight + row * kRowHeight + 4, w, kRowHeight - 8);
+        return QRectF(x, owner_->rulerHeight() + row * owner_->rowHeight() + 4, w, owner_->rowHeight() - 8);
     }
 
     const TimelinePanel::PreviewBlock* previewFor(uint64_t placementId) const {
@@ -373,10 +376,10 @@ protected:
                     uint64_t clipId, bool selected, bool loopBadge, const QString& label,
                     bool ghost) {
         const int w = width();
-        if (rawRect.right() < kGutterWidth || rawRect.left() > w) return;
+        if (rawRect.right() < owner_->gutterWidth() || rawRect.left() > w) return;
         QRectF rect = rawRect;
-        const bool clippedLeft = rect.left() < kGutterWidth;
-        rect.setLeft(std::max(rect.left(), static_cast<double>(kGutterWidth)));
+        const bool clippedLeft = rect.left() < owner_->gutterWidth();
+        rect.setLeft(std::max(rect.left(), static_cast<double>(owner_->gutterWidth())));
         const QColor layer = layerColor(owner_->rows_[static_cast<size_t>(row)].color, row);
         const QColor body = mixColor(ui::token("bg.panel"), layer, ghost ? 0.22 : 0.30);
         const QColor strip = mixColor(ui::token("bg.panelHeader"), layer, 0.44);
@@ -455,15 +458,15 @@ protected:
         if (w <= 0 || h <= 0) return;
 
         p.fillRect(rect(), ui::token("bg.panel"));
-        p.fillRect(QRect(0, 0, w, kRulerHeight), ui::token("bg.panelHeader"));
-        p.fillRect(QRect(0, kRulerHeight, kGutterWidth, h - kRulerHeight),
+        p.fillRect(QRect(0, 0, w, owner_->rulerHeight()), ui::token("bg.panelHeader"));
+        p.fillRect(QRect(0, owner_->rulerHeight(), owner_->gutterWidth(), h - owner_->rulerHeight()),
                    ui::token("bg.panelHeader"));
 
         // Alternating track bands.
         for (int r = 0; r < rowCount(); ++r) {
             if (r >= static_cast<int>(owner_->rows_.size())) break;
-            const int y = kRulerHeight + r * kRowHeight;
-            p.fillRect(QRect(kGutterWidth, y, w - kGutterWidth, kRowHeight),
+            const int y = owner_->rulerHeight() + r * owner_->rowHeight();
+            p.fillRect(QRect(owner_->gutterWidth(), y, w - owner_->gutterWidth(), owner_->rowHeight()),
                        r % 2 == 0 ? ui::token("bg.row") : ui::token("bg.rowAlt"));
         }
 
@@ -473,21 +476,21 @@ protected:
             const double x1 = tickToX(owner_->loop_.endTick);
             QColor tint = ui::token("accent");
             tint.setAlpha(16);
-            const double cx0 = std::max<double>(kGutterWidth, x0);
+            const double cx0 = std::max<double>(owner_->gutterWidth(), x0);
             const double cx1 = std::min<double>(w, x1);
             if (cx1 > cx0)
-                p.fillRect(QRectF(cx0, kRulerHeight, cx1 - cx0, h - kRulerHeight), tint);
+                p.fillRect(QRectF(cx0, owner_->rulerHeight(), cx1 - cx0, h - owner_->rulerHeight()), tint);
             p.setPen(Qt::NoPen);
             p.setBrush(ui::token("accent"));
-            if (x1 > x0 && x1 > kGutterWidth && x0 < w) {
-                const double bx0 = std::max<double>(kGutterWidth, x0);
+            if (x1 > x0 && x1 > owner_->gutterWidth() && x0 < w) {
+                const double bx0 = std::max<double>(owner_->gutterWidth(), x0);
                 const double bx1 = std::min<double>(w, x1);
-                p.drawRoundedRect(QRectF(bx0, kRulerHeight - 5.0, std::max(2.0, bx1 - bx0), 3.0),
+                p.drawRoundedRect(QRectF(bx0, owner_->rulerHeight() - 5.0, std::max(2.0, bx1 - bx0), 3.0),
                                   1.5, 1.5);
-                if (x0 >= kGutterWidth - 4.0 && x0 <= w + 4.0)
-                    p.drawRoundedRect(QRectF(x0 - 3.0, kRulerHeight - 7.0, 6.0, 7.0), 1.5, 1.5);
-                if (x1 >= kGutterWidth - 4.0 && x1 <= w + 4.0)
-                    p.drawRoundedRect(QRectF(x1 - 3.0, kRulerHeight - 7.0, 6.0, 7.0), 1.5, 1.5);
+                if (x0 >= owner_->gutterWidth() - 4.0 && x0 <= w + 4.0)
+                    p.drawRoundedRect(QRectF(x0 - 3.0, owner_->rulerHeight() - 7.0, 6.0, 7.0), 1.5, 1.5);
+                if (x1 >= owner_->gutterWidth() - 4.0 && x1 <= w + 4.0)
+                    p.drawRoundedRect(QRectF(x1 - 3.0, owner_->rulerHeight() - 7.0, 6.0, 7.0), 1.5, 1.5);
             }
         }
 
@@ -500,14 +503,14 @@ protected:
         p.setFont(QFont(font().family(), 8));
         for (int64_t t = 0; t <= maxTick; t += step) {
             const double x = tickToX(t);
-            if (x < kGutterWidth - 1.0) continue;
+            if (x < owner_->gutterWidth() - 1.0) continue;
             if (x > w + 1.0) break;
             p.setPen(QPen(ui::token("border"), 1.0));
-            p.drawLine(QPointF(x, kRulerHeight - 9.0), QPointF(x, kRulerHeight));
+            p.drawLine(QPointF(x, owner_->rulerHeight() - 9.0), QPointF(x, owner_->rulerHeight()));
             QColor grid = ui::token("border");
             grid.setAlpha(85);
             p.setPen(QPen(grid, 1.0));
-            p.drawLine(QPointF(x, kRulerHeight), QPointF(x, h));
+            p.drawLine(QPointF(x, owner_->rulerHeight()), QPointF(x, h));
             p.setPen(ui::token("text.dim"));
             p.drawText(QPointF(x + 5.0, 12.0), QString::number(static_cast<int>(t / kBarTicks) + 1));
         }
@@ -521,11 +524,11 @@ protected:
         p.setFont(QFont(font().family(), 7));
         for (int64_t t = 0; t <= maxTick; t += secTick) {
             const double x = tickToX(t);
-            if (x < kGutterWidth - 1.0) continue;
+            if (x < owner_->gutterWidth() - 1.0) continue;
             if (x > w + 1.0) break;
             if (t % kBarTicks != 0) {
                 p.setPen(QPen(ui::token("border.section"), 1.0));
-                p.drawLine(QPointF(x, kRulerHeight - 4.0), QPointF(x, kRulerHeight));
+                p.drawLine(QPointF(x, owner_->rulerHeight() - 4.0), QPointF(x, owner_->rulerHeight()));
             }
             p.setPen(ui::token("text.muted"));
             p.drawText(QPointF(x + 5.0, 24.0), secondsLabel(core::timelineTicksToSeconds(t, bpm)));
@@ -535,21 +538,21 @@ protected:
             for (int64_t t = 0; t <= maxTick; t += kBeatTicks) {
                 if (t % kBarTicks == 0) continue;
                 const double x = tickToX(t);
-                if (x < kGutterWidth || x > w) continue;
-                p.drawLine(QPointF(x, kRulerHeight - 4.0), QPointF(x, kRulerHeight));
+                if (x < owner_->gutterWidth() || x > w) continue;
+                p.drawLine(QPointF(x, owner_->rulerHeight() - 4.0), QPointF(x, owner_->rulerHeight()));
             }
         }
 
         // Markers: colored pins on the ruler + hairline down the tracks.
         for (const core::TimelineMarker& marker : owner_->markers_) {
             const double x = tickToX(marker.tick);
-            if (x < kGutterWidth || x > w) continue;
+            if (x < owner_->gutterWidth() || x > w) continue;
             const QColor color = layerColor(marker.color, static_cast<int>(marker.id & 7));
             p.setPen(QPen(color, 1.0));
             QColor line = color;
             line.setAlpha(130);
             p.setPen(QPen(line, 1.0, Qt::DashLine));
-            p.drawLine(QPointF(x, kRulerHeight), QPointF(x, h));
+            p.drawLine(QPointF(x, owner_->rulerHeight()), QPointF(x, h));
             p.setPen(Qt::NoPen);
             p.setBrush(color);
             QPolygonF pin;
@@ -569,36 +572,36 @@ protected:
         // Header corner label.
         p.setPen(ui::token("text.muted"));
         p.setFont(QFont(font().family(), 7, QFont::DemiBold));
-        p.drawText(QRect(10, 0, kGutterWidth - 14, kRulerHeight),
+        p.drawText(QRect(10, 0, owner_->gutterWidth() - 14, owner_->rulerHeight()),
                    Qt::AlignVCenter | Qt::AlignLeft, QStringLiteral("TRACKS"));
 
         // Track headers + row dividers.
         const QFontMetrics metrics(font());
         for (int r = 0; r < rowCount(); ++r) {
-            const int y = kRulerHeight + r * kRowHeight;
+            const int y = owner_->rulerHeight() + r * owner_->rowHeight();
             if (r >= static_cast<int>(owner_->rows_.size())) break;
             const TimelinePanel::LayerRow& row = owner_->rows_[static_cast<size_t>(r)];
             if (r == owner_->selectedRow_) {
                 QColor sel = ui::token("accent");
                 sel.setAlpha(16);
-                p.fillRect(QRect(kGutterWidth, y, w - kGutterWidth, kRowHeight), sel);
+                p.fillRect(QRect(owner_->gutterWidth(), y, w - owner_->gutterWidth(), owner_->rowHeight()), sel);
                 QColor edge = ui::token("accent");
                 edge.setAlpha(170);
-                p.fillRect(QRect(0, y, 2, kRowHeight), edge);
+                p.fillRect(QRect(0, y, 2, owner_->rowHeight()), edge);
             }
             p.setPen(QPen(ui::token("border"), 1.0));
-            p.drawLine(QPointF(0, y + kRowHeight), QPointF(w, y + kRowHeight));
+            p.drawLine(QPointF(0, y + owner_->rowHeight()), QPointF(w, y + owner_->rowHeight()));
             p.setPen(Qt::NoPen);
             p.setBrush(layerColor(row.color, r));
-            p.drawRoundedRect(QRectF(9.0, y + 11.0, 4.0, kRowHeight - 22.0), 2.0, 2.0);
+            p.drawRoundedRect(QRectF(9.0, y + 11.0, 4.0, owner_->rowHeight() - 22.0), 2.0, 2.0);
             p.setPen(ui::token("text.primary"));
             p.setFont(QFont(font().family(), 8, QFont::DemiBold));
             const QString name = metrics.elidedText(QString::fromStdString(row.name), Qt::ElideRight,
-                                                    kGutterWidth - 58);
-            p.drawText(QRect(21, y + 5, kGutterWidth - 58, kRowHeight - 10),
+                                                    owner_->gutterWidth() - 58);
+            p.drawText(QRect(21, y + 5, owner_->gutterWidth() - 58, owner_->rowHeight() - 10),
                        Qt::AlignVCenter | Qt::AlignLeft, name);
             // AV pill badge
-            const QRectF badge(kGutterWidth - 30.0, y + (kRowHeight - 16.0) / 2.0, 20.0, 16.0);
+            const QRectF badge(owner_->gutterWidth() - 30.0, y + (owner_->rowHeight() - 16.0) / 2.0, 20.0, 16.0);
             p.setPen(QPen(ui::token("border"), 1.0));
             p.setBrush(ui::token("bg.panel"));
             p.drawRoundedRect(badge, 3.0, 3.0);
@@ -608,8 +611,8 @@ protected:
             p.setFont(font());
         }
         p.setPen(QPen(ui::token("border"), 1.0));
-        p.drawLine(QPointF(0, kRulerHeight), QPointF(w, kRulerHeight));
-        p.drawLine(QPointF(kGutterWidth, 0), QPointF(kGutterWidth, h));
+        p.drawLine(QPointF(0, owner_->rulerHeight()), QPointF(w, owner_->rulerHeight()));
+        p.drawLine(QPointF(owner_->gutterWidth(), 0), QPointF(owner_->gutterWidth(), h));
 
         // Placements.
         for (const core::Placement& placement : owner_->placements_) {
@@ -648,21 +651,21 @@ protected:
             for (const auto& preview : owner_->previewBlocks_)
                 guideTick = std::min(guideTick, preview.startTick);
             const double gx = tickToX(guideTick);
-            if (gx >= kGutterWidth && gx <= w) {
+            if (gx >= owner_->gutterWidth() && gx <= w) {
                 QColor guide = ui::token("accent");
                 guide.setAlpha(190);
                 p.setPen(QPen(guide, 1.0, Qt::DashLine));
-                p.drawLine(QPointF(gx, kRulerHeight), QPointF(gx, h));
+                p.drawLine(QPointF(gx, owner_->rulerHeight()), QPointF(gx, h));
             }
         }
 
         // Empty state.
         if (owner_->placements_.empty() && !owner_->dragActive_) {
-            const int bodyH = std::max(kRowHeight, h - kRulerHeight);
-            const double cardW = std::min(460.0, std::max(220.0, w - kGutterWidth - 48.0));
+            const int bodyH = std::max(owner_->rowHeight(), h - owner_->rulerHeight());
+            const double cardW = std::min(460.0, std::max(220.0, w - owner_->gutterWidth() - 48.0));
             const double cardH = 72.0;
-            const QRectF card(kGutterWidth + (w - kGutterWidth - cardW) / 2.0,
-                              kRulerHeight + (bodyH - cardH) / 2.0, cardW, cardH);
+            const QRectF card(owner_->gutterWidth() + (w - owner_->gutterWidth() - cardW) / 2.0,
+                              owner_->rulerHeight() + (bodyH - cardH) / 2.0, cardW, cardH);
             QColor hintBorder = ui::token("border");
             p.setPen(QPen(hintBorder, 1.0, Qt::DashLine));
             p.setBrush(mixColor(ui::token("bg.panel"), ui::token("bg.panelHeader"), 0.5));
@@ -682,21 +685,21 @@ protected:
         if (dragRow_ >= 0) {
             QColor accent = ui::token("accent");
             accent.setAlpha(42);
-            p.fillRect(QRectF(kGutterWidth, kRulerHeight + dragRow_ * kRowHeight,
-                              w - kGutterWidth, kRowHeight),
+            p.fillRect(QRectF(owner_->gutterWidth(), owner_->rulerHeight() + dragRow_ * owner_->rowHeight(),
+                              w - owner_->gutterWidth(), owner_->rowHeight()),
                        accent);
             const double x = tickToX(dragTick_);
             p.setPen(QPen(ui::token("accent"), 2.0));
-            p.drawLine(QPointF(x, kRulerHeight), QPointF(x, h));
+            p.drawLine(QPointF(x, owner_->rulerHeight()), QPointF(x, h));
         }
 
         // Playhead: accent line + FilmCraft-style pentagon handle in the ruler.
         const double px = tickToX(owner_->playheadTick_);
-        if (px >= kGutterWidth - 0.5 && px <= w + 0.5) {
+        if (px >= owner_->gutterWidth() - 0.5 && px <= w + 0.5) {
             const QColor accent = ui::token("accent");
             QColor glow = accent;
             glow.setAlpha(24);
-            p.fillRect(QRectF(px - 4.0, kRulerHeight, 8.0, h - kRulerHeight), glow);
+            p.fillRect(QRectF(px - 4.0, owner_->rulerHeight(), 8.0, h - owner_->rulerHeight()), glow);
             p.setPen(QPen(accent, 1.6));
             p.drawLine(QPointF(px, 0), QPointF(px, h));
             p.setPen(Qt::NoPen);
@@ -721,8 +724,8 @@ protected:
         if (event->button() != Qt::LeftButton) return;
         setFocus(Qt::MouseFocusReason);
         const QPointF pos = event->position();
-        if (pos.y() < kRulerHeight) {
-            if (pos.x() < kGutterWidth) return;
+        if (pos.y() < owner_->rulerHeight()) {
+            if (pos.x() < owner_->gutterWidth()) return;
             if (owner_->loop_.enabled && owner_->loop_.endTick > owner_->loop_.startTick) {
                 const double x0 = tickToX(owner_->loop_.startTick);
                 const double x1 = tickToX(owner_->loop_.endTick);
@@ -805,7 +808,7 @@ protected:
         const QPointF pos = event->position();
         if (loopDragEdge_ != 0) {
             const int64_t step = std::max<int64_t>(kBeatTicks, owner_->snapStep());
-            const int64_t tick = snapTick(xToTick(std::max<double>(pos.x(), kGutterWidth)));
+            const int64_t tick = snapTick(xToTick(std::max<double>(pos.x(), owner_->gutterWidth())));
             if (loopDragEdge_ == 1) {
                 owner_->loop_.startTick =
                     std::clamp<int64_t>(tick, 0,
@@ -821,7 +824,7 @@ protected:
                 owner_->endScrubFromCanvas();
                 return;
             }
-            const double x = std::max<double>(pos.x(), kGutterWidth);
+            const double x = std::max<double>(pos.x(), owner_->gutterWidth());
             owner_->continueScrubFromCanvas(snapTick(xToTick(x)));
             event->accept();
             return;
@@ -869,7 +872,7 @@ protected:
             if (dragOriginals_.empty()) return;
             const core::Placement& orig = dragOriginals_.front();
             const int64_t unit = owner_->snapStep() > 0 ? owner_->snapStep() : kBeatTicks / 4;
-            const int64_t tick = snapTick(xToTick(std::max<double>(pos.x(), kGutterWidth)));
+            const int64_t tick = snapTick(xToTick(std::max<double>(pos.x(), owner_->gutterWidth())));
             const int64_t minLen = std::min<int64_t>(orig.lengthTicks, std::max<int64_t>(1, unit));
             if (dragKind_ == DragKind::TrimStart) {
                 const int64_t minStart = std::max<int64_t>(0, orig.startTick - orig.offsetTick);
@@ -969,7 +972,7 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent* event) override {
         if (event->button() != Qt::LeftButton) return;
         const QPointF pos = event->position();
-        if (pos.y() < kRulerHeight) return;
+        if (pos.y() < owner_->rulerHeight()) return;
         const int row = yToRow(pos.y());
         if (row < 0) return;
         if (placementAt(pos, nullptr) != 0) return;
@@ -1029,7 +1032,7 @@ protected:
             event->accept();
             return;
         }
-        const double x = std::max<double>(event->position().x(), kGutterWidth);
+        const double x = std::max<double>(event->position().x(), owner_->gutterWidth());
         const int64_t anchor = xToTick(x);
         owner_->setZoomAt(owner_->pxPerTick_ * std::pow(1.18, steps), anchor, x);
         event->accept();
@@ -1050,7 +1053,7 @@ protected:
         const QPointF pos = event->position();
         dragRow_ = yToRow(pos.y());
         if (dragRow_ < 0 && !owner_->rows_.empty()) dragRow_ = 0;
-        dragTick_ = snapTick(xToTick(std::max<double>(pos.x(), kGutterWidth)));
+        dragTick_ = snapTick(xToTick(std::max<double>(pos.x(), owner_->gutterWidth())));
         event->acceptProposedAction();
         update();
     }
@@ -1075,7 +1078,7 @@ protected:
         int row = yToRow(event->position().y());
         if (row < 0 && !owner_->rows_.empty()) row = 0;
         const int64_t tick =
-            snapTick(xToTick(std::max<double>(event->position().x(), kGutterWidth)));
+            snapTick(xToTick(std::max<double>(event->position().x(), owner_->gutterWidth())));
         dragRow_ = -1;
         dragTick_ = 0;
         update();
@@ -1123,7 +1126,9 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     };
 
     // Header row: FilmCraft-style timecode + compact status.
-    auto* header = new QHBoxLayout();
+    headerRowWidget_ = new QWidget(this);
+    auto* header = new QHBoxLayout(headerRowWidget_);
+    header->setContentsMargins(0, 0, 0, 0);
     header->setSpacing(8);
     timecodeLabel_ = new QLabel(QStringLiteral("00:00:00:00"), this);
     timecodeLabel_->setObjectName(QStringLiteral("timelineTimecode"));
@@ -1139,15 +1144,19 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     ui::applyStoredStyle(caption_, QStringLiteral("color:#8E8E93;font-size:10px;"));
     header->addWidget(timecodeLabel_);
     header->addWidget(caption_, 1);
-    root->addLayout(header);
+    root->addWidget(headerRowWidget_);
 
     // Multi-timeline page strip (tab-like buttons generated from Composition pages).
-    pageBar_ = new QHBoxLayout();
+    pageBarWidget_ = new QWidget(this);
+    pageBar_ = new QHBoxLayout(pageBarWidget_);
+    pageBar_->setContentsMargins(0, 0, 0, 0);
     pageBar_->setSpacing(4);
-    root->addLayout(pageBar_);
+    root->addWidget(pageBarWidget_);
 
     // Tool row: transport, tools, edit actions, zoom, add.
-    auto* bar = new QHBoxLayout();
+    toolBarWidget_ = new QWidget(this);
+    auto* bar = new QHBoxLayout(toolBarWidget_);
+    bar->setContentsMargins(0, 0, 0, 0);
     bar->setSpacing(4);
     playButton_ = new QPushButton(QStringLiteral("Play"), this);
     playButton_->setObjectName(QStringLiteral("timelinePlayStop"));
@@ -1205,7 +1214,17 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     bar->addWidget(fit);
     bar->addStretch(1);
     bar->addWidget(add);
-    root->addLayout(bar);
+    densityButton_ = makeButton(QStringLiteral("Rows 50"),
+                                QStringLiteral("Kepadatan track Timeline: Normal 50px / Compact 36px / Slim 28px"));
+    densityButton_->setObjectName(QStringLiteral("timelineTrackDensity"));
+    densityButton_->setFixedWidth(58);
+    collapseButton_ = makeButton(QStringLiteral("\u25BE"),
+                                 QStringLiteral("Collapse header Timeline (sembunyikan timecode & tab page)"));
+    collapseButton_->setObjectName(QStringLiteral("timelineHeaderCollapse"));
+    collapseButton_->setFixedWidth(24);
+    bar->addWidget(densityButton_);
+    bar->addWidget(collapseButton_);
+    root->addWidget(toolBarWidget_);
 
     canvas_ = new TimelineCanvas(this);
     root->addWidget(canvas_, 1);
@@ -1250,6 +1269,9 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     connect(add, &QPushButton::clicked, this, [this] {
         if (onAddAtPlayhead) onAddAtPlayhead(selectedRow_, playheadTick_);
     });
+    connect(densityButton_, &QPushButton::clicked, this, [this] { cycleTrackDensity(); });
+    connect(collapseButton_, &QPushButton::clicked, this,
+            [this] { setHeaderCollapsed(!headerCollapsed_); });
     connect(hScroll_, &QScrollBar::valueChanged, this, [this](int value) {
         const double next = static_cast<double>(value);
         if (std::fabs(next - scrollPx_) < 0.5) return;
@@ -1260,9 +1282,112 @@ TimelinePanel::TimelinePanel(QWidget* parent) : QWidget(parent) {
     waveformTimer_->setInterval(180);
     connect(waveformTimer_, &QTimer::timeout, this, [this] { pollWaveforms(); });
     setContextMenuPolicy(Qt::NoContextMenu);
+    {
+        QSettings settings(QString::fromStdString(
+                               (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
+                                "layout.ini")
+                                   .string()),
+                           QSettings::IniFormat);
+        // Default: compact tracks + collapsed header so the Timeline dock stays usable
+        // inside the default 240px height without stealing workspace from the grid.
+        const int density = std::clamp(
+            settings.value(QStringLiteral("timeline/trackDensity"), 1).toInt(), 0, 2);
+        trackDensity_ = static_cast<TrackDensity>(density);
+        headerCollapsed_ =
+            settings.value(QStringLiteral("timeline/headerCollapsed"), true).toBool();
+    }
     updatePlayButton();
     updateToolButtons();
+    applyTrackDensity();
+    applyHeaderCollapsed();
     refreshCaption();
+}
+
+int TimelinePanel::rowHeight() const {
+    switch (trackDensity_) {
+        case TrackDensity::Compact: return 36;
+        case TrackDensity::Slim: return 28;
+        case TrackDensity::Normal:
+        default: return kRowHeight;
+    }
+}
+
+int TimelinePanel::gutterWidth() const {
+    switch (trackDensity_) {
+        case TrackDensity::Compact: return 132;
+        case TrackDensity::Slim: return 112;
+        case TrackDensity::Normal:
+        default: return kGutterWidth;
+    }
+}
+
+int TimelinePanel::rulerHeight() const {
+    switch (trackDensity_) {
+        case TrackDensity::Compact: return 26;
+        case TrackDensity::Slim: return 22;
+        case TrackDensity::Normal:
+        default: return kRulerHeight;
+    }
+}
+
+void TimelinePanel::applyTrackDensity() {
+    if (densityButton_) {
+        const int px = rowHeight();
+        densityButton_->setText(QStringLiteral("Rows %1").arg(px));
+        densityButton_->setToolTip(
+            QStringLiteral("Kepadatan track Timeline: Normal 50px / Compact 36px / Slim 28px (sekarang %1px)")
+                .arg(px));
+    }
+    if (canvas_) canvas_->setMinimumHeight(std::max(48, rowHeight() + 28));
+    updateScrollRange();
+    if (canvas_) canvas_->update();
+    refreshCaption();
+}
+
+void TimelinePanel::setTrackDensity(TrackDensity density) {
+    if (trackDensity_ == density) return;
+    trackDensity_ = density;
+    QSettings settings(QString::fromStdString(
+                           (std::filesystem::path(rona::Paths::settingsDir().toStdString()) / "layout.ini")
+                               .string()),
+                       QSettings::IniFormat);
+    settings.setValue(QStringLiteral("timeline/trackDensity"),
+                      static_cast<int>(trackDensity_));
+    applyTrackDensity();
+}
+
+void TimelinePanel::cycleTrackDensity() {
+    switch (trackDensity_) {
+        case TrackDensity::Normal: setTrackDensity(TrackDensity::Compact); break;
+        case TrackDensity::Compact: setTrackDensity(TrackDensity::Slim); break;
+        case TrackDensity::Slim: setTrackDensity(TrackDensity::Normal); break;
+    }
+}
+
+void TimelinePanel::applyHeaderCollapsed() {
+    if (headerRowWidget_) headerRowWidget_->setVisible(!headerCollapsed_);
+    if (pageBarWidget_)
+        pageBarWidget_->setVisible(!headerCollapsed_ && pages_.size() > 1);
+    if (collapseButton_) {
+        collapseButton_->setText(headerCollapsed_ ? QStringLiteral("\u25B8")
+                                                  : QStringLiteral("\u25BE"));
+        collapseButton_->setToolTip(
+            headerCollapsed_
+                ? QStringLiteral("Expand header Timeline (timecode & tab page)")
+                : QStringLiteral("Collapse header Timeline (sembunyikan timecode & tab page)"));
+    }
+    if (layout()) layout()->activate();
+}
+
+void TimelinePanel::setHeaderCollapsed(bool collapsed) {
+    if (headerCollapsed_ == collapsed) return;
+    headerCollapsed_ = collapsed;
+    QSettings settings(QString::fromStdString(
+                           (std::filesystem::path(rona::Paths::settingsDir().toStdString()) / "layout.ini")
+                               .string()),
+                       QSettings::IniFormat);
+    settings.setValue(QStringLiteral("timeline/headerCollapsed"), headerCollapsed_);
+    applyHeaderCollapsed();
 }
 
 void TimelinePanel::keyPressEvent(QKeyEvent* event) { handleKey(event); }
@@ -1574,11 +1699,11 @@ void TimelinePanel::setPlayheadTick(int64_t tick) {
     const int64_t oldBar = playheadTick_ / kBarTicks;
     playheadTick_ = tick;
     if (canvas_ && playing_) {
-        const double x = kGutterWidth + static_cast<double>(tick) * pxPerTick_ - scrollPx_;
+        const double x = gutterWidth() + static_cast<double>(tick) * pxPerTick_ - scrollPx_;
         const double right = canvas_->width() - 48.0;
-        if (x > right || x < kGutterWidth) {
+        if (x > right || x < gutterWidth()) {
             const double target =
-                kGutterWidth + static_cast<double>(tick) * pxPerTick_ - canvas_->width() * 0.28;
+                gutterWidth() + static_cast<double>(tick) * pxPerTick_ - canvas_->width() * 0.28;
             setScrollPx(std::max(0.0, target));
         }
     }
@@ -1611,7 +1736,7 @@ void TimelinePanel::setZoom(double pxPerTick) {
 
 void TimelinePanel::setZoomAt(double pxPerTick, int64_t anchorTick, double anchorX) {
     pxPerTick_ = std::clamp(pxPerTick, 0.004, 0.35);
-    scrollPx_ = std::max(0.0, kGutterWidth + static_cast<double>(anchorTick) * pxPerTick_ - anchorX);
+    scrollPx_ = std::max(0.0, gutterWidth() + static_cast<double>(anchorTick) * pxPerTick_ - anchorX);
     updateScrollRange();
     if (canvas_) canvas_->update();
     refreshCaption();
@@ -1620,7 +1745,7 @@ void TimelinePanel::setZoomAt(double pxPerTick, int64_t anchorTick, double ancho
 void TimelinePanel::updateScrollRange() {
     if (!canvas_ || !hScroll_) return;
     const double content = static_cast<double>(durationTicks()) * pxPerTick_ + 96.0;
-    const int viewport = std::max(1, canvas_->width() - kGutterWidth);
+    const int viewport = std::max(1, canvas_->width() - gutterWidth());
     const int maxScroll = std::max(0, static_cast<int>(std::ceil(content - viewport)));
     scrollPx_ = std::clamp(scrollPx_, 0.0, static_cast<double>(maxScroll));
     const QSignalBlocker block(hScroll_);
@@ -1645,7 +1770,7 @@ void TimelinePanel::setScrollPx(double px) {
 void TimelinePanel::fitToWidth() {
     if (!canvas_) return;
     const double available =
-        std::max(120.0, static_cast<double>(canvas_->width() - kGutterWidth - 24));
+        std::max(120.0, static_cast<double>(canvas_->width() - gutterWidth() - 24));
     scrollPx_ = 0.0;
     setZoom(available / static_cast<double>(durationTicks()));
 }
@@ -1849,6 +1974,7 @@ void TimelinePanel::nudgeSelected(int64_t deltaTicks) {
 
 void TimelinePanel::rebuildPageStrip() {
     if (!pageBar_) return;
+    applyHeaderCollapsed();
     while (QLayoutItem* item = pageBar_->takeAt(0)) {
         if (QWidget* widget = item->widget()) {
             widget->hide();

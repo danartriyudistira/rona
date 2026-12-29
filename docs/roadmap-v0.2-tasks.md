@@ -863,3 +863,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   8/8 PASS. Artefak: `artifacts/benchmarks/micro-20261229-154212.json`,
   `benchmark-20261229-154220.json`.
 
+- **Layout Phase 0 — Timeline compact (29 Des, di atas 0.2.10):** `TimelinePanel` mendapat
+  tombol **Collapse header** (menyembunyikan baris timecode/caption + tab page; tab page
+  otomatis tersembunyi saat 1 page) dan tombol density track **Rows 50/36/28** (Normal /
+  Compact / Slim; gutter 176/132/112 px, ruler 30/26/22 px) yang dipakai `TimelineCanvas`
+  secara runtime (bukan konstanta paint statis), minimum tinggi canvas 150→80; default
+  **Compact + header collapsed** agar dock 240 px menampilkan ±4 track tanpa memakan ruang
+  grid; state tersimpan di `layout.ini`. Suite 16782 assertions / 229 test cases, ctest
+  2/2, `ci-local-macos.sh` 8/8 PASS.
+
