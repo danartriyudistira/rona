@@ -575,6 +575,7 @@ private:
     PreviewDisplay* clipPreview_ = nullptr;
     QWidget* gridHost_ = nullptr;
     QWidget* deckBarWidget_ = nullptr;
+    QWidget* deckCrossfaderWidget_ = nullptr;
     QVBoxLayout* centralLayout_ = nullptr;
     bool layerShowSliders_ = true;
     bool layerShowLeft_ = true;

@@ -3069,11 +3069,15 @@ void MainWindow::buildUi() {
 
     // A/B crossfader sits at the far left of the deck bar (A [crossfader] B -> deck tabs /
     // deck "+" button) so the deck row and crossfader share the column alignment row.
-    auto* crossA = new QLabel(QStringLiteral("A"), deckBarWidget_);
+    deckCrossfaderWidget_ = new QWidget(deckBarWidget_);
+    auto* crossLayout = new QHBoxLayout(deckCrossfaderWidget_);
+    crossLayout->setContentsMargins(0, 0, 0, 0);
+    crossLayout->setSpacing(4);
+    auto* crossA = new QLabel(QStringLiteral("A"), deckCrossfaderWidget_);
     ui::applyStoredStyle(crossA,
         QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
-    deckBar->addWidget(crossA);
-    crossfader_ = new FlatSlider(Qt::Horizontal, deckBarWidget_);
+    crossLayout->addWidget(crossA);
+    crossfader_ = new FlatSlider(Qt::Horizontal, deckCrossfaderWidget_);
     crossfader_->setRange(0, 100);
     crossfader_->setValue(static_cast<int>(comp_.crossfader.position * 100.0f));
     crossfader_->setMinimumWidth(70);
@@ -3084,11 +3088,12 @@ void MainWindow::buildUi() {
         comp_.crossfader.position = static_cast<float>(value) / 100.0f;
     });
     crossfader_->installEventFilter(this);
-    deckBar->addWidget(crossfader_, 1);
-    auto* crossB = new QLabel(QStringLiteral("B"), deckBarWidget_);
+    crossLayout->addWidget(crossfader_, 1);
+    auto* crossB = new QLabel(QStringLiteral("B"), deckCrossfaderWidget_);
     ui::applyStoredStyle(crossB,
         QStringLiteral("color:#C8C8C8;font-size:9px;background:transparent;"));
-    deckBar->addWidget(crossB);
+    crossLayout->addWidget(crossB);
+    deckBar->addWidget(deckCrossfaderWidget_);
     deckBar->addWidget(deckTabsHost_);
 
     auto* addDeck = new QPushButton(QStringLiteral("+"), deckBarWidget_);
@@ -7479,8 +7484,9 @@ void MainWindow::rebuildGrid() {
     headerLayout->activate();
     headerScroll_->setWidget(headerContent_);
     outer->addWidget(headerScroll_);
-    // Column headers and the deck bar stay visible in Cells Only; that preset hides only
-    // the layer strips and the header corner layer controls.
+    // Column headers and the deck bar stay visible in Cells Only; that preset hides the
+    // layer strips, header corner controls and the A/B crossfader.
+    if (deckCrossfaderWidget_) deckCrossfaderWidget_->setVisible(!cellsOnlyPreset);
 
     // Scrollable layer rows with a fixed height.
     bodyScroll_ = new QScrollArea(gridHost_);
