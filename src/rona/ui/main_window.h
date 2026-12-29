@@ -28,6 +28,8 @@
 #include "rona/domain/session_controller.h"
 #include "rona/domain/timeline_playback.h"
 #include "rona/domain/transport_arbiter.h"
+#include "rona/domain/placement_runtime.h"
+#include "rona/domain/timeline_commands.h"
 #include "rona/platform/update_checker.h"
 
 class QCloseEvent;
@@ -132,6 +134,11 @@ public:
     void rebuildCompositionEffects();
     void trigger(int layer, int column);
     void launchColumn(int column);
+    /// Shared Timeline command entry point (UI, Node Editor bridge, MCP use the same registry).
+    bool executeTimelineCommand(const std::string& id, const std::string& paramsJson,
+                                std::string* resultJson = nullptr,
+                                std::string* error = nullptr);
+    std::string timelineCommandCatalogJson() const;
     void openLayerAudioFxEditor(int fxIndex);
     void openCompositionAudioFxEditor(int fxIndex);
     void resetLayout();
@@ -178,6 +185,8 @@ private:
     void syncTimelinePlaybackConfigurationLocked();
     void applyTimelineEventsLocked(const std::vector<core::TimelinePlaybackEvent>& events,
                                    double beat, bool& changed, bool& triggeredNow);
+    void registerTimelineCommands();
+    bool applyTimelineEditRequest(const TimelineEditRequest& request, std::string* errorOut);
     /// Starts/Stops/seeks/scrubs the composition Timeline through the shared master clock.
     void timelinePlay();
     void timelineStop();
@@ -539,6 +548,9 @@ private:
     core::SessionController sessionController_;
     core::TimelinePlayback timelinePlayback_;
     core::TransportArbiter transportArbiter_;
+    core::PlacementRuntimeService placementRuntime_;
+    core::ClipLaneRegistry timelineLaneRegistry_;
+    core::TimelineCommandRegistry timelineCommands_;
     bool timelineConfigValid_ = false;
     core::Timeline timelineConfigured_;
     std::vector<uint64_t> timelineLayerIdsConfigured_;

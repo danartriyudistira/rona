@@ -2482,6 +2482,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     // projects bring their own canvas size.
     comp_.width = 1920;
     comp_.height = 1080;
+    registerTimelineCommands();
 
     const int extraLayers = qEnvironmentVariableIntValue("RONA_LAYERS");
     while (extraLayers > 0 && static_cast<int>(comp_.layers.size()) < extraLayers) {
@@ -7640,6 +7641,8 @@ void MainWindow::applySessionControllerEventsLocked(double beat, bool& changed,
                                   : std::nullopt;
             rt.active_deck = nowActive ? comp_.current_deck : render::kNoActiveDeck;
             rt.clip_id = st.activeClipId;
+            if (rt.placement_id != 0 && l < static_cast<int>(comp_.layers.size()))
+                placementRuntime_.releaseLayer(comp_.layers[static_cast<size_t>(l)].id);
             rt.placement_id = 0; // Session launch/stop takes ownership of the layer
             rt.placement_clip_start_tick = 0;
             rt.placement_seek_serial = 0;
@@ -7741,12 +7744,20 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
     if (events.empty()) return;
     if (mix_.layers.size() < comp_.layers.size())
         mix_.layers.resize(comp_.layers.size());
-    for (const core::TimelinePlaybackEvent& ev : events) {
-        int layer = ev.layerIndex;
+    const core::PlaybackTick playback = core::PlaybackTick::fromPlayback(timelinePlayback_);
+    const std::vector<core::PlacementRuntimeChange> runtimeChanges = placementRuntime_.apply(
+        comp_, events, playback, &timelineLaneRegistry_,
+        [this](uint64_t layerId) { return timelinePlayback_.isLayerOverridden(layerId); });
+    for (const core::PlacementRuntimeChange& change : runtimeChanges) {
+        if (change.kind == core::PlacementRuntimeChange::Kind::Looped) {
+            changed = true;
+            continue;
+        }
+        int layer = change.layerIndex;
         if (layer < 0 || layer >= static_cast<int>(comp_.layers.size())) {
             layer = -1;
             for (size_t i = 0; i < comp_.layers.size(); ++i) {
-                if (comp_.layers[i].id == ev.layerId) {
+                if (comp_.layers[i].id == change.layerId) {
                     layer = static_cast<int>(i);
                     break;
                 }
@@ -7754,43 +7765,24 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
         }
         if (layer < 0) continue;
         auto& rt = mix_.layers[static_cast<size_t>(layer)];
-        if (ev.kind == core::TimelinePlaybackEvent::Kind::Started) {
-            // A manual Session launch that happened at this boundary keeps priority.
-            if (timelinePlayback_.isLayerOverridden(ev.layerId)) continue;
-            transportArbiter_.noteTimelineStarted(ev.layerId);
+        if (change.kind == core::PlacementRuntimeChange::Kind::Started) {
+            transportArbiter_.noteTimelineStarted(change.layerId);
             std::optional<size_t> column;
-            if (layer < static_cast<int>(comp_.layers.size())) {
-                const auto& layerSlots = comp_.layers[static_cast<size_t>(layer)].clips;
-                for (size_t c = 0; c < layerSlots.size(); ++c) {
-                    if (layerSlots[c] && layerSlots[c]->id == ev.clipId) {
-                        column = c;
-                        break;
-                    }
+            const auto& layerSlots = comp_.layers[static_cast<size_t>(layer)].clips;
+            for (size_t c = 0; c < layerSlots.size(); ++c) {
+                if (layerSlots[c] && layerSlots[c]->id == change.clipId) {
+                    column = c;
+                    break;
                 }
             }
             rt.active = column;
             rt.active_deck = column ? comp_.current_deck : render::kNoActiveDeck;
-            rt.clip_id = ev.clipId;
-            rt.placement_id = ev.placementId;
-            int64_t clipStartTick = ev.clipTick;
-            if (clipStartTick == 0 && ev.tick != 0) {
-                for (const core::Placement& placement : comp_.timeline.placements) {
-                    if (placement.id != ev.placementId) continue;
-                    clipStartTick = placement.offsetTick +
-                                    std::max<int64_t>(0, ev.tick - placement.startTick);
-                    break;
-                }
-            }
-            bool placementLoop = false;
-            for (const core::Placement& placement : comp_.timeline.placements) {
-                if (placement.id != ev.placementId) continue;
-                placementLoop = placement.loop;
-                break;
-            }
-            rt.placement_clip_start_tick = clipStartTick;
+            rt.clip_id = change.clipId;
+            rt.placement_id = change.placementId;
+            rt.placement_clip_start_tick = change.placementClipStartTick;
             rt.placement_seek_serial = 0;
-            rt.placement_loop = placementLoop;
-            rt.instance_key = core::placementInstanceKey(ev.placementId);
+            rt.placement_loop = change.placementLoop;
+            rt.instance_key = change.instanceKey;
             rt.queued.reset();
             rt.queuedClear = false;
             rt.generation++;
@@ -7798,28 +7790,18 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
             rt.active_since_beat = beat;
             changed = true;
             triggeredNow = true;
-        } else if (ev.kind == core::TimelinePlaybackEvent::Kind::Seeked) {
+        } else if (change.kind == core::PlacementRuntimeChange::Kind::Seeked) {
             // Same placement stays active: move its media/visual position without restarting
             // the clip (no generation bump, no decoder/graph rebuild).
-            if (rt.placement_id != ev.placementId) continue;
-            int64_t clipStartTick = ev.clipTick;
-            bool placementLoop = rt.placement_loop;
-            for (const core::Placement& placement : comp_.timeline.placements) {
-                if (placement.id != ev.placementId) continue;
-                if (clipStartTick == 0)
-                    clipStartTick = placement.offsetTick +
-                                    std::max<int64_t>(0, ev.tick - placement.startTick);
-                placementLoop = placement.loop;
-                break;
-            }
-            rt.placement_clip_start_tick = clipStartTick;
-            rt.placement_loop = placementLoop;
-            rt.placement_seek_serial++;
+            if (rt.placement_id != change.placementId) continue;
+            rt.placement_clip_start_tick = change.placementClipStartTick;
+            rt.placement_loop = change.placementLoop;
+            rt.placement_seek_serial = change.seekSerial;
             changed = true;
             triggeredNow = true;
-        } else if (ev.kind == core::TimelinePlaybackEvent::Kind::Stopped) {
-            if (rt.placement_id != ev.placementId) continue; // Session override/newer placement won
-            transportArbiter_.noteTimelineStopped(ev.layerId);
+        } else if (change.kind == core::PlacementRuntimeChange::Kind::Stopped) {
+            if (rt.placement_id != change.placementId) continue; // Session override/newer placement won
+            transportArbiter_.noteTimelineStopped(change.layerId);
             rt.placement_id = 0;
             rt.placement_clip_start_tick = 0;
             rt.placement_seek_serial = 0;
@@ -7831,8 +7813,6 @@ void MainWindow::applyTimelineEventsLocked(const std::vector<core::TimelinePlayb
             rt.generation++;
             changed = true;
             triggeredNow = true;
-        } else if (ev.kind == core::TimelinePlaybackEvent::Kind::Looped) {
-            changed = true;
         }
     }
 }
@@ -16631,25 +16611,17 @@ void MainWindow::onTimelineScrubEnd(int64_t tick) {
 
 void MainWindow::onTimelineToggleTransport() {
     if (!timelineUiEnabled()) return;
-    if (timelinePlayback_.playing())
-        timelineStop();
-    else
-        timelinePlay();
+    std::string error;
+    executeTimelineCommand("timeline.transport.toggle", "{}", nullptr, &error);
 }
 
 void MainWindow::onTimelineToggleArm() {
     if (!timelineUiEnabled()) return;
-    const bool arm = !transportArbiter_.timelineArmed();
-    transportArbiter_.setFocus(arm ? core::TransportFocus::TimelineArmed
-                                   : core::TransportFocus::SessionLive);
-    refreshTimelinePanel();
-    setStatusNotice(arm ? QStringLiteral("Timeline Armed — Session trigger butuh Alt+klik Override")
-                        : QStringLiteral("Session Live — trigger Session normal"),
-                    3.0);
+    std::string error;
+    executeTimelineCommand("timeline.focus.toggle", "{}", nullptr, &error);
 }
 
-void MainWindow::onTimelineEdit(const TimelineEditRequest& request) {
-    if (!timelineUiEnabled()) return;
+bool MainWindow::applyTimelineEditRequest(const TimelineEditRequest& request, std::string* errorOut) {
     QString error;
     bool ok = false;
     bool changed = false;
@@ -16664,7 +16636,8 @@ void MainWindow::onTimelineEdit(const TimelineEditRequest& request) {
                             request.action == TimelineEditAction::Nudge;
     if (structural && timelinePlayback_.playing()) {
         setStatusNotice(QStringLiteral("Stop/pause Timeline dulu untuk edit struktur"), 3.0);
-        return;
+        if (errorOut) *errorOut = "timeline is playing";
+        return false;
     }
     QString actionName;
     {
@@ -16986,7 +16959,8 @@ void MainWindow::onTimelineEdit(const TimelineEditRequest& request) {
             setStatusNotice(QStringLiteral("Timeline: %1").arg(error), 3.0);
         refreshTimelinePanel();
         if (changed) refreshGrid();
-        return;
+        if (errorOut) *errorOut = error.toStdString();
+        return false;
     }
     if (changed) refreshGrid();
     refreshTimelinePanel();
@@ -16996,6 +16970,350 @@ void MainWindow::onTimelineEdit(const TimelineEditRequest& request) {
     rebuildInspector();
     if (!actionName.isEmpty())
         setStatusNotice(QStringLiteral("Timeline: %1").arg(actionName), 1.2);
+    return true;
+}
+
+namespace {
+
+const char* timelineEditCommandId(TimelineEditAction action) {
+    switch (action) {
+        case TimelineEditAction::Move: return "timeline.edit.move";
+        case TimelineEditAction::TrimStart: return "timeline.edit.trim_start";
+        case TimelineEditAction::TrimEnd: return "timeline.edit.trim_end";
+        case TimelineEditAction::Split: return "timeline.edit.split";
+        case TimelineEditAction::Duplicate: return "timeline.edit.duplicate";
+        case TimelineEditAction::Delete: return "timeline.edit.delete";
+        case TimelineEditAction::Nudge: return "timeline.edit.nudge";
+        case TimelineEditAction::AddMarker: return "timeline.marker.add";
+        case TimelineEditAction::ToggleLoop: return "timeline.loop.toggle";
+        case TimelineEditAction::SetLoop: return "timeline.loop.set";
+    }
+    return "";
+}
+
+uint64_t jsonU64(const core::json& params, const char* key, uint64_t fallback = 0) {
+    const auto it = params.find(key);
+    if (it == params.end() || !it->is_number()) return fallback;
+    return it->get<uint64_t>();
+}
+
+int64_t jsonI64(const core::json& params, const char* key, int64_t fallback = 0) {
+    const auto it = params.find(key);
+    if (it == params.end() || !it->is_number()) return fallback;
+    return it->get<int64_t>();
+}
+
+int jsonInt(const core::json& params, const char* key, int fallback = 0) {
+    const auto it = params.find(key);
+    if (it == params.end() || !it->is_number()) return fallback;
+    return it->get<int>();
+}
+
+bool jsonBool(const core::json& params, const char* key, bool fallback = false) {
+    const auto it = params.find(key);
+    if (it == params.end() || !it->is_boolean()) return fallback;
+    return it->get<bool>();
+}
+
+std::string jsonString(const core::json& params, const char* key) {
+    const auto it = params.find(key);
+    if (it == params.end() || !it->is_string()) return {};
+    return it->get<std::string>();
+}
+
+std::vector<uint64_t> jsonIdList(const core::json& params, const char* key) {
+    std::vector<uint64_t> out;
+    const auto it = params.find(key);
+    if (it == params.end() || !it->is_array()) return out;
+    for (const core::json& value : *it)
+        if (value.is_number()) out.push_back(value.get<uint64_t>());
+    return out;
+}
+
+TimelineEditRequest timelineEditRequestFromParams(const core::json& params) {
+    TimelineEditRequest request;
+    request.placementId = jsonU64(params, "placementId", 0);
+    request.placementIds = jsonIdList(params, "placementIds");
+    request.tick = jsonI64(params, "tick", 0);
+    request.deltaTicks = jsonI64(params, "deltaTicks", 0);
+    request.rowDelta = jsonInt(params, "rowDelta", 0);
+    request.endTick = jsonI64(params, "endTick", 0);
+    request.loopEnabled = jsonBool(params, "loopEnabled", false);
+    request.snapTicks = jsonI64(params, "snapTicks", 0);
+    return request;
+}
+
+core::TimelineCommandParam cmdParam(const char* name, core::TimelineCommandParamType type,
+                                    bool required, const char* description) {
+    core::TimelineCommandParam param;
+    param.name = name;
+    param.type = type;
+    param.required = required;
+    param.description = description;
+    return param;
+}
+
+} // namespace
+
+void MainWindow::onTimelineEdit(const TimelineEditRequest& request) {
+    if (!timelineUiEnabled()) return;
+    const char* id = timelineEditCommandId(request.action);
+    if (!id || !*id) return;
+    core::json params = core::json::object();
+    params["placementId"] = request.placementId;
+    params["placementIds"] = request.placementIds;
+    params["tick"] = request.tick;
+    params["deltaTicks"] = request.deltaTicks;
+    params["rowDelta"] = request.rowDelta;
+    params["endTick"] = request.endTick;
+    params["loopEnabled"] = request.loopEnabled;
+    params["snapTicks"] = request.snapTicks;
+    const core::TimelineCommandResult result = timelineCommands_.execute(id, params);
+    if (!result.ok && !result.error.empty() && !timelineCommands_.has(id))
+        setStatusNotice(QStringLiteral("Timeline: %1").arg(QString::fromStdString(result.error)),
+                        3.0);
+}
+
+void MainWindow::registerTimelineCommands() {
+    using core::TimelineCommandParamType;
+    auto add = [this](core::TimelineCommandSpec spec) {
+        timelineCommands_.registerCommand(std::move(spec), true);
+    };
+    auto transportResult = [this]() {
+        core::TimelineCommandResult result;
+        result.ok = true;
+        result.data = {{"playing", timelinePlayback_.playing()},
+                       {"tick", timelinePlayback_.tick()}};
+        return result;
+    };
+
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.transport.play";
+        spec.label = "Timeline Play";
+        spec.category = "transport";
+        spec.shortcut = "Space";
+        spec.description = "Start/resume the composition Timeline transport";
+        spec.handler = [this, transportResult](const core::json&) {
+            timelinePlay();
+            return transportResult();
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.transport.stop";
+        spec.label = "Timeline Stop";
+        spec.category = "transport";
+        spec.shortcut = "Space";
+        spec.description = "Stop Timeline placements (Session overrides stay live)";
+        spec.handler = [this, transportResult](const core::json&) {
+            timelineStop();
+            return transportResult();
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.transport.toggle";
+        spec.label = "Timeline Play/Stop";
+        spec.category = "transport";
+        spec.shortcut = "Space";
+        spec.description = "Toggle Timeline playback";
+        spec.handler = [this, transportResult](const core::json&) {
+            if (timelinePlayback_.playing())
+                timelineStop();
+            else
+                timelinePlay();
+            return transportResult();
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.transport.seek";
+        spec.label = "Timeline Seek";
+        spec.category = "transport";
+        spec.description = "Seek Timeline playhead without retriggering active clips";
+        spec.params = {
+            cmdParam("tick", TimelineCommandParamType::Tick, true, "Target song tick")};
+        spec.handler = [this, transportResult](const core::json& params) {
+            timelineSeekTick(jsonI64(params, "tick", 0));
+            return transportResult();
+        };
+        add(std::move(spec));
+    }
+    auto applyFocus = [this](bool arm) {
+        transportArbiter_.setFocus(arm ? core::TransportFocus::TimelineArmed
+                                       : core::TransportFocus::SessionLive);
+        refreshTimelinePanel();
+        setStatusNotice(
+            arm ? QStringLiteral("Timeline Armed - Session trigger butuh Alt+klik Override")
+                : QStringLiteral("Session Live - trigger Session normal"),
+            3.0);
+        core::TimelineCommandResult result;
+        result.ok = true;
+        result.data = {{"armed", arm}};
+        return result;
+    };
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.focus.toggle";
+        spec.label = "Toggle Timeline Arm";
+        spec.category = "transport";
+        spec.description = "Switch soft transport focus between Timeline Armed and Session Live";
+        spec.handler = [this, applyFocus](const core::json&) {
+            return applyFocus(!transportArbiter_.timelineArmed());
+        };
+        add(std::move(spec));
+    }
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.focus.set";
+        spec.label = "Set Timeline Focus";
+        spec.category = "transport";
+        spec.description = "Set soft transport focus to armed/timeline or live/session";
+        spec.params = {
+            cmdParam("focus", TimelineCommandParamType::String, true,
+                     "armed|timeline or live|session")};
+        spec.handler = [this, applyFocus](const core::json& params) {
+            const std::string value = jsonString(params, "focus");
+            const bool arm = value == "armed" || value == "timeline" ||
+                             value == "TimelineArmed";
+            if (!arm && value != "live" && value != "session" &&
+                value != "SessionLive") {
+                core::TimelineCommandResult result;
+                result.error = "invalid focus value: " + value;
+                return result;
+            }
+            return applyFocus(arm);
+        };
+        add(std::move(spec));
+    }
+
+    auto addEdit = [this, add](const char* id, const char* label, const char* shortcut,
+                               std::vector<core::TimelineCommandParam> params,
+                               TimelineEditAction action) {
+        core::TimelineCommandSpec spec;
+        spec.id = id;
+        spec.label = label;
+        spec.category = "edit";
+        spec.shortcut = shortcut;
+        spec.params = std::move(params);
+        spec.handler = [this, action](const core::json& values) {
+            TimelineEditRequest request = timelineEditRequestFromParams(values);
+            request.action = action;
+            std::string error;
+            core::TimelineCommandResult result;
+            result.ok = applyTimelineEditRequest(request, &error);
+            result.error = error;
+            result.data = core::json{{"action", timelineEditCommandId(action)}};
+            return result;
+        };
+        add(std::move(spec));
+    };
+    const std::vector<core::TimelineCommandParam> commonParams = {
+        cmdParam("placementId", TimelineCommandParamType::Id, false, "Single placement id"),
+        cmdParam("placementIds", TimelineCommandParamType::IdList, false,
+                 "Placement ids (multi-selection)"),
+        cmdParam("tick", TimelineCommandParamType::Tick, false, "Target song tick"),
+        cmdParam("deltaTicks", TimelineCommandParamType::Tick, false, "Delta ticks"),
+        cmdParam("rowDelta", TimelineCommandParamType::Int, false, "Row delta"),
+        cmdParam("endTick", TimelineCommandParamType::Tick, false, "Loop end tick"),
+        cmdParam("loopEnabled", TimelineCommandParamType::Bool, false, "Loop enabled"),
+        cmdParam("snapTicks", TimelineCommandParamType::Tick, false, "Snap step ticks")};
+    addEdit("timeline.edit.move", "Move Placement", "drag",
+            commonParams, TimelineEditAction::Move);
+    addEdit("timeline.edit.trim_start", "Trim Placement Head", "drag",
+            commonParams, TimelineEditAction::TrimStart);
+    addEdit("timeline.edit.trim_end", "Trim/Extend Placement Tail", "drag",
+            commonParams, TimelineEditAction::TrimEnd);
+    addEdit("timeline.edit.split", "Split Placement", "C / Ctrl+K",
+            commonParams, TimelineEditAction::Split);
+    addEdit("timeline.edit.duplicate", "Duplicate Placement", "Ctrl+D",
+            commonParams, TimelineEditAction::Duplicate);
+    addEdit("timeline.edit.delete", "Delete Placement", "Del",
+            commonParams, TimelineEditAction::Delete);
+    addEdit("timeline.edit.nudge", "Nudge Placement", "arrow",
+            commonParams, TimelineEditAction::Nudge);
+    addEdit("timeline.marker.add", "Add Marker", "M",
+            {{cmdParam("tick", TimelineCommandParamType::Tick, true, "Marker tick"),
+              cmdParam("snapTicks", TimelineCommandParamType::Tick, false, "Snap step ticks")}},
+            TimelineEditAction::AddMarker);
+    addEdit("timeline.loop.toggle", "Toggle Loop", "L",
+            {{cmdParam("tick", TimelineCommandParamType::Tick, false, "Loop start tick"),
+              cmdParam("snapTicks", TimelineCommandParamType::Tick, false, "Snap step ticks")}},
+            TimelineEditAction::ToggleLoop);
+    addEdit("timeline.loop.set", "Set Loop Region", "drag",
+            {{cmdParam("tick", TimelineCommandParamType::Tick, true, "Loop start tick"),
+              cmdParam("endTick", TimelineCommandParamType::Tick, true, "Loop end tick"),
+              cmdParam("loopEnabled", TimelineCommandParamType::Bool, true, "Loop enabled"),
+              cmdParam("snapTicks", TimelineCommandParamType::Tick, false, "Snap step ticks")}},
+            TimelineEditAction::SetLoop);
+    {
+        core::TimelineCommandSpec spec;
+        spec.id = "timeline.clip.add";
+        spec.label = "Add Session Clip at Playhead";
+        spec.category = "clip";
+        spec.description = "Place a Session clip on its owning Timeline layer at a tick";
+        spec.params = {
+            cmdParam("sessionLayer", TimelineCommandParamType::Int, true, "Session layer index"),
+            cmdParam("sessionColumn", TimelineCommandParamType::Int, true, "Session column"),
+            cmdParam("layerRow", TimelineCommandParamType::Int, true, "Timeline layer row"),
+            cmdParam("tick", TimelineCommandParamType::Tick, true, "Start tick")};
+        spec.handler = [this](const core::json& params) {
+            core::TimelineCommandResult result;
+            const int sessionLayer = jsonInt(params, "sessionLayer", -1);
+            const int sessionColumn = jsonInt(params, "sessionColumn", -1);
+            const int layerRow = jsonInt(params, "layerRow", -1);
+            const int64_t tick = jsonI64(params, "tick", 0);
+            if (sessionLayer < 0 ||
+                sessionLayer >= static_cast<int>(comp_.layers.size()) ||
+                layerRow != sessionLayer) {
+                result.error = "clip.layer_locked";
+                return result;
+            }
+            if (sessionColumn < 0 ||
+                sessionColumn >= static_cast<int>(comp_.columns.size())) {
+                result.error = "invalid sessionColumn";
+                return result;
+            }
+            addClipToTimeline(sessionLayer, sessionColumn, layerRow, tick);
+            result.ok = true;
+            return result;
+        };
+        add(std::move(spec));
+    }
+}
+
+bool MainWindow::executeTimelineCommand(const std::string& id, const std::string& paramsJson,
+                                        std::string* resultJson, std::string* error) {
+    core::json params = core::json::object();
+    if (!paramsJson.empty()) {
+        try {
+            params = core::json::parse(paramsJson);
+        } catch (const std::exception& ex) {
+            if (error) *error = std::string("invalid params JSON: ") + ex.what();
+            return false;
+        }
+    }
+    const core::TimelineCommandResult result = timelineCommands_.execute(id, params);
+    if (resultJson) {
+        core::json out;
+        out["ok"] = result.ok;
+        out["data"] = result.data;
+        out["error"] = result.error;
+        *resultJson = out.dump();
+    }
+    if (!result.ok) {
+        if (error) *error = result.error;
+        return false;
+    }
+    return true;
+}
+
+std::string MainWindow::timelineCommandCatalogJson() const {
+    return timelineCommands_.describe().dump();
 }
 
 void MainWindow::onTimelineAddClip(int layerRow, int64_t tick) {

@@ -37,7 +37,7 @@ Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push 
   Timeline lengkap dan disetujui.
 - UI Timeline tampil default (`kTimelineFeatureEnabled = true`), `RONA_TIMELINE_UI=0`
   menyembunyikannya. Jalankan build repo, bukan app v0.2.10 terinstal.
-- `rona-tests`: **9245 assertions / 219 test cases lulus**.
+- `rona-tests`: **9335 assertions / 222 test cases lulus**.
 - `ctest`: **2/2 lulus** (termasuk `framework-boundaries`).
 - Release smoke Windows + theme/update/cook smokes lulus.
 - Working tree bersih; file user-local tidak di-commit: `AGENTS.md`, `DESIGN.md`,
@@ -87,6 +87,19 @@ Handoff doc ini ditambahkan sebagai commit terakhir; `main` dan `macos` di-push 
 - Stop Timeline mempertahankan Session override yang sudah live; seek/scrub membersihkan
   bookkeeping override; edit struktural Timeline saat playing ditolak dengan notice.
 
+### Fondasi kolaborasi modular (commit terbaru)
+- `ClipRuntimePlan` memancarkan `ClipLaneSpec { laneId, provider, capability }` dan
+  `clipPlanPreviewKind()`; panel Timeline memakai preview kind dari plan.
+- `core::PlacementRuntimeService` + `ClipLane`/`ClipLaneRegistry` (`placement_runtime.*`)
+  menangani Started/Seeked/Stopped/Looped, lane start/seek/stop tanpa recreate saat seek,
+  `releaseLayer` saat Session takeover; `MainWindow::applyTimelineEventsLocked()` sudah
+  memakai service ini.
+- `core::TimelineCommandRegistry` (`timeline_commands.*`) + `MainWindow::executeTimelineCommand`:
+  aksi Timeline UI/Node Editor/MCP satu pintu; MCP punya `timeline.commands` dan
+  `timeline.command` (`id` + `params`).
+- Panduan kerja bersama Windows-Mac + resep menambah tipe node/command:
+  `docs/timeline-collab-guide.md`.
+
 ### Dokumen riset/rencana
 - `docs/timeline-workflow-research.md` — riset lengkap 6 topik + prinsip modular Node
   Editor (`ClipRuntimePlan`, `ClipLane`, `TransportContext`, command registry), P0–P4,
@@ -101,7 +114,7 @@ Dari root repo (butuh Xcode CLT, Qt, OBS sudah di-bootstrap sesuai `docs/macos-p
 ```bash
 ./scripts/bootstrap-macos.sh          # sekali saja bila vendor belum ada
 ./scripts/build-macos.sh Release      # atau Debug; binary build/bin/rona*
-./scripts/test-macos.sh               # Catch2 tests (harus >= 9245 assertions / 219 cases)
+./scripts/test-macos.sh               # Catch2 tests (harus >= 9335 assertions / 222 cases)
 ctest --test-dir build --output-on-failure   # 2/2 termasuk framework-boundaries
 ./scripts/ci-local-macos.sh           # build + tests + semua smoke (OBS/theme/cook/update)
 ```
@@ -119,21 +132,18 @@ Checklist validasi khusus perubahan Windows terakhir di Mac:
 
 ## 5. Langkah berikutnya (urutan disarankan)
 
-1. **Selesaikan P1 modular di Mac** (paling relevan untuk "jangan hardcode"):
-   - Pindahkan `MainWindow::syncAudioEngine()` / `enforceUiTransport()` /
-     `applyTimelineEventsLocked()` ke `PlacementRuntimeService` + `ClipLane` registry;
-     `ClipRuntimePlan` jadi satu-satunya jalur capability/preview/transport.
-   - Tambah lane provider untuk node graph visual/generator/MIDI/instrument/3D agar tipe
-     baru tidak perlu cabang di Timeline/MainWindow.
-   - Perluas `ClipRuntimePlan` dengan field preview/transport provider yang lengkap dan
-     test compiler per tipe clip.
-2. **CommandRegistry bersama** (P2/P4):
-   - Satu registry command id + label + shortcut + enabled + execute untuk UI/Node
-     Editor/MCP (pola FilmCraft "every action is a command").
-   - Aksi Timeline yang sudah ada (`timeline.place/move/trim/split/duplicate/delete/nudge/
-     seek/stop/play/page.*`) dipetakan ke registry; MCP server (`src/rona/platform/mcp_server.cpp`)
-     memanggil command yang sama.
-   - ClipGraph tetap source of truth edit clip; legacy `Clip` mirror.
+1. **Lengkapi lane provider nyata di host** (paling relevan untuk "jangan hardcode"):
+   - Daftarkan `ClipLane` provider untuk provider key di `ClipRuntimePlan.lanes`
+     (`media.video`, `graph.visual`, `generic.visual`, `media.audio`, `graph.audio`,
+     `midi.clip`) di host/engine; saat ini `timelineLaneRegistry_` masih kosong.
+   - Pindahkan cabang `MainWindow::syncAudioEngine()` / `enforceUiTransport()` ke provider
+     lane bertahap tanpa mengubah perilaku seek/scrub/loop yang sudah lulus.
+   - `PlacementRuntimeService` + `ClipRuntimePlan` sudah dipakai untuk transisi placement
+     dan preview; perluas test compiler/lane per tipe clip.
+2. **CommandRegistry bersama** - fondasi sudah ada (`TimelineCommandRegistry` + MCP
+   `timeline.command`/`timeline.commands`); lanjutkan:
+   - Bridge aksi Node Editor/Clip panel ke `MainWindow::executeTimelineCommand`.
+   - Tambahkan command `timeline.page.*` bersama P3; ClipGraph tetap source of truth.
 3. **P3 multi-timeline page/tab:**
    - Model `TimelinePage` + `Composition.timelines`/`active_timeline_id`; serialisasi
      additive format v3 (single-page tetap `timeline`); repair/migrasi load; test roundtrip.

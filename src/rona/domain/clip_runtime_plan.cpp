@@ -54,12 +54,14 @@ ClipRuntimePlan compileClipRuntimePlan(const Composition& composition, const Cli
     // A candidate audio asset is enough to request waveform peaks; AudioEngine reports an
     // empty envelope for silent (video-only) files.
     plan.hasAudio = !plan.previewAudioAsset.empty() && !pureMidi;
+    const bool graphAudioLanes = !lanes.empty();
+    const bool graphVisual = clipHasSplitMediaGraph(clip) && clipGraphUsesNodeVisuals(clip);
 
     // Visual capability / assets.
     std::string mediaPath = clipEngineVideoFile(clip);
     if (mediaPath.empty()) mediaPath = clipSourceMediaFile(clip);
     if (clipHasSplitMediaGraph(clip))
-        plan.hasVisual = clipEngineHasVideoLane(clip) || clipGraphUsesNodeVisuals(clip);
+        plan.hasVisual = clipEngineHasVideoLane(clip) || graphVisual;
     else if (clip.clip_graph && clipGraphUsesNodeVisuals(clip))
         plan.hasVisual = true;
     else if (pureMidi)
@@ -85,6 +87,26 @@ ClipRuntimePlan compileClipRuntimePlan(const Composition& composition, const Cli
     if (plan.timelineDriven)
         plan.timelineDriven = !clipGraphTimelineLinks(clip).empty();
 
+    plan.loopable = true;
+
+    // Lane contract. Provider keys are the extension seam for engine/nodes; the compiler is
+    // the only place that translates legacy clip/ClipGraph details into these keys.
+    if (plan.hasVisual) {
+        std::string provider = "generic.visual";
+        if (graphVisual) provider = "graph.visual";
+        else if (!plan.videoAssets.empty()) provider = "media.video";
+        else if (clipHasSplitMediaGraph(clip) && clipEngineHasVideoLane(clip))
+            provider = "media.video";
+        plan.lanes.push_back(ClipLaneSpec{"visual", provider, "visual"});
+    }
+    for (size_t i = 0; i < plan.audioAssets.size(); ++i) {
+        plan.lanes.push_back(ClipLaneSpec{"audio." + std::to_string(i),
+                                          graphAudioLanes ? "graph.audio" : "media.audio",
+                                          "audio"});
+    }
+    if (plan.hasMidi)
+        plan.lanes.push_back(ClipLaneSpec{"midi", "midi.clip", "midi"});
+
     if (plan.hasMidi && plan.midiLengthBeats > 0.0f) {
         plan.durationTicks = timelineBeatToTicks(plan.midiLengthBeats);
         plan.durationSeconds =
@@ -98,7 +120,6 @@ ClipRuntimePlan compileClipRuntimePlan(const Composition& composition, const Cli
         if (plan.durationTicks <= 0)
             plan.durationTicks = timelineBeatToTicks(8.0);
     }
-    plan.loopable = true;
     return plan;
 }
 
@@ -108,6 +129,17 @@ bool clipPlanIsMidiOnly(const ClipRuntimePlan& plan) {
 
 bool clipPlanIsAudioOnly(const ClipRuntimePlan& plan) {
     return plan.hasAudio && !plan.hasVisual && !plan.hasMidi;
+}
+
+ClipPreviewKind clipPlanPreviewKind(const ClipRuntimePlan& plan) {
+    if (clipPlanIsMidiOnly(plan)) return ClipPreviewKind::Midi;
+    if (clipPlanIsAudioOnly(plan)) return ClipPreviewKind::Audio;
+    if (plan.hasVisual)
+        return plan.videoAssets.empty() ? ClipPreviewKind::Generator
+                                        : ClipPreviewKind::Video;
+    if (plan.hasMidi) return ClipPreviewKind::Midi;
+    if (plan.hasAudio) return ClipPreviewKind::Audio;
+    return ClipPreviewKind::Placeholder;
 }
 
 } // namespace rona::core

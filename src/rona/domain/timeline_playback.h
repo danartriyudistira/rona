@@ -186,6 +186,7 @@ public:
     void setLoop(const TimelineLoop& loop);
 
     bool playing() const { return clock_.playing(); }
+    double bpm() const { return clock_.bpm(); }
     int64_t tick() const { return player_.tick(); }
     double beat() const { return timelineTicksToBeat(player_.tick()); }
     double ticks() const { return clock_.ticks(); }

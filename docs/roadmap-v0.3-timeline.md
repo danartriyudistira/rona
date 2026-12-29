@@ -681,7 +681,19 @@ Lanjutan M2 di atas versi `0.2.10` (tanpa bump versi/tag/rilis; UI Timeline teta
   playing ditolak dengan notice (bukan menghentikan transport diam-diam). Stop Timeline
   mempertahankan Session override yang sudah live; seek membersihkan bookkeeping override.
   Test suite **9245 assertions / 219 test cases**, `ctest` 2/2, release smoke lulus.
-- **Belum (lanjutan P1–P4):** `ClipLane` runtime penuh + `PlacementRuntimeService`,
-  `TimelineCommandRegistry` UI/Node Editor/MCP, multi-timeline page/tab, autosave/recovery
-  Timeline khusus, dan finalisasi rilis v0.3.0.
 
+- **Fondasi kolaborasi modular (29 Des):** `ClipRuntimePlan` memancarkan `ClipLaneSpec`
+  (provider key) + `clipPlanPreviewKind()`; `PlacementRuntimeService` + `ClipLane` /
+  `ClipLaneRegistry` (`placement_runtime.{h,cpp}`, murni) menjadi state machine headless
+  untuk Started/Seeked/Stopped/Looped + lane dispatch (Seeked tidak recreate lane,
+  `seekSerial` naik, `releaseLayer` saat Session mengambil alih). `MainWindow::
+  applyTimelineEventsLocked()` mendelegasikan transisi placement ke service ini.
+  `TimelineCommandRegistry` (`timeline_commands.{h,cpp}`, murni) dengan validasi parameter
+  typed + katalog JSON menjadi satu sumber aksi Timeline: UI (`onTimelineEdit`, toggle
+  Play/Stop, Arm), command edit/transport/focus/clip, dan MCP (`timeline.command` /
+  `timeline.commands` lewat `MainWindow::executeTimelineCommand`). Panduan kerja bersama
+  Windows-Mac ada di `docs/timeline-collab-guide.md`. Versi tetap 0.2.10; suite
+  **9335 assertions / 222 test cases**, `ctest` 2/2, release smoke lulus.
+- **Belum (lanjutan P1-P4):** provider `ClipLane` engine nyata di host (refactor
+  `syncAudioEngine()`/`enforceUiTransport()`), bridge Node Editor ke command registry,
+  multi-timeline page/tab, autosave/recovery Timeline khusus, dan finalisasi rilis v0.3.0.

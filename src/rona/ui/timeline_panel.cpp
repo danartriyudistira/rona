@@ -1426,11 +1426,16 @@ void TimelinePanel::setComposition(const core::Composition& composition) {
     auto collect = [&](const core::Clip& clip) {
         if (!clip.name.empty()) clipNames_.emplace(clip.id, clip.name);
         const core::ClipRuntimePlan plan = core::compileClipRuntimePlan(composition, clip);
+        core::ClipPreviewKind previewKind = core::clipPlanPreviewKind(plan);
         ClipKind kind = ClipKind::Generator;
-        if (core::clipPlanIsMidiOnly(plan)) kind = ClipKind::Midi;
-        else if (core::clipPlanIsAudioOnly(plan)) kind = ClipKind::Audio;
-        else if (plan.hasVisual)
-            kind = plan.videoAssets.empty() ? ClipKind::Generator : ClipKind::Video;
+        switch (previewKind) {
+            case core::ClipPreviewKind::Midi: kind = ClipKind::Midi; break;
+            case core::ClipPreviewKind::Audio: kind = ClipKind::Audio; break;
+            case core::ClipPreviewKind::Video: kind = ClipKind::Video; break;
+            case core::ClipPreviewKind::Generator:
+            case core::ClipPreviewKind::Placeholder:
+            default: kind = ClipKind::Generator; break;
+        }
         clipKinds_[clip.id] = kind;
         core::MidiClipData midi = clip.midi_clip;
         if (midi.notes.empty() && clip.clip_graph) {

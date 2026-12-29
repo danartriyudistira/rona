@@ -1,5 +1,7 @@
 #include <catch_amalgamated.hpp>
 
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -9,6 +11,7 @@
 #include "rona/domain/audio_idle.h"
 #include "rona/domain/clip_index.h"
 #include "rona/domain/clip_runtime_plan.h"
+#include "rona/domain/placement_runtime.h"
 #include "rona/domain/cook.h"
 #include "rona/domain/gltf_clip.h"
 #include "rona/domain/model.h"
@@ -16,6 +19,7 @@
 #include "rona/domain/session_controller.h"
 #include "rona/domain/timeline.h"
 #include "rona/domain/timeline_playback.h"
+#include "rona/domain/timeline_commands.h"
 #include "rona/domain/transport_arbiter.h"
 #include "rona/domain/undo_snapshot.h"
 #include "rona/engine/mix_state.h"
@@ -2058,6 +2062,236 @@ TEST_CASE("Timeline clip layer ownership and runtime plan capabilities") {
     CHECK(genPlan.hasVisual);
     CHECK_FALSE(genPlan.hasMidi);
     CHECK_FALSE(clipPlanIsMidiOnly(genPlan));
+}
+
+TEST_CASE("ClipRuntimePlan compiles lane providers and preview capabilities") {
+    Composition comp = Composition::create_default();
+    comp.bpm = 120.0f;
+    Clip media;
+    media.id = 20;
+    media.source = {{"id", "rona_media"}, {"path", "C:/tmp/clip.mp4"}};
+    media.media_secs = 4.0;
+    const ClipRuntimePlan mediaPlan = compileClipRuntimePlan(comp, media);
+    REQUIRE(mediaPlan.lanes.size() == 2);
+    CHECK((mediaPlan.lanes[0] == ClipLaneSpec{"visual", "media.video", "visual"}));
+    CHECK((mediaPlan.lanes[1] == ClipLaneSpec{"audio.0", "media.audio", "audio"}));
+    CHECK(clipPlanPreviewKind(mediaPlan) == ClipPreviewKind::Video);
+
+    Clip midi;
+    midi.id = 21;
+    midi.source = makePureMidiClipSource();
+    midi.midi_clip.length_beats = 4.0f;
+    midi.midi_clip.notes.push_back(MidiClipNote{60, 0.0, 1.0, 0.8f, 1.0f});
+    const ClipRuntimePlan midiPlan = compileClipRuntimePlan(comp, midi);
+    REQUIRE(midiPlan.lanes.size() == 1);
+    CHECK((midiPlan.lanes[0] == ClipLaneSpec{"midi", "midi.clip", "midi"}));
+    CHECK(clipPlanPreviewKind(midiPlan) == ClipPreviewKind::Midi);
+
+    Clip generator;
+    generator.id = 22;
+    generator.source = {{"id", "plasma"}};
+    const ClipRuntimePlan genPlan = compileClipRuntimePlan(comp, generator);
+    REQUIRE(genPlan.lanes.size() == 1);
+    CHECK((genPlan.lanes[0] == ClipLaneSpec{"visual", "generic.visual", "visual"}));
+    CHECK(clipPlanPreviewKind(genPlan) == ClipPreviewKind::Generator);
+}
+
+TEST_CASE("PlacementRuntimeService creates lanes once and seeks without retrigger") {
+    Composition comp = Composition::create_default();
+    comp.layers.resize(1);
+    ensureLayerIds(comp);
+    const uint64_t layerId = comp.layers[0].id;
+    Clip media;
+    media.id = 10;
+    media.name = "Clip";
+    media.source = {{"id", "rona_media"}, {"path", "C:/tmp/clip.mp4"}};
+    media.media_secs = 5.0;
+    comp.clips[10] = media;
+    comp.timeline.placements = {Placement{1, 10, layerId, 0, 3840, 0, true, "A"}};
+
+    TimelinePlayback playback;
+    playback.configure(comp);
+    PlacementRuntimeService service;
+    ClipLaneRegistry registry;
+    auto log = std::make_shared<std::vector<std::string>>();
+    int created = 0;
+    struct FakeLane : ClipLane {
+        std::shared_ptr<std::vector<std::string>> log;
+        std::string name;
+        void start(const TransportContext& ctx) override {
+            log->push_back(name + ".start:" + std::to_string(ctx.seekSerial));
+        }
+        void seek(const TransportContext& ctx) override {
+            log->push_back(name + ".seek:" + std::to_string(ctx.seekSerial));
+        }
+        void stop() override { log->push_back(name + ".stop"); }
+    };
+    auto makeFactory = [&](const std::string& name) {
+        return [&, name](const ClipRuntimePlan&, uint64_t) -> std::unique_ptr<ClipLane> {
+            created++;
+            auto lane = std::make_unique<FakeLane>();
+            lane->log = log;
+            lane->name = name;
+            return lane;
+        };
+    };
+    CHECK(registry.registerProvider("media.video", makeFactory("video")));
+    CHECK(registry.registerProvider("media.audio", makeFactory("audio")));
+    CHECK_FALSE(registry.registerProvider("", makeFactory("bad")));
+    CHECK(registry.hasProvider("media.video"));
+    CHECK((registry.providers() ==
+           std::vector<std::string>{"media.audio", "media.video"}));
+
+    const auto started = playback.play();
+    REQUIRE_FALSE(started.empty());
+    auto changes = service.apply(comp, started, PlaybackTick::fromPlayback(playback), &registry);
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].kind == PlacementRuntimeChange::Kind::Started);
+    CHECK(changes[0].placementId == 1);
+    CHECK(changes[0].layerIndex == 0);
+    CHECK(changes[0].instanceKey == placementInstanceKey(1));
+    CHECK(changes[0].seekSerial == 0);
+    CHECK(changes[0].plan.lanes.size() == 2);
+    CHECK(changes[0].context.playing);
+    CHECK(service.activeCount() == 1);
+    CHECK(service.activePlacementId(layerId) == 1);
+    CHECK(created == 2);
+    CHECK(log->size() == 2);
+    CHECK((*log)[0] == "video.start:0");
+    CHECK((*log)[1] == "audio.start:0");
+
+    // Seek inside the same placement: Seeked only, same lanes, seekSerial bumped.
+    const auto seekedEvents = playback.seek(1920);
+    REQUIRE_FALSE(seekedEvents.empty());
+    changes = service.apply(comp, seekedEvents, PlaybackTick::fromPlayback(playback), &registry);
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].kind == PlacementRuntimeChange::Kind::Seeked);
+    CHECK(changes[0].seekSerial == 1);
+    CHECK(changes[0].placementClipStartTick == 1920);
+    CHECK(changes[0].context.clipSeconds == Catch::Approx(0.5));
+    CHECK(created == 2);
+    REQUIRE(log->size() == 4);
+    CHECK((*log)[2] == "video.seek:1");
+    CHECK((*log)[3] == "audio.seek:1");
+
+    // Leave placement: Stopped calls lane.stop and releases state.
+    const auto stoppedEvents = playback.seek(5000);
+    changes = service.apply(comp, stoppedEvents, PlaybackTick::fromPlayback(playback), &registry);
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].kind == PlacementRuntimeChange::Kind::Stopped);
+    CHECK(service.activeCount() == 0);
+    CHECK((*log)[4] == "video.stop");
+    CHECK((*log)[5] == "audio.stop");
+
+    // Re-enter creates fresh lanes; overridden layers ignore Started events.
+    const auto reenter = playback.seek(0);
+    changes = service.apply(comp, reenter, PlaybackTick::fromPlayback(playback), &registry,
+                            [](uint64_t) { return true; });
+    CHECK(changes.empty());
+    CHECK(service.activeCount() == 0);
+    CHECK(created == 2);
+    changes = service.apply(comp, reenter, PlaybackTick::fromPlayback(playback), &registry);
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].kind == PlacementRuntimeChange::Kind::Started);
+    CHECK(created == 4);
+    // Session takeover releases active lanes for that layer.
+    service.releaseLayer(layerId);
+    CHECK(service.activeCount() == 0);
+    CHECK(log->back() == "audio.stop");
+    CHECK_FALSE(service.hasActivePlacement(layerId));
+
+    // Looped bookkeeping event maps to a generic change.
+    TimelinePlaybackEvent loopEvent;
+    loopEvent.kind = TimelinePlaybackEvent::Kind::Looped;
+    loopEvent.tick = 1920;
+    changes = service.apply(comp, {loopEvent}, PlaybackTick::fromPlayback(playback));
+    REQUIRE(changes.size() == 1);
+    CHECK(changes[0].kind == PlacementRuntimeChange::Kind::Looped);
+    service.reset();
+}
+
+TEST_CASE("TimelineCommandRegistry validates typed params and dispatches") {
+    TimelineCommandRegistry registry;
+    TimelineCommandSpec invalid;
+    CHECK_FALSE(registry.registerCommand(invalid));
+    invalid.id = "no.handler";
+    CHECK_FALSE(registry.registerCommand(invalid));
+
+    TimelineCommandSpec seek;
+    seek.id = "timeline.transport.seek";
+    seek.label = "Seek";
+    seek.category = "transport";
+    seek.params = {
+        {"tick", TimelineCommandParamType::Tick, true, "tick"},
+        {"armed", TimelineCommandParamType::Bool, false, "arm"}};
+    int calls = 0;
+    int64_t lastTick = -1;
+    seek.handler = [&](const json& params) {
+        calls++;
+        lastTick = params.value("tick", int64_t(0));
+        TimelineCommandResult result;
+        result.ok = true;
+        result.data = {{"tick", lastTick}};
+        return result;
+    };
+    CHECK(registry.registerCommand(seek));
+    CHECK_FALSE(registry.registerCommand(seek));
+    CHECK(registry.has(seek.id));
+    CHECK(registry.find(seek.id) != nullptr);
+    CHECK((registry.ids() == std::vector<std::string>{seek.id}));
+
+    TimelineCommandResult result = registry.execute(seek.id, json{{"tick", 3840}});
+    CHECK(result.ok);
+    CHECK(calls == 1);
+    CHECK(lastTick == 3840);
+    CHECK(result.data.value("tick", 0) == 3840);
+
+    result = registry.execute(seek.id, json::object());
+    CHECK_FALSE(result.ok);
+    CHECK(result.error.find("missing required") != std::string::npos);
+    CHECK(calls == 1);
+    result = registry.execute(seek.id, json{{"tick", "bad"}});
+    CHECK_FALSE(result.ok);
+    CHECK(result.error.find("invalid type") != std::string::npos);
+    result = registry.execute(seek.id, json{{"tick", 1}, {"armed", "yes"}});
+    CHECK_FALSE(result.ok);
+    result = registry.execute("unknown.command");
+    CHECK_FALSE(result.ok);
+    CHECK(result.error.find("unknown") != std::string::npos);
+
+    TimelineCommandSpec boom;
+    boom.id = "boom";
+    boom.handler = [](const json&) -> TimelineCommandResult {
+        throw std::runtime_error("kapow");
+    };
+    CHECK(registry.registerCommand(boom));
+    result = registry.execute("boom");
+    CHECK_FALSE(result.ok);
+    CHECK(result.error.find("kapow") != std::string::npos);
+
+    const json catalog = registry.describe();
+    REQUIRE(catalog.is_array());
+    CHECK(catalog.size() == 2);
+    CHECK(catalog[0]["id"] == seek.id);
+    CHECK(catalog[0]["params"][0]["name"] == "tick");
+    CHECK(catalog[0]["params"][0]["type"] == "tick");
+    CHECK(catalog[0]["params"][0]["required"] == true);
+
+    // Replace allows hot re-registration (e.g. Node Editor/MCP plugin modules).
+    TimelineCommandSpec replacement = seek;
+    int replacedCalls = 0;
+    replacement.handler = [&](const json&) -> TimelineCommandResult {
+        replacedCalls++;
+        TimelineCommandResult r;
+        r.ok = true;
+        return r;
+    };
+    CHECK_FALSE(registry.registerCommand(replacement));
+    CHECK(registry.registerCommand(replacement, true));
+    CHECK(registry.execute(seek.id, json{{"tick", 1}}).ok);
+    CHECK(replacedCalls == 1);
+    CHECK(registry.unregisterCommand("boom"));
+    CHECK_FALSE(registry.unregisterCommand("boom"));
 }
 
 TEST_CASE("Transport arbiter guards Session triggers in Timeline Armed focus") {

@@ -125,6 +125,31 @@ struct McpServer::Impl {
             window->trigger(layer, column);
             return QJsonObject{{"triggered", true}, {"layer", layer}, {"column", column}};
         }
+        if (method == QStringLiteral("timeline.commands")) {
+            if (!window) return QJsonObject{{"error", "RONA window is not ready"}};
+            const QByteArray json =
+                QByteArray::fromStdString(window->timelineCommandCatalogJson());
+            const QJsonDocument document = QJsonDocument::fromJson(json);
+            return QJsonObject{{"commands", document.array()}};
+        }
+        if (method == QStringLiteral("timeline.command")) {
+            if (!window) return QJsonObject{{"error", "RONA window is not ready"}};
+            const QString id = input.value("id").toString();
+            if (id.isEmpty())
+                return QJsonObject{{"error", QStringLiteral("timeline.command needs id")}};
+            const QJsonObject params = input.value("params").toObject();
+            const QByteArray paramsJson = QJsonDocument(params).toJson(QJsonDocument::Compact);
+            std::string resultJson;
+            std::string error;
+            const bool ok = window->executeTimelineCommand(
+                id.toStdString(), paramsJson.toStdString(), &resultJson, &error);
+            if (!ok && resultJson.empty())
+                return QJsonObject{{"ok", false},
+                                   {"error", QString::fromStdString(error)}};
+            const QJsonDocument resultDoc =
+                QJsonDocument::fromJson(QByteArray::fromStdString(resultJson));
+            return resultDoc.object();
+        }
         QJsonObject error;
         error["error"] = QStringLiteral("unknown method");
         return error;

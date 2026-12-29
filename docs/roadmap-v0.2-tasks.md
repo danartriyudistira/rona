@@ -754,3 +754,13 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   ClipLane/PlacementRuntimeService penuh, command registry UI/Node Editor/MCP,
   multi-timeline page.
 
+- **v0.3 Timeline fondasi kolaborasi Windows-Mac (29 Des, di atas 0.2.10):**
+  `ClipRuntimePlan` + `ClipLaneSpec`/`clipPlanPreviewKind()`; `PlacementRuntimeService` +
+  `ClipLane`/`ClipLaneRegistry` headless (Started/Seeked/Stopped/Looped, seek tanpa
+  recreate lane, `releaseLayer` untuk Session takeover) dipakai
+  `MainWindow::applyTimelineEventsLocked()`; `TimelineCommandRegistry` (validasi tipe,
+  katalog JSON) + `MainWindow::executeTimelineCommand` satu pintu untuk UI, Node Editor
+  bridge, dan MCP (`timeline.commands`, `timeline.command`); panduan kolaborasi
+  `docs/timeline-collab-guide.md`. Versi tetap 0.2.10; suite **9335 assertions / 222 test
+  cases**, `ctest` 2/2, release smoke lulus. Belum: provider lane engine nyata di host,
+  bridge Node Editor, multi-page.
