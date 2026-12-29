@@ -903,3 +903,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   disimpan di `layout.ini` (`layerControl/showSliders`, `layerControl/showControls`, migrasi
   `layerControl/compact`). Versi tetap 0.2.10; suite **16782 assertions / 229 test cases**,
   `ctest` 2/2, startup GUI untuk ketiga mode baru lulus.
+
+- **Layer Control mode Sliders + X/B/S/Blend (29 Des, di atas 0.2.10):**
+  `LayerStrip::setDisplayOptions(showSliders, showLeftControls, showRightControls)` +
+  `preferredWidth`; toggle kiri/kanan dipisah di `View -> Layer Control Display`
+  (`Show X/B/S + Blend/Name/Lock`, `Show Monitor/SYNC/Transport/Transition`) dan preset
+  `Preset: Sliders + X/B/S/Blend` (lebar 209 px: X/B/S/Normal, nama/lock/A/B, M/A/V tanpa
+  blok kanan). Preferensi `layerControl/showLeftControls`/`showRightControls` (migrasi dari
+  `showControls`/`compact`). Versi tetap 0.2.10; suite **16782 assertions / 229 test cases**,
+  `ctest` 2/2, startup GUI mode baru lulus.

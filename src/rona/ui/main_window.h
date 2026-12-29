@@ -134,10 +134,11 @@ public:
     void rebuildCompositionEffects();
     void trigger(int layer, int column);
     void launchColumn(int column);
-    /// Independent Layer Control display toggles: M/A/V sliders and full layer strip controls.
-    void setLayerDisplayOptions(bool showSliders, bool showControls);
+    /// Independent Layer Control display groups: M/A/V sliders, left controls
+    /// (X/B/S/blend/name/lock/bus) and right controls (monitor/transport/transition).
+    void setLayerDisplayOptions(bool showSliders, bool showLeftControls, bool showRightControls);
     /// Compatibility wrapper: compact = cells + sliders only (controls hidden).
-    void setLayerCompactMode(bool compact) { setLayerDisplayOptions(true, !compact); }
+    void setLayerCompactMode(bool compact) { setLayerDisplayOptions(true, !compact, !compact); }
     /// Shared Timeline command entry point (UI, Node Editor bridge, MCP use the same registry).
     bool executeTimelineCommand(const std::string& id, const std::string& paramsJson,
                                 std::string* resultJson = nullptr,
@@ -575,7 +576,8 @@ private:
     QWidget* gridHost_ = nullptr;
     QVBoxLayout* centralLayout_ = nullptr;
     bool layerShowSliders_ = true;
-    bool layerShowControls_ = true;
+    bool layerShowLeft_ = true;
+    bool layerShowRight_ = true;
     QScrollArea* headerScroll_ = nullptr;
     QScrollArea* bodyScroll_ = nullptr;
     QWidget* headerContent_ = nullptr;
@@ -773,7 +775,8 @@ private:
     DashboardPanel* dashboardPanel_ = nullptr;
     QAction* dashboardPerformanceAction_ = nullptr;
     QAction* layerSlidersAction_ = nullptr;
-    QAction* layerControlsAction_ = nullptr;
+    QAction* layerLeftAction_ = nullptr;
+    QAction* layerRightAction_ = nullptr;
     platform::DashboardServer* dashboardServer_ = nullptr;
     std::unordered_map<uint64_t, float> dashboardValues_;
     struct NodeParamGraphCache {

@@ -130,30 +130,35 @@ LayerStrip::LayerStrip(int layer, QWidget* parent) : QWidget(parent), layer_(lay
     });
 }
 
-QRect LayerStrip::adjustedRect(const QRect& base) const {
-    if (!showSliders_ && base.left() >= 209) return base.translated(-kFaderSectionWidth, 0);
-    return base;
+int LayerStrip::preferredWidth(bool showSliders, bool showLeftControls, bool showRightControls) {
+    if (!showLeftControls && !showRightControls)
+        return showSliders ? kCompactWidth : 0;
+    int width = 0;
+    if (showLeftControls) width += kLeftWidth;
+    if (showSliders) width += kFaderSectionWidth;
+    if (showRightControls) width += kRightWidth;
+    if (showLeftControls && !showSliders && !showRightControls) width = 187; // name/lock/bus A-B
+    return width;
 }
 
-void LayerStrip::setDisplayOptions(bool showSliders, bool showControls) {
-    if (showSliders_ == showSliders && showControls_ == showControls) return;
+int LayerStrip::rightBlockX() const {
+    return (showLeft_ ? kLeftWidth : 0) + (showSliders_ ? kFaderSectionWidth : 0);
+}
+
+QRect LayerStrip::adjustedRect(const QRect& base) const {
+    if (!showRight_ || base.left() < 209) return base;
+    return base.translated(rightBlockX() - 209, 0);
+}
+
+void LayerStrip::setDisplayOptions(bool showSliders, bool showLeft, bool showRight) {
+    if (showSliders_ == showSliders && showLeft_ == showLeft && showRight_ == showRight)
+        return;
     showSliders_ = showSliders;
-    showControls_ = showControls;
+    showLeft_ = showLeft;
+    showRight_ = showRight;
     const int totalHeight = metrics::kStripControlHeight + 1 + metrics::kStripNameHeight;
-    if (showSliders && showControls) {
-        setFixedSize(metrics::kStripWidth, totalHeight);
-        for (MiniFader* fader : {masterFader_, audioFader_, videoFader_}) {
-            fader->setFixedHeight(metrics::kStripControlHeight);
-            fader->show();
-        }
-        masterFader_->setGeometry(145, 0, 20, metrics::kStripControlHeight);
-        audioFader_->setGeometry(167, 0, 19, metrics::kStripControlHeight);
-        videoFader_->setGeometry(188, 0, 19, metrics::kStripControlHeight);
-    } else if (!showSliders && showControls) {
-        setFixedSize(kControlsOnlyWidth, totalHeight);
-        for (MiniFader* fader : {masterFader_, audioFader_, videoFader_})
-            fader->hide();
-    } else if (showSliders && !showControls) {
+    const bool slidersOnly = showSliders && !showLeft && !showRight;
+    if (slidersOnly) {
         setFixedSize(kCompactWidth, totalHeight);
         for (MiniFader* fader : {masterFader_, audioFader_, videoFader_}) {
             fader->setFixedHeight(totalHeight);
@@ -163,26 +168,37 @@ void LayerStrip::setDisplayOptions(bool showSliders, bool showControls) {
         audioFader_->setGeometry(24, 0, 20, totalHeight);
         videoFader_->setGeometry(46, 0, 20, totalHeight);
     } else {
-        setFixedSize(0, totalHeight);
-        for (MiniFader* fader : {masterFader_, audioFader_, videoFader_})
-            fader->hide();
+        const int width = preferredWidth(showSliders, showLeft, showRight);
+        setFixedSize(width, totalHeight);
+        if (showSliders) {
+            const int baseX = showLeft ? kLeftWidth : 0;
+            for (MiniFader* fader : {masterFader_, audioFader_, videoFader_}) {
+                fader->setFixedHeight(metrics::kStripControlHeight);
+                fader->show();
+            }
+            masterFader_->setGeometry(baseX, 0, 20, metrics::kStripControlHeight);
+            audioFader_->setGeometry(baseX + 22, 0, 19, metrics::kStripControlHeight);
+            videoFader_->setGeometry(baseX + 43, 0, 19, metrics::kStripControlHeight);
+        } else {
+            for (MiniFader* fader : {masterFader_, audioFader_, videoFader_})
+                fader->hide();
+        }
     }
-    const bool showChrome = showControls_;
     for (IconButton* button : {gear_, autopilot_, prev_, playPause_, next_}) {
-        if (showChrome)
+        if (showRight)
             button->show();
         else
             button->hide();
     }
-    if (showChrome) {
-        const int dx = showSliders ? 0 : -kFaderSectionWidth;
+    if (showRight) {
+        const int dx = rightBlockX() - 209;
         gear_->setGeometry(316 + dx, 27, 12, 12);
         autopilot_->setGeometry(361 + dx, 27, 12, 12);
         prev_->setGeometry(310 + dx, 50, 12, 12);
         playPause_->setGeometry(338 + dx, 50, 12, 12);
         next_->setGeometry(366 + dx, 50, 12, 12);
     }
-    if (!showControls) {
+    if (!showLeft) {
         renaming_ = false;
         dragReady_ = false;
         suppressClick_ = false;
@@ -252,22 +268,25 @@ void LayerStrip::setMonitorPixmap(const QPixmap& pixmap) {
 }
 
 LayerStrip::Region LayerStrip::regionAt(const QPoint& point) const {
-    if (!showControls_) return Region::None;
-    if (kClearRect.contains(point)) return Region::Clear;
-    if (kBypassRect.contains(point)) return Region::Bypass;
-    if (kSoloRect.contains(point)) return Region::Solo;
-    if (kBlendRect.contains(point)) return Region::Blend;
-    if (adjustedRect(kMonitorRect).contains(point)) return Region::Monitor;
-    if (adjustedRect(kSyncRect).contains(point)) return Region::Sync;
-    if (adjustedRect(kGearRect).contains(point)) return Region::Gear;
-    if (adjustedRect(kAutopilotRect).contains(point)) return Region::Autopilot;
-    if (adjustedRect(kTransportRect).contains(point)) return Region::Transport;
-    if (adjustedRect(kTransitionRect).contains(point)) return Region::Transition;
-    if (adjustedRect(kTransitionBlendRect).contains(point)) return Region::TransitionBlend;
-    if (kLockRect.contains(point)) return Region::Lock;
-    if (kNameRect.contains(point)) return point.x() < 14 ? Region::Color : Region::Name;
-    if (kBusARect.contains(point)) return Region::BusA;
-    if (kBusBRect.contains(point)) return Region::BusB;
+    if (showLeft_) {
+        if (kClearRect.contains(point)) return Region::Clear;
+        if (kBypassRect.contains(point)) return Region::Bypass;
+        if (kSoloRect.contains(point)) return Region::Solo;
+        if (kBlendRect.contains(point)) return Region::Blend;
+        if (kLockRect.contains(point)) return Region::Lock;
+        if (kNameRect.contains(point)) return point.x() < 14 ? Region::Color : Region::Name;
+        if (kBusARect.contains(point)) return Region::BusA;
+        if (kBusBRect.contains(point)) return Region::BusB;
+    }
+    if (showRight_) {
+        if (adjustedRect(kMonitorRect).contains(point)) return Region::Monitor;
+        if (adjustedRect(kSyncRect).contains(point)) return Region::Sync;
+        if (adjustedRect(kGearRect).contains(point)) return Region::Gear;
+        if (adjustedRect(kAutopilotRect).contains(point)) return Region::Autopilot;
+        if (adjustedRect(kTransportRect).contains(point)) return Region::Transport;
+        if (adjustedRect(kTransitionRect).contains(point)) return Region::Transition;
+        if (adjustedRect(kTransitionBlendRect).contains(point)) return Region::TransitionBlend;
+    }
     return Region::None;
 }
 
@@ -302,27 +321,27 @@ void LayerStrip::paintEvent(QPaintEvent*) {
     const QColor accent = token("accent");
     const QColor text = token("text.primary");
     painter.fillRect(rect(), bg);
-    if (!showControls_) return; // sliders only: child MiniFaders paint themselves
+    if (!showLeft_ && !showRight_) return; // sliders only: child MiniFaders paint themselves
 
-    // Black gaps between the controls (right block shifts left when sliders are hidden).
-    painter.fillRect(QRect(45, 0, 2, metrics::kStripControlHeight), Qt::black);
-    painter.fillRect(QRect(94, 0, 2, metrics::kStripControlHeight), Qt::black);
-    painter.fillRect(QRect(143, 0, 2, metrics::kStripControlHeight), Qt::black);
-    if (showSliders_) {
-        painter.fillRect(QRect(165, 0, 2, metrics::kStripControlHeight), Qt::black);
-        painter.fillRect(QRect(186, 0, 2, metrics::kStripControlHeight), Qt::black);
-        painter.fillRect(QRect(207, 0, 2, metrics::kStripControlHeight), Qt::black);
+    // Black gaps between visible sections.
+    if (showLeft_) {
+        painter.fillRect(QRect(45, 0, 2, metrics::kStripControlHeight), Qt::black);
+        painter.fillRect(QRect(94, 0, 2, metrics::kStripControlHeight), Qt::black);
+        painter.fillRect(QRect(143, 0, 2, metrics::kStripControlHeight), Qt::black);
+        painter.fillRect(QRect(0, 44, 143, 1), Qt::black);
     }
-    const QRect monitorRect = adjustedRect(kMonitorRect);
-    const QRect syncRect = adjustedRect(kSyncRect);
-    const QRect gearRect = adjustedRect(kGearRect);
-    const QRect autopilotRect = adjustedRect(kAutopilotRect);
-    const QRect transportRect = adjustedRect(kTransportRect);
-    const QRect transitionRect = adjustedRect(kTransitionRect);
-    const QRect transitionBlendRect = adjustedRect(kTransitionBlendRect);
-    painter.fillRect(adjustedRect(QRect(299, 0, 1, metrics::kStripControlHeight)), Qt::black);
-    painter.fillRect(adjustedRect(QRect(389, 0, 2, metrics::kStripControlHeight)), Qt::black);
-    painter.fillRect(QRect(0, 44, 143, 1), Qt::black);
+    if (showSliders_ && !(showSliders_ && !showLeft_ && !showRight_)) {
+        const int baseX = showLeft_ ? kLeftWidth : 0;
+        painter.fillRect(QRect(baseX + 20, 0, 2, metrics::kStripControlHeight), Qt::black);
+        painter.fillRect(QRect(baseX + 41, 0, 2, metrics::kStripControlHeight), Qt::black);
+        painter.fillRect(QRect(baseX + 62, 0, 2, metrics::kStripControlHeight), Qt::black);
+    }
+    if (showRight_) {
+        const int rightX = rightBlockX();
+        if (rightX > 0) painter.fillRect(QRect(rightX - 2, 0, 2, metrics::kStripControlHeight), Qt::black);
+        painter.fillRect(adjustedRect(QRect(299, 0, 1, metrics::kStripControlHeight)), Qt::black);
+        painter.fillRect(adjustedRect(QRect(389, 0, 2, metrics::kStripControlHeight)), Qt::black);
+    }
     painter.fillRect(QRect(0, metrics::kStripControlHeight, width(), 1), Qt::black);
 
     QFont font = painter.font();
@@ -348,132 +367,146 @@ void LayerStrip::paintEvent(QPaintEvent*) {
         painter.drawText(r, Qt::AlignCenter, label);
     };
 
-    drawButton(kClearRect, QStringLiteral("X"), false, Region::Clear);
-    drawButton(kBypassRect, QStringLiteral("B"), model_.bypass, Region::Bypass);
-    drawButton(kSoloRect, QStringLiteral("S"), model_.solo, Region::Solo);
+    if (showLeft_) {
+        drawButton(kClearRect, QStringLiteral("X"), false, Region::Clear);
+        drawButton(kBypassRect, QStringLiteral("B"), model_.bypass, Region::Bypass);
+        drawButton(kSoloRect, QStringLiteral("S"), model_.solo, Region::Solo);
 
-    painter.fillRect(kBlendRect, hovered_ == Region::Blend ? bg.lighter(112) : bg);
-    painter.setPen(text);
-    painter.drawText(kBlendRect.adjusted(6, 0, -16, 0), Qt::AlignVCenter | Qt::AlignLeft,
-                     QString::fromLatin1(kBlendNames[std::clamp(static_cast<int>(model_.blend), 0, 8)]));
-    drawCaret(painter, kBlendRect, token("text.dim"));
-
-    painter.fillRect(monitorRect, token("bg.cell"));
-    if (!scaledMonitor_.isNull()) {
-        painter.drawPixmap(monitorRect.x() + (monitorRect.width() - scaledMonitor_.width()) / 2,
-                           monitorRect.y() + (monitorRect.height() - scaledMonitor_.height()) / 2,
-                           scaledMonitor_);
+        painter.fillRect(kBlendRect, hovered_ == Region::Blend ? bg.lighter(112) : bg);
+        painter.setPen(text);
+        painter.drawText(kBlendRect.adjusted(6, 0, -16, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                         QString::fromLatin1(kBlendNames[std::clamp(static_cast<int>(model_.blend), 0, 8)]));
+        drawCaret(painter, kBlendRect, token("text.dim"));
     }
-    if (!ownerBadge_.isEmpty() || locked_) {
-        const QString badge = !ownerBadge_.isEmpty() ? ownerBadge_
-                                                      : QStringLiteral("LOCK");
-        QFont badgeFont = font;
-        badgeFont.setPixelSize(8);
-        badgeFont.setBold(true);
-        painter.setFont(badgeFont);
-        const QFontMetrics bfm(badgeFont);
-        const int bw = std::min(monitorRect.width() - 4, bfm.horizontalAdvance(badge) + 8);
-        const QRect badgeRect(monitorRect.left() + 3, monitorRect.top() + 3, bw, 12);
-        const QColor badgeColor = locked_ ? ui::themedColor("#FF9F0A") : ownerBadgeColor_;
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(tint(badgeColor.isValid() ? badgeColor : accent, 210));
-        painter.drawRoundedRect(badgeRect, 2.0, 2.0);
-        painter.setPen(QColor("#101012"));
-        painter.drawText(badgeRect, Qt::AlignCenter, badge);
+
+    if (showRight_) {
+        const QRect monitorRect = adjustedRect(kMonitorRect);
+        const QRect syncRect = adjustedRect(kSyncRect);
+        const QRect gearRect = adjustedRect(kGearRect);
+        const QRect autopilotRect = adjustedRect(kAutopilotRect);
+        const QRect transportRect = adjustedRect(kTransportRect);
+        const QRect transitionRect = adjustedRect(kTransitionRect);
+        const QRect transitionBlendRect = adjustedRect(kTransitionBlendRect);
+
+        painter.fillRect(monitorRect, token("bg.cell"));
+        if (!scaledMonitor_.isNull()) {
+            painter.drawPixmap(monitorRect.x() + (monitorRect.width() - scaledMonitor_.width()) / 2,
+                               monitorRect.y() + (monitorRect.height() - scaledMonitor_.height()) / 2,
+                               scaledMonitor_);
+        }
+        if (!ownerBadge_.isEmpty() || locked_) {
+            const QString badge = !ownerBadge_.isEmpty() ? ownerBadge_
+                                                          : QStringLiteral("LOCK");
+            QFont badgeFont = font;
+            badgeFont.setPixelSize(8);
+            badgeFont.setBold(true);
+            painter.setFont(badgeFont);
+            const QFontMetrics bfm(badgeFont);
+            const int bw = std::min(monitorRect.width() - 4, bfm.horizontalAdvance(badge) + 8);
+            const QRect badgeRect(monitorRect.left() + 3, monitorRect.top() + 3, bw, 12);
+            const QColor badgeColor = locked_ ? ui::themedColor("#FF9F0A") : ownerBadgeColor_;
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(tint(badgeColor.isValid() ? badgeColor : accent, 210));
+            painter.drawRoundedRect(badgeRect, 2.0, 2.0);
+            painter.setPen(QColor("#101012"));
+            painter.drawText(badgeRect, Qt::AlignCenter, badge);
+            painter.setFont(font);
+        }
+
+        // Right block: sync / autopilot / transport.
+        if (hovered_ == Region::Sync) painter.fillRect(syncRect, bg.lighter(112));
+        QFont syncFont = font;
+        syncFont.setPixelSize(metrics::kFontSm);
+        syncFont.setBold(true);
+        painter.setFont(syncFont);
+        painter.setPen(hovered_ == Region::Sync ? accent : token("text.dim"));
+        painter.drawText(syncRect, Qt::AlignCenter, QStringLiteral("SYNC"));
+        painter.setFont(font);
+
+        painter.fillRect(gearRect, hovered_ == Region::Gear ? bg.lighter(112) : bg);
+        painter.fillRect(autopilotRect, hovered_ == Region::Autopilot ? bg.lighter(112) : bg);
+        painter.fillRect(transportRect, bg);
+
+        painter.fillRect(transitionRect, token("bg.cell"));
+        painter.fillRect(transitionBlendRect, token("bg.cell"));
+        painter.setPen(text);
+        painter.drawText(transitionRect, Qt::AlignCenter, QStringLiteral("T"));
+        QFont small = painter.font();
+        small.setPixelSize(metrics::kFontSm);
+        painter.setFont(small);
+        QString transitionText = QStringLiteral("Alph");
+        if (model_.transition_blend) {
+            switch (*model_.transition_blend) {
+                case core::BlendMode::Normal: transitionText = QStringLiteral("Alpha"); break;
+                case core::BlendMode::Add: transitionText = QStringLiteral("Add"); break;
+                case core::BlendMode::Screen: transitionText = QStringLiteral("Scr"); break;
+                case core::BlendMode::Multiply: transitionText = QStringLiteral("Mul"); break;
+                default: break;
+            }
+        }
+        painter.drawText(transitionBlendRect, Qt::AlignCenter, transitionText);
         painter.setFont(font);
     }
 
-    // Right block: sync / autopilot / transport.
-    if (hovered_ == Region::Sync) painter.fillRect(syncRect, bg.lighter(112));
-    QFont syncFont = font;
-    syncFont.setPixelSize(metrics::kFontSm);
-    syncFont.setBold(true);
-    painter.setFont(syncFont);
-    painter.setPen(hovered_ == Region::Sync ? accent : token("text.dim"));
-    painter.drawText(syncRect, Qt::AlignCenter, QStringLiteral("SYNC"));
-    painter.setFont(font);
+    if (showLeft_) {
+        // Bottom name bar, colour tag and crossfader bus.
+        if (active_ && !selected_)
+            painter.fillRect(QRect(kNameRect.left(), kNameRect.top(), kNameRect.width(), 2), accent);
+        painter.fillRect(kNameRect,
+                         selected_ ? accent : bg);
+        painter.fillRect(kBusARect, model_.crossfade == core::CrossfadeSide::A ? accent : bg);
+        painter.fillRect(kBusBRect, model_.crossfade == core::CrossfadeSide::B ? accent : bg);
+        painter.fillRect(QRect(kBusARect.right() + 1, kBusARect.top(), 2, 20), Qt::black);
+        painter.fillRect(QRect(kBusBRect.right() + 1, kBusBRect.top(), 2, 20), Qt::black);
 
-    painter.fillRect(gearRect, hovered_ == Region::Gear ? bg.lighter(112) : bg);
-    painter.fillRect(autopilotRect, hovered_ == Region::Autopilot ? bg.lighter(112) : bg);
-    painter.fillRect(transportRect, bg);
-
-    painter.fillRect(transitionRect, token("bg.cell"));
-    painter.fillRect(transitionBlendRect, token("bg.cell"));
-    painter.setPen(text);
-    painter.drawText(transitionRect, Qt::AlignCenter, QStringLiteral("T"));
-    QFont small = painter.font();
-    small.setPixelSize(metrics::kFontSm);
-    painter.setFont(small);
-    QString transitionText = QStringLiteral("Alph");
-    if (model_.transition_blend) {
-        switch (*model_.transition_blend) {
-            case core::BlendMode::Normal: transitionText = QStringLiteral("Alpha"); break;
-            case core::BlendMode::Add: transitionText = QStringLiteral("Add"); break;
-            case core::BlendMode::Screen: transitionText = QStringLiteral("Scr"); break;
-            case core::BlendMode::Multiply: transitionText = QStringLiteral("Mul"); break;
-            default: break;
-        }
-    }
-    painter.drawText(transitionBlendRect, Qt::AlignCenter, transitionText);
-    painter.setFont(font);
-
-    // Bottom name bar, colour tag and crossfader bus.
-    if (active_ && !selected_)
-        painter.fillRect(QRect(kNameRect.left(), kNameRect.top(), kNameRect.width(), 2), accent);
-    painter.fillRect(kNameRect,
-                     selected_ ? accent : bg);
-    painter.fillRect(kBusARect, model_.crossfade == core::CrossfadeSide::A ? accent : bg);
-    painter.fillRect(kBusBRect, model_.crossfade == core::CrossfadeSide::B ? accent : bg);
-    painter.fillRect(QRect(kBusARect.right() + 1, kBusARect.top(), 2, 20), Qt::black);
-    painter.fillRect(QRect(kBusBRect.right() + 1, kBusBRect.top(), 2, 20), Qt::black);
-
-    const int colourIndex = std::clamp(model_.color, 0, 5);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(ui::themedColor(kLayerColors[colourIndex]));
-    painter.drawEllipse(QRectF(4.0, kNameRect.top() + 7.0, 6.0, 6.0));
-    painter.setBrush(Qt::NoBrush);
-
-    painter.setPen(selected_ ? token("text.onAccent") : token("text.primary"));
-    const QString name = QString::fromStdString(model_.name);
-    const QFontMetrics fm(font);
-    const int nameRightReserve = kNameRect.right() - kLockRect.left() + 2;
-    painter.drawText(kNameRect.adjusted(14, 0, -nameRightReserve, 0),
-                     Qt::AlignVCenter | Qt::AlignLeft,
-                     fm.elidedText(name, Qt::ElideRight,
-                                   std::max(12, kNameRect.width() - 16 - nameRightReserve)));
-    // Lock toggle (padlock) at the right edge of the name bar.
-    {
-        const QColor lockColor =
-            locked_ ? ui::themedColor("#FF9F0A")
-                    : (hovered_ == Region::Lock ? token("text.primary") : token("text.dim"));
-        if (hovered_ == Region::Lock)
-            painter.fillRect(kLockRect, bg.lighter(118));
-        painter.setPen(QPen(lockColor, 1.4));
-        painter.setBrush(Qt::NoBrush);
-        const QPointF c = QRectF(kLockRect).center();
-        // Shackle
-        painter.drawArc(QRectF(c.x() - 3.5, c.y() - 6.0, 7.0, 8.0),
-                        locked_ ? 0 : 20 * 16, 180 * 16);
-        if (!locked_) {
-            painter.drawLine(QPointF(c.x() + 3.5, c.y() - 2.0),
-                             QPointF(c.x() + 3.5, c.y() - 5.0));
-        }
-        // Body
-        painter.setBrush(lockColor);
+        const int colourIndex = std::clamp(model_.color, 0, 5);
         painter.setPen(Qt::NoPen);
-        painter.drawRoundedRect(QRectF(c.x() - 4.5, c.y() - 2.0, 9.0, 7.0), 1.2, 1.2);
-        if (locked_) {
-            painter.setBrush(bg);
-            painter.drawEllipse(QPointF(c.x(), c.y() + 1.0), 1.0, 1.0);
+        painter.setBrush(ui::themedColor(kLayerColors[colourIndex]));
+        painter.drawEllipse(QRectF(4.0, kNameRect.top() + 7.0, 6.0, 6.0));
+        painter.setBrush(Qt::NoBrush);
+
+        painter.setPen(selected_ ? token("text.onAccent") : token("text.primary"));
+        const QString name = QString::fromStdString(model_.name);
+        const QFontMetrics fm(font);
+        const int nameRightReserve = kNameRect.right() - kLockRect.left() + 2;
+        painter.drawText(kNameRect.adjusted(14, 0, -nameRightReserve, 0),
+                         Qt::AlignVCenter | Qt::AlignLeft,
+                         fm.elidedText(name, Qt::ElideRight,
+                                       std::max(12, kNameRect.width() - 16 - nameRightReserve)));
+        // Lock toggle (padlock) at the right edge of the name bar.
+        {
+            const QColor lockColor =
+                locked_ ? ui::themedColor("#FF9F0A")
+                        : (hovered_ == Region::Lock ? token("text.primary") : token("text.dim"));
+            if (hovered_ == Region::Lock)
+                painter.fillRect(kLockRect, bg.lighter(118));
+            painter.setPen(QPen(lockColor, 1.4));
+            painter.setBrush(Qt::NoBrush);
+            const QPointF c = QRectF(kLockRect).center();
+            // Shackle
+            painter.drawArc(QRectF(c.x() - 3.5, c.y() - 6.0, 7.0, 8.0),
+                            locked_ ? 0 : 20 * 16, 180 * 16);
+            if (!locked_) {
+                painter.drawLine(QPointF(c.x() + 3.5, c.y() - 2.0),
+                                 QPointF(c.x() + 3.5, c.y() - 5.0));
+            }
+            // Body
+            painter.setBrush(lockColor);
+            painter.setPen(Qt::NoPen);
+            painter.drawRoundedRect(QRectF(c.x() - 4.5, c.y() - 2.0, 9.0, 7.0), 1.2, 1.2);
+            if (locked_) {
+                painter.setBrush(bg);
+                painter.drawEllipse(QPointF(c.x(), c.y() + 1.0), 1.0, 1.0);
+            }
         }
+
+        painter.setPen(model_.crossfade == core::CrossfadeSide::A ? token("text.onAccent") : token("text.dim"));
+        painter.drawText(kBusARect, Qt::AlignCenter, QStringLiteral("A"));
+        painter.setPen(model_.crossfade == core::CrossfadeSide::B ? token("text.onAccent") : token("text.dim"));
+        painter.drawText(kBusBRect, Qt::AlignCenter, QStringLiteral("B"));
     }
 
-    painter.setPen(model_.crossfade == core::CrossfadeSide::A ? token("text.onAccent") : token("text.dim"));
-    painter.drawText(kBusARect, Qt::AlignCenter, QStringLiteral("A"));
-    painter.setPen(model_.crossfade == core::CrossfadeSide::B ? token("text.onAccent") : token("text.dim"));
-    painter.drawText(kBusBRect, Qt::AlignCenter, QStringLiteral("B"));
-
-    if (model_.bypass) {
+    if (showLeft_ && model_.bypass) {
         painter.fillRect(QRect(0, 0, width(), metrics::kStripControlHeight),
                          ui::themedColor(QColor(0, 0, 0, 90)));
     }

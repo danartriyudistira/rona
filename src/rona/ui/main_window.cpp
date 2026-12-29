@@ -2502,20 +2502,33 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                            QSettings::IniFormat);
         projectAutoPack_ =
             settings.value(QStringLiteral("project/autoPack"), false).toBool();
-        const bool hasNewLayerKeys =
+        const bool hasGroupKeys =
+            settings.contains(QStringLiteral("layerControl/showLeftControls")) ||
+            settings.contains(QStringLiteral("layerControl/showRightControls"));
+        const bool hasOldToggleKeys =
             settings.contains(QStringLiteral("layerControl/showSliders")) ||
             settings.contains(QStringLiteral("layerControl/showControls"));
-        if (hasNewLayerKeys) {
+        if (hasGroupKeys) {
             layerShowSliders_ =
                 settings.value(QStringLiteral("layerControl/showSliders"), true).toBool();
-            layerShowControls_ =
+            layerShowLeft_ =
+                settings.value(QStringLiteral("layerControl/showLeftControls"), true).toBool();
+            layerShowRight_ =
+                settings.value(QStringLiteral("layerControl/showRightControls"), true).toBool();
+        } else if (hasOldToggleKeys) {
+            layerShowSliders_ =
+                settings.value(QStringLiteral("layerControl/showSliders"), true).toBool();
+            const bool controls =
                 settings.value(QStringLiteral("layerControl/showControls"), true).toBool();
+            layerShowLeft_ = controls;
+            layerShowRight_ = controls;
         } else if (settings.contains(QStringLiteral("layerControl/compact"))) {
             // Migrate the earlier single compact toggle (cells + sliders only).
             const bool compact =
                 settings.value(QStringLiteral("layerControl/compact"), false).toBool();
             layerShowSliders_ = true;
-            layerShowControls_ = !compact;
+            layerShowLeft_ = !compact;
+            layerShowRight_ = !compact;
         }
     }
 
@@ -5198,33 +5211,48 @@ void MainWindow::buildUi() {
     layerSlidersAction_->setChecked(layerShowSliders_);
     layerSlidersAction_->setToolTip(QStringLiteral("Tampilkan/sembunyikan slider layer M, A, V."));
     connect(layerSlidersAction_, &QAction::triggered, this, [this](bool on) {
-        setLayerDisplayOptions(on, layerShowControls_);
+        setLayerDisplayOptions(on, layerShowLeft_, layerShowRight_);
     });
-    layerControlsAction_ = layerDisplayMenu->addAction(QStringLiteral("Show Layer Controls"));
-    layerControlsAction_->setObjectName(QStringLiteral("layerShowControlsAction"));
-    layerControlsAction_->setCheckable(true);
-    layerControlsAction_->setChecked(layerShowControls_);
-    layerControlsAction_->setToolTip(QStringLiteral(
-        "Tampilkan/sembunyikan X/B/S, blend, monitor, SYNC/tombol, transport, transition, "
-        "nama/lock/bus layer."));
-    connect(layerControlsAction_, &QAction::triggered, this, [this](bool on) {
-        setLayerDisplayOptions(layerShowSliders_, on);
+    layerLeftAction_ =
+        layerDisplayMenu->addAction(QStringLiteral("Show X/B/S + Blend/Name/Lock"));
+    layerLeftAction_->setObjectName(QStringLiteral("layerShowLeftAction"));
+    layerLeftAction_->setCheckable(true);
+    layerLeftAction_->setChecked(layerShowLeft_);
+    layerLeftAction_->setToolTip(QStringLiteral(
+        "Tampilkan/sembunyikan kontrol kiri: X, B, S, blend mode, nama, lock, bus A/B."));
+    connect(layerLeftAction_, &QAction::triggered, this, [this](bool on) {
+        setLayerDisplayOptions(layerShowSliders_, on, layerShowRight_);
+    });
+    layerRightAction_ = layerDisplayMenu->addAction(
+        QStringLiteral("Show Monitor/SYNC/Transport/Transition"));
+    layerRightAction_->setObjectName(QStringLiteral("layerShowRightAction"));
+    layerRightAction_->setCheckable(true);
+    layerRightAction_->setChecked(layerShowRight_);
+    layerRightAction_->setToolTip(QStringLiteral(
+        "Tampilkan/sembunyikan blok kanan: monitor, SYNC, gear, autopilot, transport, T/Alpha."));
+    connect(layerRightAction_, &QAction::triggered, this, [this](bool on) {
+        setLayerDisplayOptions(layerShowSliders_, layerShowLeft_, on);
     });
     layerDisplayMenu->addSeparator();
     auto* layerFullPreset = layerDisplayMenu->addAction(QStringLiteral("Preset: Full"));
     connect(layerFullPreset, &QAction::triggered, this,
-            [this] { setLayerDisplayOptions(true, true); });
+            [this] { setLayerDisplayOptions(true, true, true); });
+    auto* layerSlidersLeftPreset = layerDisplayMenu->addAction(
+        QStringLiteral("Preset: Sliders + X/B/S/Blend"));
+    connect(layerSlidersLeftPreset, &QAction::triggered, this,
+            [this] { setLayerDisplayOptions(true, true, false); });
     auto* layerSlidersPreset =
         layerDisplayMenu->addAction(QStringLiteral("Preset: Cells + Sliders Only"));
     connect(layerSlidersPreset, &QAction::triggered, this,
-            [this] { setLayerDisplayOptions(true, false); });
+            [this] { setLayerDisplayOptions(true, false, false); });
     auto* layerControlsPreset =
         layerDisplayMenu->addAction(QStringLiteral("Preset: Cells + Controls Only"));
     connect(layerControlsPreset, &QAction::triggered, this,
-            [this] { setLayerDisplayOptions(false, true); });
+            [this] { setLayerDisplayOptions(false, true, true); });
     auto* layerCellsPreset = layerDisplayMenu->addAction(QStringLiteral("Preset: Cells Only"));
     connect(layerCellsPreset, &QAction::triggered, this,
-            [this] { setLayerDisplayOptions(false, false); });
+            [this] { setLayerDisplayOptions(false, false, false); });
+
     auto* saveLayoutAct = viewMenu->addAction(QStringLiteral("Save Layout"));
     saveLayoutAct->setObjectName(QStringLiteral("saveLayoutAction"));
     saveLayoutAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+L")));
@@ -5885,27 +5913,37 @@ void MainWindow::refreshDockHeaders() {
 
 bool MainWindow::clipPanelVisible() const { return clipDock_ && clipDock_->isVisible(); }
 
-void MainWindow::setLayerDisplayOptions(bool showSliders, bool showControls) {
-    if (layerShowSliders_ == showSliders && layerShowControls_ == showControls) {
+void MainWindow::setLayerDisplayOptions(bool showSliders, bool showLeft, bool showRight) {
+    if (layerShowSliders_ == showSliders && layerShowLeft_ == showLeft &&
+        layerShowRight_ == showRight) {
         if (layerSlidersAction_) {
             const QSignalBlocker block(layerSlidersAction_);
             layerSlidersAction_->setChecked(showSliders);
         }
-        if (layerControlsAction_) {
-            const QSignalBlocker block(layerControlsAction_);
-            layerControlsAction_->setChecked(showControls);
+        if (layerLeftAction_) {
+            const QSignalBlocker block(layerLeftAction_);
+            layerLeftAction_->setChecked(showLeft);
+        }
+        if (layerRightAction_) {
+            const QSignalBlocker block(layerRightAction_);
+            layerRightAction_->setChecked(showRight);
         }
         return;
     }
     layerShowSliders_ = showSliders;
-    layerShowControls_ = showControls;
+    layerShowLeft_ = showLeft;
+    layerShowRight_ = showRight;
     if (layerSlidersAction_) {
         const QSignalBlocker block(layerSlidersAction_);
         layerSlidersAction_->setChecked(showSliders);
     }
-    if (layerControlsAction_) {
-        const QSignalBlocker block(layerControlsAction_);
-        layerControlsAction_->setChecked(showControls);
+    if (layerLeftAction_) {
+        const QSignalBlocker block(layerLeftAction_);
+        layerLeftAction_->setChecked(showLeft);
+    }
+    if (layerRightAction_) {
+        const QSignalBlocker block(layerRightAction_);
+        layerRightAction_->setChecked(showRight);
     }
     {
         QSettings settings(QString::fromStdString(
@@ -5914,22 +5952,22 @@ void MainWindow::setLayerDisplayOptions(bool showSliders, bool showControls) {
                                    .string()),
                            QSettings::IniFormat);
         settings.setValue(QStringLiteral("layerControl/showSliders"), showSliders);
-        settings.setValue(QStringLiteral("layerControl/showControls"), showControls);
+        settings.setValue(QStringLiteral("layerControl/showLeftControls"), showLeft);
+        settings.setValue(QStringLiteral("layerControl/showRightControls"), showRight);
+        settings.setValue(QStringLiteral("layerControl/showControls"), showLeft && showRight);
         settings.setValue(QStringLiteral("layerControl/compact"),
-                          !showControls && showSliders);
+                          showSliders && !showLeft && !showRight);
         settings.sync();
     }
     rebuildGrid();
-    QString mode;
-    if (showSliders && showControls)
-        mode = QStringLiteral("slider + layer controls");
-    else if (showSliders)
-        mode = QStringLiteral("cell + slider saja");
-    else if (showControls)
-        mode = QStringLiteral("cell + layer controls");
-    else
-        mode = QStringLiteral("cell saja");
-    setStatusNotice(QStringLiteral("Layer Control: %1").arg(mode), 2.0);
+    QStringList parts;
+    if (showSliders) parts << QStringLiteral("slider");
+    if (showLeft) parts << QStringLiteral("X/B/S/blend");
+    if (showRight) parts << QStringLiteral("monitor/transport");
+    setStatusNotice(
+        QStringLiteral("Layer Control: %1")
+            .arg(parts.isEmpty() ? QStringLiteral("cell saja") : parts.join(QStringLiteral(" + "))),
+        2.0);
 }
 
 void MainWindow::saveLayout() {
@@ -5943,9 +5981,12 @@ void MainWindow::saveLayout() {
     settings.setValue(QStringLiteral("stateVersion"), kLayoutStateVersion);
     settings.setValue(QStringLiteral("state"), saveState(kLayoutStateVersion));
     settings.setValue(QStringLiteral("layerControl/showSliders"), layerShowSliders_);
-    settings.setValue(QStringLiteral("layerControl/showControls"), layerShowControls_);
+    settings.setValue(QStringLiteral("layerControl/showLeftControls"), layerShowLeft_);
+    settings.setValue(QStringLiteral("layerControl/showRightControls"), layerShowRight_);
+    settings.setValue(QStringLiteral("layerControl/showControls"),
+                      layerShowLeft_ && layerShowRight_);
     settings.setValue(QStringLiteral("layerControl/compact"),
-                      !layerShowControls_ && layerShowSliders_);
+                      layerShowSliders_ && !layerShowLeft_ && !layerShowRight_);
     settings.sync();
 }
 
@@ -5978,17 +6019,17 @@ void MainWindow::resetLayout() {
     settings.remove(QStringLiteral("stateVersion"));
     settings.remove(QStringLiteral("layerControl/compact"));
     settings.remove(QStringLiteral("layerControl/showSliders"));
+    settings.remove(QStringLiteral("layerControl/showLeftControls"));
+    settings.remove(QStringLiteral("layerControl/showRightControls"));
     settings.remove(QStringLiteral("layerControl/showControls"));
-    if (!layerShowSliders_ || !layerShowControls_) {
+    if (!layerShowSliders_ || !layerShowLeft_ || !layerShowRight_) {
         layerShowSliders_ = true;
-        layerShowControls_ = true;
-        if (layerSlidersAction_) {
-            const QSignalBlocker block(layerSlidersAction_);
-            layerSlidersAction_->setChecked(true);
-        }
-        if (layerControlsAction_) {
-            const QSignalBlocker block(layerControlsAction_);
-            layerControlsAction_->setChecked(true);
+        layerShowLeft_ = true;
+        layerShowRight_ = true;
+        for (QAction* action : {layerSlidersAction_, layerLeftAction_, layerRightAction_}) {
+            if (!action) continue;
+            const QSignalBlocker block(action);
+            action->setChecked(true);
         }
         rebuildGrid();
     }
@@ -7288,18 +7329,9 @@ void MainWindow::rebuildGrid() {
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(metrics::kGapY);
 
-    int stripWidth = 0;
-    int dividerWidth = 0;
-    if (layerShowSliders_ && layerShowControls_) {
-        stripWidth = metrics::kStripWidth;
-        dividerWidth = metrics::kGridDividerWidth;
-    } else if (layerShowSliders_) {
-        stripWidth = LayerStrip::kCompactWidth;
-        dividerWidth = metrics::kGridDividerWidth;
-    } else if (layerShowControls_) {
-        stripWidth = LayerStrip::kControlsOnlyWidth;
-        dividerWidth = metrics::kGridDividerWidth;
-    }
+    const int stripWidth =
+        LayerStrip::preferredWidth(layerShowSliders_, layerShowLeft_, layerShowRight_);
+    const int dividerWidth = stripWidth > 0 ? metrics::kGridDividerWidth : 0;
     const int gridStartX = stripWidth + dividerWidth;
     const int contentWidth = gridStartX +
                              cols * metrics::kCellWidth +
@@ -7334,7 +7366,7 @@ void MainWindow::rebuildGrid() {
     ui::applyStoredStyle(corner, QStringLiteral("background:%1;").arg(QLatin1String(resolume::kPanel)));
     auto* cornerLayout = new QHBoxLayout(corner);
     cornerLayout->setSizeConstraint(QLayout::SetNoConstraint);
-    const bool hideCornerControls = !layerShowControls_;
+    const bool hideCornerControls = gridStartX < 340;
     cornerLayout->setContentsMargins(hideCornerControls ? 0 : 6, hideCornerControls ? 0 : 4,
                                      hideCornerControls ? 0 : 6, hideCornerControls ? 0 : 4);
     cornerLayout->setSpacing(hideCornerControls ? 0 : 6);
@@ -7457,7 +7489,7 @@ void MainWindow::rebuildGrid() {
         if (stripWidth > 0) {
             LayerStrip* strip = makeLayerStrip(layer);
             strip->setParent(row);
-            strip->setDisplayOptions(layerShowSliders_, layerShowControls_);
+            strip->setDisplayOptions(layerShowSliders_, layerShowLeft_, layerShowRight_);
             if (stripWidth == 0) strip->hide();
             strips_[layer] = strip;
             rowLayout->addWidget(strip);

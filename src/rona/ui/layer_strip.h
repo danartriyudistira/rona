@@ -29,19 +29,24 @@ public:
     explicit LayerStrip(int layer, QWidget* parent = nullptr);
 
     static constexpr int kCompactWidth = 70;
+    static constexpr int kLeftWidth = 145;
     static constexpr int kFaderSectionWidth = 64;
-    static constexpr int kControlsOnlyWidth = 358;
+    static constexpr int kRightWidth = 213;
+    static constexpr int kControlsOnlyWidth = kLeftWidth + kRightWidth;
+    static int preferredWidth(bool showSliders, bool showLeftControls, bool showRightControls);
 
     int layer() const { return layer_; }
     void setModel(const core::Layer& layer, bool selected, bool active, bool anySolo);
-    /// Independent display options: M/A/V sliders and full layer strip controls
-    /// (clear/bypass/solo/blend/monitor/sync/buttons/transport/transition/name/lock/bus).
-    void setDisplayOptions(bool showSliders, bool showControls);
+    /// Independent display groups: M/A/V sliders, left controls (X/B/S, blend,
+    /// name/lock/bus) and right controls (monitor, SYNC/settings/autopilot/transport,
+    /// transition T/Alpha).
+    void setDisplayOptions(bool showSliders, bool showLeftControls, bool showRightControls);
     bool showSliders() const { return showSliders_; }
-    bool showControls() const { return showControls_; }
+    bool showLeftControls() const { return showLeft_; }
+    bool showRightControls() const { return showRight_; }
     /// Compatibility wrapper: compact = sliders only (controls hidden).
-    void setCompactMode(bool compact) { setDisplayOptions(true, !compact); }
-    bool compactMode() const { return !showControls_ && showSliders_; }
+    void setCompactMode(bool compact) { setDisplayOptions(true, !compact, !compact); }
+    bool compactMode() const { return !showLeft_ && !showRight_ && showSliders_; }
     void setMonitorPixmap(const QPixmap& pixmap);
     /// Transport ownership badge (Timeline/Override) and lock toggle shown on the strip.
     void setTransportBadge(bool locked, const QString& badge, const QColor& badgeColor);
@@ -110,6 +115,7 @@ private:
     Region regionAt(const QPoint& point) const;
     QString tooltipFor(Region region) const;
     QRect adjustedRect(const QRect& base) const;
+    int rightBlockX() const;
     void openBlendMenu();
     void openTransitionTimeMenu();
     void openTransitionMenu();
@@ -124,7 +130,8 @@ private:
     bool anySolo_ = false;
     bool locked_ = false;
     bool showSliders_ = true;
-    bool showControls_ = true;
+    bool showLeft_ = true;
+    bool showRight_ = true;
     QString ownerBadge_;
     QColor ownerBadgeColor_;
     bool hover_ = false;
