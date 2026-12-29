@@ -1012,3 +1012,13 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   (`247 test cases`, `16977 assertions`). Build/link, suite, `ctest` 2/2, release smoke
   lulus. (Catatan: copy staging build sempat tertutup proses `rona-stage-mapping.exe`
   milik worktree lain; link `rona.exe` sukses dan smoke lulus.)
+
+- **WIP Rona Stage Mapping (30 Des, di atas 0.2.10):** paket in-repo
+  `packages/stage-mapping` ? core headless `.rsm` v3 (multi-Stage, Input/Output slice,
+  warp/mask/edge-blend, migrasi v1/v2), editor 3 tab Qt, receiver Spout/NDI/Media/Web,
+  publisher shared-memory Rona Output, standalone `rona-stage-mapping.exe`, serta
+  embedded **Advanced Display** di dialog Output (referensi aditif `stage_mapping` di
+  `.rona`). Ditambahkan ke build, installer/packaging, `run-stagemapping.cmd`, dan
+  `docs/stage-mapping.md`. Suite (**17034 assertions / 251 test cases**), `ctest` 2/2,
+  release smoke lulus. Catatan: masih WIP untuk pengembangan fitur lanjutan; aturan
+  `hardcode-guard`/budget `main_window.cpp` akan diterapkan setelah WIP ini stabil.

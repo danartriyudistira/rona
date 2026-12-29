@@ -1,0 +1,52 @@
+#pragma once
+
+#include "stage_mapping/source.h"
+#include "stage_mapping/types.h"
+
+namespace rona::stage {
+
+struct CompositeStats {
+    int layersDrawn = 0;
+    int instances = 0;
+    int uniqueSources = 0;
+    /// Frames copied into the Stage canvas. Duplicate instances reuse the cached frame.
+    int frameCopies = 0;
+};
+
+/// Headless three-stage pipeline shared by Standalone and Embedded:
+///   1. Stage Composition  -> renderStage()
+///   2. Input Selection    -> handled per slice from the Stage raster
+///   3. Output Transform   -> renderScreen()/renderDisplay()
+class StageCompositor {
+public:
+    /// Tab 1 — Stage Composition canvas. `base` optionally provides a default input
+    /// (Rona default or Test Card) stretched to fill the Stage canvas under the layers.
+    Image renderStage(const StageProject& project, const SourceRuntime& sources,
+                      const Image* base = nullptr) const;
+    Image renderCanvas(const StageProject& project, const SourceRuntime& sources,
+                       const Image* base = nullptr) const {
+        return renderStage(project, sources, base);
+    }
+
+    /// Tab 2+3 — Input Selection from Stage and Output Transformation into one Screen.
+    /// `calibration=true` draws editor guides; false is the clean live output.
+    Image renderScreen(const StageProject& project, const Image& stageRaster,
+                       const ScreenDef& screen, bool calibration) const;
+    Image renderDisplay(const StageProject& project, const Image& stageRaster,
+                        const DisplayDef& display, bool calibration) const {
+        return renderScreen(project, stageRaster, display, calibration);
+    }
+
+    const CompositeStats& lastStats() const { return stats_; }
+
+private:
+    mutable CompositeStats stats_;
+};
+
+/// Generates a full-raster test card for aligning outputs/slices.
+Image makeTestCard(int width, int height);
+
+/// Applies Screen opacity/brightness/contrast/RGB adjustments in-place.
+void applyScreenAdjustments(Image& image, const ScreenAdjustments& adjustments);
+
+} // namespace rona::stage

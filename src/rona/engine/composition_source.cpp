@@ -37,6 +37,7 @@
 #include "nodes/runtime/node_graph_source.h"
 #include "rona/platform/perf_metrics.h"
 #include "rona/platform/spout_sender.h"
+#include "stage_mapping/source.h"
 #endif
 
 namespace rona::render {
@@ -4427,6 +4428,29 @@ void publishCompositionToSyphon(gs_texture_t* texture, int width, int height) {
     if (frame != 0 && frame == lastPublishedFrame) return;
     lastPublishedFrame = frame;
     platform::SpoutSender::instance().send(texture, width, height);
+
+    // Rona Stage Mapping (Advanced Display): only pay a GPU readback when the embedded
+    // dialog / project explicitly enabled the shared-memory Rona Output publisher.
+    if (stage::RonaOutputPublisher::instance().enabled()) {
+        gs_stagesurf_t* stageSurface = gs_stagesurface_create(width, height, GS_RGBA);
+        if (stageSurface) {
+            gs_stage_texture(stageSurface, texture);
+            uint8_t* data = nullptr;
+            uint32_t linesize = 0;
+            if (gs_stagesurface_map(stageSurface, &data, &linesize) && data) {
+                stage::Image image;
+                image.allocate(width, height);
+                for (int y = 0; y < height; ++y) {
+                    std::memcpy(image.rgba.data() + static_cast<size_t>(y) * width * 4,
+                                data + static_cast<size_t>(y) * linesize,
+                                static_cast<size_t>(width) * 4);
+                }
+                gs_stagesurface_unmap(stageSurface);
+                stage::RonaOutputPublisher::instance().publish(image);
+            }
+            gs_stagesurface_destroy(stageSurface);
+        }
+    }
 }
 
 void compositionRender(void* data, gs_effect_t* effect) {

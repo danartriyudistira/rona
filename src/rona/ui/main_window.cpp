@@ -157,6 +157,7 @@
 #include "rona/ui/timeline_panel.h"
 #include "rona/platform/update_installer.h"
 #include "rona/ui/output_window.h"
+#include "stage_mapping_dialog.h"
 #include "rona/ui/preferences_dialog.h"
 #include "rona/ui/preview_display.h"
 #include "rona/ui/splash_screen.h"
@@ -10768,14 +10769,19 @@ void MainWindow::showOutputsDialog() {
     }
 
     auto* hint = new QLabel(
-        QStringLiteral("Mapping (slice warp) menyusul; output saat ini adalah fullscreen "
-                       "per layar."),
+        QStringLiteral("Output penuh per layar. Untuk slice/warp/edge-blend dan output "
+                       "mapping multi-display, buka Advanced Display (Rona Stage Mapping)."),
         dialog);
     hint->setWordWrap(true);
-    ui::applyStoredStyle(hint, QStringLiteral("color:#6E6E73;font-size:10px;"));
+    ui::applyStoredStyle(hint, QStringLiteral("color:%1;font-size:10px;")
+                                       .arg(ui::token("text.muted").name()));
     layout->addWidget(hint);
 
     auto* buttons = new QHBoxLayout();
+    auto* advancedDisplay = new QPushButton(QStringLiteral("Advanced Display..."), dialog);
+    connect(advancedDisplay, &QPushButton::clicked, this,
+            &MainWindow::showStageMappingDialog);
+    buttons->addWidget(advancedDisplay);
     buttons->addStretch(1);
     auto* closeAll = new QPushButton(QStringLiteral("Close all"), dialog);
     connect(closeAll, &QPushButton::clicked, this, &MainWindow::closeAllOutputs);
@@ -10793,6 +10799,37 @@ void MainWindow::showOutputsDialog() {
         }
     });
 
+    dialog->show();
+}
+
+void MainWindow::showStageMappingDialog() {
+    if (stageMappingDialog_) {
+        stageMappingDialog_->raise();
+        stageMappingDialog_->activateWindow();
+        return;
+    }
+    core::StageMappingRef initial;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        initial = comp_.stage_mapping;
+    }
+    auto* dialog = new rona::stage::StageMappingDialog(
+        projectPath_, initial,
+        [this](const core::StageMappingRef& ref) {
+            std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+            comp_.stage_mapping = ref;
+            setStatusNotice(
+                ref.projectPath.empty()
+                    ? QStringLiteral("Stage Mapping: reference cleared")
+                    : QStringLiteral("Stage Mapping: %1%2")
+                          .arg(QString::fromStdString(ref.projectPath))
+                          .arg(ref.advancedDisplay ? QStringLiteral(" (Advanced Display)")
+                                                   : QString()),
+                4.0);
+        },
+        this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    stageMappingDialog_ = dialog;
     dialog->show();
 }
 

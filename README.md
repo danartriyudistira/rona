@@ -61,6 +61,10 @@ for uses outside its intended personal capacity.*
   custom sendiri (tersimpan di `themes.json`) di samping tema bawaan.
 - **Kontrol live:** MIDI, Dashboard, OSC/Resolume Link, MCP lokal.
 - **Output:** monitor layar penuh, multi-output, Spout2.
+- **Rona Stage Mapping (terpisah di `packages/stage-mapping`):** display management &
+  video mapping `.rsm` (canvas multi-layer, slice quad/warp/edge-blend, multi-display,
+  dummy/Spout source) berjalan standalone lewat `rona-stage-mapping.exe`, plus
+  **Advanced Display** di dialog Output. Detail: [docs/stage-mapping.md](docs/stage-mapping.md).
 - **Project `.rona`:** paket project + media, autosave, recovery, crash log.
 
 ## Kebutuhan sistem

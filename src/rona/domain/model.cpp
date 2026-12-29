@@ -597,6 +597,11 @@ void to_json(json& j, const Composition& v) {
         j["timelinePages"] = v.timeline_pages;
         j["activeTimelineId"] = v.active_timeline_id;
     }
+    if (!v.stage_mapping.projectPath.empty() || v.stage_mapping.advancedDisplay) {
+        j["stage_mapping"] = {{"project", v.stage_mapping.projectPath},
+                              {"advanced_display", v.stage_mapping.advancedDisplay},
+                              {"auto_connect", v.stage_mapping.autoConnect}};
+    }
 }
 
 void from_json(const json& j, Composition& v) {
@@ -641,6 +646,12 @@ void from_json(const json& j, Composition& v) {
     else
         v.dashboard_panel = DashboardConfig{};
     normalizeDashboardConfig(v.dashboard_panel);
+    v.stage_mapping = StageMappingRef{};
+    if (const auto it = j.find("stage_mapping"); it != j.end() && it->is_object()) {
+        v.stage_mapping.projectPath = value_or<std::string>(*it, "project", "");
+        v.stage_mapping.advancedDisplay = value_or<bool>(*it, "advanced_display", false);
+        v.stage_mapping.autoConnect = value_or<bool>(*it, "auto_connect", true);
+    }
     v.next_id = value_or<uint64_t>(j, "next_id", 1);
 
     bool hasPool = false;

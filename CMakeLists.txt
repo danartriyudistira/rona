@@ -433,12 +433,18 @@ if(RONA_WITH_3D AND (WIN32 OR APPLE))
 endif()
 target_link_libraries(rona-core PUBLIC syntetika-media-core)
 
+# --- Rona Stage Mapping (in-repo package) -------------------------------------
+# Shared headless core + standalone executable + embedded Advanced Display dialog.
+add_subdirectory(packages/stage-mapping)
+target_link_libraries(rona PRIVATE rona-stage-core rona-stage-ui rona-stage-embedded)
+
 set(RONA_TEST_SOURCES
     tests/core_model_test.cpp
     tests/audio_stretch_test.cpp
     tests/syntetika_media_test.cpp
     tests/clip_graph_test.cpp
     tests/foundation_test.cpp
+    packages/stage-mapping/tests/stage_mapping_test.cpp
 )
 if(RONA_WITH_3D AND (WIN32 OR APPLE))
     list(APPEND RONA_TEST_SOURCES tests/engine3d_test.cpp)
@@ -447,7 +453,7 @@ add_executable(rona-tests
     ${RONA_TEST_SOURCES}
     vendor/catch2/catch_amalgamated.cpp
 )
-target_link_libraries(rona-tests PRIVATE rona-core rona-audio)
+target_link_libraries(rona-tests PRIVATE rona-core rona-audio rona-stage-core)
 if(RONA_WITH_3D AND (WIN32 OR APPLE))
     target_link_libraries(rona-tests PRIVATE rona-engine3d)
     target_compile_definitions(rona-tests PRIVATE RONA_HAVE_3D=1)

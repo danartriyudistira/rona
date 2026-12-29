@@ -68,6 +68,7 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 
 [Icons]
 Name: "{group}\RONA"; Filename: "{app}\rona.exe"; WorkingDir: "{app}"
+Name: "{group}\Rona Stage Mapping"; Filename: "{app}\rona-stage-mapping.exe"; WorkingDir: "{app}"
 Name: "{group}\Uninstall RONA"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\RONA"; Filename: "{app}\rona.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
