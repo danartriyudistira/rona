@@ -360,6 +360,13 @@ downscale, audio bukan 48 kHz, atau media missing.
   - **Slim** 28 px, gutter 112 px, ruler 22 px
 - Pilihan collapse & density disimpan di `layout.ini` (`timeline/headerCollapsed`,
   `timeline/trackDensity`) dan dipulihkan saat aplikasi dibuka.
+- **Enable/disable Timeline Editor:** buka **Preferences > Features** lalu centang/hapus
+  **Enable Timeline Editor (Timeline dock, transport & MCP timeline commands)**. Saat
+  dinonaktifkan, dock Timeline & item **View > Panels > Timeline** disembunyikan, Timeline
+  transport dihentikan, dan command `timeline.*` (UI/MCP) ditolak; Session grid, layer, clip,
+  audio/video tetap berjalan. Berlaku langsung setelah Preferences ditutup tanpa restart dan
+  disimpan di `preferences.json` (`timeline.editorEnabled`). `RONA_TIMELINE_UI=0` tetap
+  menjadi override hard-hide untuk test/support.
 - **Urutan track Timeline dari bawah ke atas:** Layer 1 berada di baris paling bawah, layer
   yang lebih tinggi ditumpuk di atasnya (seperti DAW/After Effects); drop Session clip dan
   Add at Playhead tetap memetakan baris ke layer asalnya.

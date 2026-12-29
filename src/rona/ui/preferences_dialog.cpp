@@ -355,6 +355,21 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
         "Disable to keep 3D rendering inactive on low-power machines. Existing graphs with "
         "3D nodes still open safely until re-enabled."));
 
+    timelineEditor_ = new QCheckBox(
+        QStringLiteral("Enable Timeline Editor (Timeline dock, transport & MCP timeline commands)"),
+        featuresPage_);
+    timelineEditor_->setObjectName(QStringLiteral("timelineEditorCheck"));
+    timelineEditor_->setToolTip(QStringLiteral(
+        "On = Timeline panel, arm/focus and timeline.* commands are available. Off = Timeline "
+        "dock and Panels entry are hidden and timeline commands are rejected; Session grid, "
+        "layers, clips and audio/video keep working. Saved projects are unchanged."));
+    timelineEditor_->setChecked(Preferences::instance().timeline.editorEnabled);
+    featuresLayout->addWidget(timelineEditor_);
+    addFeatureNote(QStringLiteral(
+        "Disable when Timeline editing is not needed to free workspace; re-enable any time "
+        "without restarting."));
+    featuresLayout->addSpacing(6);
+
     midiDaw_ = new QCheckBox(
         QStringLiteral("Enable MIDI DAW (MIDI clips, internal instruments, VST instruments)"),
         featuresPage_);
@@ -902,6 +917,13 @@ bool PreferencesDialog::apply() {
     if (midiDaw_) {
         preferences.daw.enabled = midiDaw_->isChecked();
         rona::core::setMidiDawEnabled(preferences.daw.enabled);
+    }
+    if (timelineEditor_) {
+        const bool enabled = timelineEditor_->isChecked();
+        if (preferences.timeline.editorEnabled != enabled) {
+            preferences.timeline.editorEnabled = enabled;
+            preferences.save();
+        }
     }
     if (spoutEnabled_) {
         preferences.video.spoutEnabled = spoutEnabled_->isChecked();

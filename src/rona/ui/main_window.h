@@ -250,6 +250,9 @@ private:
     /// Locks/unlocks a layer in the TransportArbiter (Timeline-owned override and Session
     /// triggers on locked layers are rejected). UI badges refresh immediately.
     void setLayerLocked(int layer, bool locked);
+    /// Runtime toggle for Preferences > Features > Enable Timeline Editor: shows/hides the
+    /// Timeline dock + Panels action and stops/rejects Timeline transport when disabled.
+    void applyTimelineEditorEnabled(bool enabled);
     void addLayer(int insertIndex = -1);
     void duplicateLayer(int layer);
     void removeLayer(int layer);

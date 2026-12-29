@@ -955,3 +955,13 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   per revisi tema, konfigurasi `SessionController`/timeline tidak dibangun ulang tiap tick.
   Layout, tema, dan perilaku UI tidak berubah. Versi tetap 0.2.10; suite **16785 assertions
   / 229 test cases**, `ctest` 2/2, release smoke lulus; benchmark UI p95 3.86 ms (budget 5 ms).
+
+- **Feature toggle Timeline Editor (29 Des, di atas 0.2.10):** `TimelinePreferences
+  { editorEnabled = true }` di `preferences.json` (`timeline.editorEnabled`); checkbox
+  **Enable Timeline Editor (Timeline dock, transport & MCP timeline commands)** di
+  Preferences > Features; `timelineUiEnabled()` kini membaca preferensi runtime (env
+  `RONA_TIMELINE_UI=0` tetap hard-hide). `MainWindow::applyTimelineEditorEnabled()` hide/show
+  dock + `View > Panels > Timeline`, stop Timeline bila sedang jalan, tampilkan Dashboard,
+  dan `executeTimelineCommand` menolak command `timeline.*` saat nonaktif. Suite 16785
+  assertions / 229 test cases, ctest 2/2.
+

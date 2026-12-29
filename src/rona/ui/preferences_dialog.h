@@ -61,6 +61,7 @@ private:
     QLineEdit* spoutName_ = nullptr;
     QLabel* spoutStatus_ = nullptr;
     QCheckBox* enable3D_ = nullptr;
+    QCheckBox* timelineEditor_ = nullptr;
     QCheckBox* midiDaw_ = nullptr;
     QComboBox* canvasPreset_ = nullptr;
     QSpinBox* canvasWidth_ = nullptr;

@@ -188,7 +188,10 @@ bool timelineUiEnabled() {
         return value == "0" || value.compare("false", Qt::CaseInsensitive) == 0 ||
                value.compare("off", Qt::CaseInsensitive) == 0;
     }();
-    return kTimelineFeatureEnabled && !hiddenByEnv;
+    // Machine-local preference (Preferences > Features > Enable Timeline Editor); env
+    // RONA_TIMELINE_UI=0 remains a hard hide override for tests/support.
+    return kTimelineFeatureEnabled && !hiddenByEnv &&
+           Preferences::instance().timeline.editorEnabled;
 }
 
 /// Translucent top-level overlay that previews the exact dock rectangle a dragged panel
@@ -4980,7 +4983,7 @@ void MainWindow::buildUi() {
     dashboardPanel_->setEditorAvailable(true);
     dashboardDock_ =
         makePanelDock(QStringLiteral("Dashboard"), QStringLiteral("dashboardDock"), dashboardPanel_);
-    if (timelineUiEnabled()) {
+    if (kTimelineFeatureEnabled) {
         timelinePanel_ = new TimelinePanel(this);
         timelinePanel_->setObjectName(QStringLiteral("timelinePanel"));
         timelinePanel_->onScrubBegin = [this] { onTimelineScrubBegin(); };
@@ -5349,13 +5352,13 @@ void MainWindow::buildUi() {
         if (!layoutRestored_) dashboardDock_->show();
     }
     if (timelineDock_) {
-        if (!timelineDock_->isFloating() &&
+        const bool enabled = timelineUiEnabled();
+        if (enabled && !timelineDock_->isFloating() &&
             dockWidgetArea(timelineDock_) == Qt::NoDockWidgetArea) {
             addDockWidget(Qt::BottomDockWidgetArea, timelineDock_);
             if (dashboardDock_) tabifyDockWidget(dashboardDock_, timelineDock_);
         }
-        timelineDock_->show();
-        timelineDock_->raise();
+        applyTimelineEditorEnabled(enabled);
     }
     refreshTimelinePanel();
     // Docks now exist: apply the persisted MIDI DAW state (hide the MIDI Clip tab/menu item
@@ -16164,6 +16167,7 @@ void MainWindow::showBatchOptimizeDialog() {
 
 void MainWindow::openPreferences() {
     const bool before = core::midiDawEnabled();
+    const bool timelineBefore = Preferences::instance().timeline.editorEnabled;
     PreferencesDialog dialog(
         this, [this](const QString& themeId) { applyAppTheme(themeId); },
         [this](int width, int height) { setCanvasSize(width, height); },
@@ -16171,6 +16175,44 @@ void MainWindow::openPreferences() {
     dialog.exec();
     const bool after = Preferences::instance().daw.enabled;
     applyMidiDawEnabled(after, false, after != before);
+    const bool timelineAfter = Preferences::instance().timeline.editorEnabled;
+    if (timelineAfter != timelineBefore) applyTimelineEditorEnabled(timelineAfter);
+}
+
+void MainWindow::applyTimelineEditorEnabled(bool enabled) {
+    if (!timelineDock_) return;
+    QAction* toggle = timelineDock_->toggleViewAction();
+    if (!enabled) {
+        if (timelinePlayback_.playing() ||
+            !timelinePlayback_.activePlacementIds().empty()) {
+            timelineStop();
+        }
+        timelineDock_->hide();
+        if (toggle) {
+            toggle->setVisible(false);
+            toggle->setEnabled(false);
+        }
+        if (dashboardDock_) {
+            dashboardDock_->show();
+            dashboardDock_->raise();
+        }
+        setStatusNotice(QStringLiteral("Timeline Editor dinonaktifkan (Preferences > Features)"),
+                        3.0);
+        return;
+    }
+    if (!timelineDock_->isFloating() &&
+        dockWidgetArea(timelineDock_) == Qt::NoDockWidgetArea) {
+        addDockWidget(Qt::BottomDockWidgetArea, timelineDock_);
+        if (dashboardDock_) tabifyDockWidget(dashboardDock_, timelineDock_);
+    }
+    if (toggle) {
+        toggle->setVisible(true);
+        toggle->setEnabled(true);
+    }
+    timelineDock_->show();
+    timelineDock_->raise();
+    refreshTimelinePanel();
+    setStatusNotice(QStringLiteral("Timeline Editor aktif"), 2.5);
 }
 
 void MainWindow::applyMidiDawEnabled(bool enabled, bool persist, bool showNotice) {
@@ -18516,6 +18558,16 @@ void MainWindow::registerTimelineCommands() {
 
 bool MainWindow::executeTimelineCommand(const std::string& id, const std::string& paramsJson,
                                         std::string* resultJson, std::string* error) {
+    if (!timelineUiEnabled()) {
+        if (error) *error = "Timeline Editor nonaktif (Preferences > Features > Enable Timeline Editor)";
+        if (resultJson) {
+            *resultJson = core::json{{"ok", false},
+                                     {"error", *error},
+                                     {"data", core::json::object()}}
+                              .dump();
+        }
+        return false;
+    }
     core::json params = core::json::object();
     if (!paramsJson.empty()) {
         try {

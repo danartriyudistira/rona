@@ -41,6 +41,13 @@ struct DawPreferences {
     bool enabled = true;
 };
 
+/// Timeline Editor toggle: when off, the Timeline dock/menu and Timeline/MCP transport
+/// commands are disabled (Session grid, layers and clips keep working). Runtime toggle from
+/// Preferences > Features; stored in preferences.json (machine-local).
+struct TimelinePreferences {
+    bool editorEnabled = true;
+};
+
 /// RONA-as-master Resolume Link settings (machine-local, not stored in the project).
 struct ResolumePreferences {
     std::string host = "127.0.0.1";
@@ -72,6 +79,7 @@ public:
     AudioPreferences audio;
     VideoPreferences video;
     DawPreferences daw;
+    TimelinePreferences timeline;
     ResolumePreferences resolume;
 
     static std::string filePath();
