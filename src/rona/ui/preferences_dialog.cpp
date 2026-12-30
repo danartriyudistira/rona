@@ -5,11 +5,15 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
+
+#include <QStringList>
 
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QCheckBox>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -17,8 +21,10 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -29,6 +35,7 @@
 
 #include "rona/domain/platform_sources.h"
 #include "rona/platform/paths.h"
+#include "rona/platform/addon_manager.h"
 #include "rona/platform/asio_backend.h"
 #include "rona/platform/preferences.h"
 #include "rona/platform/spout_sender.h"
@@ -105,15 +112,41 @@ QString audioBackendName() {
 #endif
 }
 
+QString formatAddonSize(qint64 bytes) {
+    if (bytes <= 0) return QStringLiteral("ukuran tidak diketahui");
+    if (bytes >= 1024 * 1024)
+        return QStringLiteral("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
+    return QStringLiteral("%1 KB").arg(bytes / 1024.0, 0, 'f', 0);
+}
+
+QString addonActionStyle() {
+    return QStringLiteral(
+        "QPushButton{background:#23403C;color:#E8FFF8;border:1px solid #345A54;"
+        "border-radius:4px;padding:6px 12px;font-size:12px;font-weight:600;}"
+        "QPushButton:hover{background:#2C504A;}"
+        "QPushButton:pressed{background:#1B322F;}"
+        "QPushButton:disabled{background:#1E2022;color:#6E7276;border-color:#2A2C2E;}");
+}
+
+QString addonSecondaryStyle() {
+    return QStringLiteral(
+        "QPushButton{background:#232426;color:#C9CCCF;border:1px solid #34363A;"
+        "border-radius:4px;padding:6px 12px;font-size:12px;font-weight:600;}"
+        "QPushButton:hover{background:#2C2E31;color:#FFFFFF;}"
+        "QPushButton:pressed{background:#1B1C1E;}");
+}
+
 } // namespace
 
 PreferencesDialog::PreferencesDialog(QWidget* parent,
                                      std::function<void(const QString&)> onThemeChanged,
                                      std::function<void(int, int)> onCanvasChanged,
-                                     int canvasWidth, int canvasHeight)
+                                     int canvasWidth, int canvasHeight,
+                                     platform::AddonManager* addonManager)
     : QDialog(parent),
       onThemeChanged_(std::move(onThemeChanged)),
-      onCanvasChanged_(std::move(onCanvasChanged)) {
+      onCanvasChanged_(std::move(onCanvasChanged)),
+      addonManager_(addonManager) {
     setWindowTitle(QStringLiteral("Preferences"));
     resize(760, 600);
     setMinimumSize(640, 480);
@@ -583,6 +616,8 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     videoScroll->setWidget(videoPage_);
     tabs_->addTab(videoScroll, QStringLiteral("Video"));
 
+    buildAddonsPage();
+
     appliedCanvasWidth_ = canvasWidth_->value();
     appliedCanvasHeight_ = canvasHeight_->value();
     syncCanvasPresetFromSize();
@@ -669,6 +704,248 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
             accept();
         });
     }
+}
+
+void PreferencesDialog::buildAddonsPage() {
+    auto* addonsScroll = new QScrollArea(tabs_);
+    addonsScroll->setObjectName(QStringLiteral("addonsScroll"));
+    addonsScroll->setWidgetResizable(true);
+    addonsScroll->setFrameShape(QFrame::NoFrame);
+    addonsScroll->setStyleSheet(QStringLiteral(
+        "QScrollArea{background:transparent;border:none;}"
+        "QScrollArea > QWidget > QWidget{background:transparent;}"));
+    addonsPage_ = new QWidget(addonsScroll);
+    auto* layout = new QVBoxLayout(addonsPage_);
+    layout->setContentsMargins(12, 12, 12, 12);
+    layout->setSpacing(10);
+
+    auto* heading = new QLabel(QStringLiteral("Add-ons"), addonsPage_);
+    heading->setStyleSheet(QStringLiteral("color:#E8FFF8;font-size:14px;font-weight:600;"));
+    layout->addWidget(heading);
+
+    auto* note = new QLabel(
+        QStringLiteral("Install dan hapus add-on langsung di dalam RONA. Paket platform "
+                       "diunduh dari katalog resmi, diverifikasi SHA-256, lalu diekstrak ke "
+                       "folder pengguna RONA — tanpa installer sistem dan tanpa izin admin."),
+        addonsPage_);
+    note->setWordWrap(true);
+    note->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:11px;"));
+    layout->addWidget(note);
+
+    if (!addonManager_) {
+        auto* missing = new QLabel(QStringLiteral("Add-on Manager tidak tersedia."), addonsPage_);
+        missing->setStyleSheet(QStringLiteral("color:#FFB86B;font-size:11px;"));
+        layout->addWidget(missing);
+        layout->addStretch(1);
+        addonsScroll->setWidget(addonsPage_);
+        tabs_->addTab(addonsScroll, QStringLiteral("Add-ons"));
+        return;
+    }
+
+    addonManager_->loadCatalog();
+    const std::vector<platform::AddonManager::ViewState> views = addonManager_->entries();
+    if (views.empty()) {
+        auto* empty = new QLabel(
+            QStringLiteral("Katalog add-on kosong atau tidak dapat dimuat."), addonsPage_);
+        empty->setWordWrap(true);
+        empty->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:11px;"));
+        layout->addWidget(empty);
+    }
+
+    for (const auto& view : views) {
+        AddonRow row;
+        auto* card = new QFrame(addonsPage_);
+        card->setObjectName(QStringLiteral("addonCard"));
+        card->setStyleSheet(QStringLiteral(
+            "QFrame#addonCard{background:#1A1B1D;border:1px solid #2A2C2E;border-radius:8px;}"));
+        row.card = card;
+
+        auto* cardLayout = new QHBoxLayout(card);
+        cardLayout->setContentsMargins(14, 12, 14, 12);
+        cardLayout->setSpacing(14);
+
+        row.icon = new QLabel(view.name.left(2).toUpper(), card);
+        row.icon->setFixedSize(44, 44);
+        row.icon->setAlignment(Qt::AlignCenter);
+        row.icon->setStyleSheet(QStringLiteral(
+            "background:#23403C;border:1px solid #345A54;border-radius:8px;"
+            "color:#E8FFF8;font-size:14px;font-weight:700;"));
+        cardLayout->addWidget(row.icon, 0, Qt::AlignTop);
+
+        auto* info = new QVBoxLayout();
+        info->setSpacing(4);
+
+        row.title = new QLabel(card);
+        row.title->setStyleSheet(
+            QStringLiteral("color:#F0FFF9;font-size:14px;font-weight:600;"));
+        row.meta = new QLabel(card);
+        row.meta->setWordWrap(true);
+        row.meta->setStyleSheet(QStringLiteral("color:#9A9DA1;font-size:11px;"));
+        row.description = new QLabel(card);
+        row.description->setWordWrap(true);
+        row.description->setStyleSheet(QStringLiteral("color:#D5D8DB;font-size:12px;"));
+        row.details = new QLabel(card);
+        row.details->setWordWrap(true);
+        row.details->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:10px;"));
+        row.installedPath = new QLabel(card);
+        row.installedPath->setWordWrap(true);
+        row.installedPath->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        row.installedPath->setStyleSheet(QStringLiteral("color:#80FFD2;font-size:10px;"));
+        row.status = new QLabel(card);
+        row.status->setWordWrap(true);
+        row.status->setStyleSheet(QStringLiteral("color:#8E8E93;font-size:11px;"));
+        row.progressBar = new QProgressBar(card);
+        row.progressBar->setRange(0, 100);
+        row.progressBar->setValue(0);
+        row.progressBar->setTextVisible(false);
+        row.progressBar->setFixedHeight(6);
+        row.progressBar->setStyleSheet(QStringLiteral(
+            "QProgressBar{background:#111213;border:1px solid #2A2C2E;border-radius:3px;}"
+            "QProgressBar::chunk{background:#4FD1B5;border-radius:3px;}"));
+
+        info->addWidget(row.title);
+        info->addWidget(row.meta);
+        info->addWidget(row.description);
+        info->addWidget(row.details);
+        info->addWidget(row.installedPath);
+        info->addWidget(row.progressBar);
+        info->addWidget(row.status);
+        cardLayout->addLayout(info, 1);
+
+        auto* actions = new QVBoxLayout();
+        actions->setSpacing(6);
+        actions->setAlignment(Qt::AlignTop | Qt::AlignHCenter);
+        row.action = new QPushButton(QStringLiteral("Install"), card);
+        row.action->setFixedWidth(112);
+        row.action->setCursor(Qt::PointingHandCursor);
+        row.action->setStyleSheet(addonActionStyle());
+        row.open = new QPushButton(QStringLiteral("Open"), card);
+        row.open->setFixedWidth(112);
+        row.open->setCursor(Qt::PointingHandCursor);
+        row.open->setStyleSheet(addonSecondaryStyle());
+        row.open->hide();
+        actions->addWidget(row.action);
+        actions->addWidget(row.open);
+        cardLayout->addLayout(actions, 0);
+
+        layout->addWidget(card);
+
+        const QString id = view.id;
+        connect(row.action, &QPushButton::clicked, this, [this, id] {
+            if (!addonManager_) return;
+            const auto current = addonManager_->entry(id);
+            if (current.busy) {
+                addonManager_->cancel(id);
+            } else if (current.installed) {
+                const auto answer = QMessageBox::question(
+                    this, QStringLiteral("Uninstall Add-on"),
+                    QStringLiteral("Hapus add-on %1 dari RONA?\n\nHanya folder add-on milik RONA "
+                                   "yang dihapus; plugin VST/AU yang sudah terpasang di sistem "
+                                   "tidak ikut dihapus.")
+                        .arg(current.name),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                if (answer == QMessageBox::Yes) addonManager_->uninstall(id);
+            } else if (current.assetAvailable) {
+                addonManager_->install(id);
+            }
+        });
+        connect(row.open, &QPushButton::clicked, this, [this, id] {
+            if (addonManager_) addonManager_->openAddon(id);
+        });
+
+        addonRows_.insert(id, row);
+    }
+    layout->addStretch(1);
+    addonsScroll->setWidget(addonsPage_);
+    tabs_->addTab(addonsScroll, QStringLiteral("Add-ons"));
+
+    connect(addonManager_, &platform::AddonManager::changed, this,
+            [this](const QString&) { refreshAllAddonRows(); });
+    connect(addonManager_, &platform::AddonManager::progress, this,
+            [this](const QString& id, int percent, const QString& message) {
+                auto it = addonRows_.find(id);
+                if (it == addonRows_.end()) return;
+                it->lastMessage = message;
+                it->lastPercent = percent;
+                if (it->progressBar) it->progressBar->setValue(percent);
+                refreshAllAddonRows();
+            });
+    refreshAllAddonRows();
+}
+
+void PreferencesDialog::refreshAddonRow(const QString& id) {
+    if (!addonManager_) return;
+    auto it = addonRows_.find(id);
+    if (it == addonRows_.end()) return;
+    AddonRow& row = it.value();
+    const auto view = addonManager_->entry(id);
+
+    row.title->setText(QStringLiteral("%1  v%2").arg(view.name, view.version));
+
+    QStringList metaParts;
+    if (!view.author.isEmpty()) metaParts << QStringLiteral("oleh %1").arg(view.author);
+    if (!view.license.isEmpty()) metaParts << view.license;
+    if (!view.platform.isEmpty()) metaParts << view.platform;
+    if (view.assetAvailable) metaParts << formatAddonSize(view.assetSize);
+    row.meta->setText(metaParts.join(QStringLiteral(" · ")));
+    row.description->setText(view.description);
+
+    QString details = view.assetAvailable
+                          ? QStringLiteral("Paket: %1 (%2)")
+                                .arg(view.assetFile, formatAddonSize(view.assetSize))
+                          : QStringLiteral("Tidak ada paket untuk platform %1").arg(view.platform);
+    if (!view.homepage.isEmpty())
+        details += QStringLiteral(" · Sumber: %1").arg(view.homepage);
+    row.details->setText(details);
+
+    row.installedPath->setVisible(view.installed);
+    if (view.installed) {
+        row.installedPath->setText(
+            QStringLiteral("Terpasang di: %1").arg(QDir::toNativeSeparators(view.installedPath)));
+    }
+
+    if (!view.busy) row.lastPercent = 0;
+    row.progressBar->setVisible(view.busy);
+    if (view.busy) {
+        const int percent = std::clamp(std::max(view.progress, row.lastPercent), 0, 100);
+        row.progressBar->setValue(percent);
+    }
+
+    QString statusText;
+    QString statusColor = QStringLiteral("#8E8E93");
+    if (!view.error.isEmpty()) {
+        statusText = view.error;
+        statusColor = QStringLiteral("#FF8A8A");
+    } else if (view.busy) {
+        statusText = !view.statusText.isEmpty()
+                         ? view.statusText
+                         : (row.lastMessage.isEmpty() ? QStringLiteral("Memproses…")
+                                                      : row.lastMessage);
+        statusColor = QStringLiteral("#80FFD2");
+    } else if (view.installed) {
+        statusText = QStringLiteral("Terpasang (v%1)").arg(view.installedVersion);
+        statusColor = QStringLiteral("#80FFD2");
+    } else if (!view.assetAvailable) {
+        statusText = QStringLiteral("Tidak tersedia untuk platform %1").arg(view.platform);
+        statusColor = QStringLiteral("#FFB86B");
+    } else {
+        statusText = QStringLiteral("Belum terpasang");
+    }
+    row.status->setText(statusText);
+    row.status->setStyleSheet(QStringLiteral("color:%1;font-size:11px;").arg(statusColor));
+
+    row.action->setText(view.busy ? QStringLiteral("Cancel")
+                                  : view.installed ? QStringLiteral("Uninstall")
+                                                   : QStringLiteral("Install"));
+    const bool anotherJobRunning = addonManager_->busy() && !view.busy;
+    row.action->setEnabled(!anotherJobRunning &&
+                           (view.busy || view.installed || view.assetAvailable));
+    row.open->setVisible(view.executableFound && !view.busy);
+}
+
+void PreferencesDialog::refreshAllAddonRows() {
+    for (auto it = addonRows_.constBegin(); it != addonRows_.constEnd(); ++it)
+        refreshAddonRow(it.key());
 }
 
 void PreferencesDialog::refreshThemeCombo(const QString& selectId) {

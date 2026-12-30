@@ -426,8 +426,9 @@ Semua pengaturan fitur RONA dikumpulkan di **Preferences > Features**:
 - **Additional Features** - toggle **Enable 3D Engine** dan **Enable MIDI DAW** untuk
   menyesuaikan performa mesin.
 - **Performance & Add-ons** - area untuk sistem analisis komputer (CPU/RAM/GPU/audio) dan
-  manajemen add-on/plugin di masa depan; analyzer akan merekomendasikan fitur tambahan
-  mana yang sebaiknya aktif/nonaktif sesuai spesifikasi laptop.
+  ringkasan add-on/plugin; analyzer akan merekomendasikan fitur tambahan mana yang
+  sebaiknya aktif/nonaktif sesuai spesifikasi laptop. Manajemen add-on ada di tab
+  **Add-ons** (lihat bagian *Preferences > Add-ons — P0RT4L* di bawah).
 
 ### Custom Theme (warna tema milik pengguna)
 
@@ -442,6 +443,34 @@ Semua pengaturan fitur RONA dikumpulkan di **Preferences > Features**:
 5. Tema custom langsung muncul di dropdown Appearance dan menu **View > Theme**, tersimpan
    di `<settingsDir>/themes.json` (`%APPDATA%\Rona\themes.json` di Windows), dan tema
    bawaan tidak diubah. Pilihan tema aktif tetap disimpan di `preferences.json`.
+
+## Preferences > Add-ons — P0RT4L
+
+Tab **Add-ons** di Preferences mengelola add-on langsung di dalam RONA (tanpa installer
+sistem, tanpa `.pkg`/MSI, tanpa izin admin):
+
+- Setiap add-on tampil sebagai kartu berisi nama, versi, penulis, lisensi, deskripsi,
+  ukuran paket, platform, nama file paket, URL sumber, lokasi terpasang, progress bar,
+  dan status. Tombol aksi berada di sisi kanan kartu: **Install**, **Cancel** saat proses
+  berjalan, **Uninstall** saat terpasang, serta **Open** bila add-on punya app/executable
+  (mis. `P0RT4L.app` di macOS atau `P0RT4L.exe` di Windows).
+- **P0RT4L v3.0** (plugin hub SWTD AUDIO, lisensi MPL-2.0) adalah add-on pertama. RONA
+  otomatis memilih paket sesuai platform: `P0RT4L-3.0-Windows.zip` di Windows,
+  `P0RT4L-3.0-macOS.zip` di macOS (Universal), atau `P0RT4L-3.0-Linux.tar.gz` di Linux.
+  File `.pkg` tidak dipakai.
+- Alur **Install**: unduh ke `<cacheDir>/Addons/*.part` → verifikasi ukuran + SHA-256 →
+  ekstrak ke folder sementara → pindahkan atomik ke `<settingsDir>/addons/p0rt4l/3.0/` →
+  catat di `<settingsDir>/addons.json`. Di Windows `%APPDATA%\Rona`, di macOS
+  `~/Library/Application Support/Rona`. Selama proses, tombol berubah menjadi **Cancel**.
+- **Uninstall** menghapus hanya folder add-on milik RONA (`<settingsDir>/addons/p0rt4l/`)
+  dan entri di `addons.json`; plugin VST3/AU yang sudah dipasang P0RT4L di folder plugin
+  pengguna tidak ikut dihapus, dan RONA tidak pernah menulis ke folder sistem.
+- Setelah terpasang, klik **Open** untuk menjalankan P0RT4L. Plugin yang dipasang lewat
+  P0RT4L akan terdeteksi oleh browser VST RONA.
+- Verifikasi keamanan: checksum SHA-256 dan ukuran wajib cocok; arsip dengan path tidak
+  aman (`..`, path absolut, drive letter) ditolak sebelum ekstrak. Jika unduhan/verifikasi
+  gagal, pesan kesalahan tampil di kartu dan tidak ada file setengah terpasang yang
+  tertinggal.
 
 ## Layout: Save Layout & Reset
 

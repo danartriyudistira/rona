@@ -30,6 +30,7 @@
 #include "rona/platform/update_checker.h"
 #include "stage_mapping/source.h"
 #include "rona/platform/update_installer.h"
+#include "rona/platform/addon_manager.h"
 #include "extensions/source/source_size.h"
 #include "media/audio_pcm.h"
 #include "media/cook_job.h"
@@ -583,6 +584,65 @@ int runThemeSmoke() {
     return ok ? 0 : 1;
 }
 
+/// Add-on Manager smoke: loads the bundled catalog, installs the selected add-on
+/// (RONA_ADDON_SMOKE_ID, default p0rt4l) through download -> SHA-256 -> extract, verifies
+/// the installed folder, then uninstalls unless RONA_ADDON_SMOKE_KEEP=1. Uses file://
+/// catalogs for offline CI; the same path handles HTTPS when the catalog uses GitHub URLs.
+int runAddonSmoke(QApplication& app) {
+    Q_UNUSED(app);
+    rona::platform::AddonManager manager;
+    manager.loadCatalog();
+    const QString wanted =
+        qEnvironmentVariable("RONA_ADDON_SMOKE_ID", QStringLiteral("p0rt4l"));
+    bool found = false;
+    for (const auto& item : manager.entries())
+        if (item.id == wanted) found = true;
+    if (!found) {
+        std::printf("rona: addon smoke ok=0 id=%s error=not-in-catalog\n",
+                    wanted.toUtf8().constData());
+        std::fflush(stdout);
+        return 1;
+    }
+    QString lastMessage;
+    QObject::connect(&manager, &rona::platform::AddonManager::progress, &manager,
+                     [&](const QString&, int, const QString& message) {
+                         lastMessage = message;
+                         std::printf("rona: addon smoke progress %s\n",
+                                     message.toUtf8().constData());
+                         std::fflush(stdout);
+                     });
+    manager.install(wanted);
+    QElapsedTimer timer;
+    timer.start();
+    while (manager.entry(wanted).busy && timer.elapsed() < 180000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+    auto view = manager.entry(wanted);
+    bool ok = view.installed && view.error.isEmpty();
+    const bool executable = view.executableFound;
+    const QString installPath = view.installedPath;
+    QString error = view.error;
+    const bool keep = qEnvironmentVariableIsSet("RONA_ADDON_SMOKE_KEEP");
+    if (ok && !keep) {
+        manager.uninstall(wanted);
+        view = manager.entry(wanted);
+        if (view.installed) {
+            ok = false;
+            error = QStringLiteral("uninstall gagal");
+        } else if (QDir(installPath).exists()) {
+            ok = false;
+            error = QStringLiteral("folder add-on masih tersisa setelah uninstall");
+        }
+    }
+    std::printf("rona: addon smoke ok=%d id=%s installed=%d executable=%d kept=%d error=%s\n",
+                ok ? 1 : 0, wanted.toUtf8().constData(), view.installed ? 1 : 0,
+                executable ? 1 : 0, keep ? 1 : 0,
+                error.isEmpty() ? "" : error.toUtf8().constData());
+    if (!ok)
+        std::printf("rona: addon smoke last message=%s\n", lastMessage.toUtf8().constData());
+    std::fflush(stdout);
+    return ok ? 0 : 1;
+}
+
 /// Phase 2 in-app updater smoke: builds a fake platform package ZIP + .sha256, serves it
 /// through file:// URLs and checks download -> size/SHA-256 -> extract -> package/version
 /// verification (does not swap the real app folder/bundle).
@@ -879,6 +939,7 @@ int main(int argc, char** argv) {
     rona::ui::applyTheme(app, QString::fromStdString(rona::Preferences::instance().theme));
     if (qEnvironmentVariableIsSet("RONA_THEME_SMOKE")) return runThemeSmoke();
     if (qEnvironmentVariableIsSet("RONA_UPDATE_SMOKE")) return runUpdateSmoke(app);
+    if (qEnvironmentVariableIsSet("RONA_ADDON_SMOKE")) return runAddonSmoke(app);
     rona::platform::SpoutSender::instance().configure(
         rona::Preferences::instance().video.spoutEnabled,
         rona::Preferences::instance().video.spoutSenderName);

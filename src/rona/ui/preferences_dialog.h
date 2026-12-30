@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QDialog>
+#include <QHash>
+#include <QString>
 #include <functional>
 
 class QCheckBox;
@@ -8,26 +10,53 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QProgressBar;
 class QSpinBox;
 class QTabWidget;
 class QListWidget;
 class QWidget;
 
+namespace rona::platform {
+class AddonManager;
+}
+
 namespace rona::ui {
 
 /// Machine-local preferences. Audio configures devices; Features combines Appearance,
 /// core/additional feature toggles (3D Engine, MIDI DAW) and the future performance/plugin
-/// area in one tab; Video configures Spout/Syphon output.
+/// area in one tab; Video configures Spout/Syphon output; Add-ons manages Blender-style
+/// per-user add-on installs (download -> verify -> extract) without a system installer.
 class PreferencesDialog : public QDialog {
 public:
-    explicit PreferencesDialog(QWidget* parent = nullptr,
-                               std::function<void(const QString&)> onThemeChanged = {},
-                               std::function<void(int, int)> onCanvasChanged = {},
-                               int canvasWidth = 1920, int canvasHeight = 1080);
+    explicit PreferencesDialog(
+        QWidget* parent = nullptr,
+        std::function<void(const QString&)> onThemeChanged = {},
+        std::function<void(int, int)> onCanvasChanged = {},
+        int canvasWidth = 1920, int canvasHeight = 1080,
+        platform::AddonManager* addonManager = nullptr);
 
     void showAppearanceTab();
 
 private:
+    struct AddonRow {
+        QWidget* card = nullptr;
+        QLabel* icon = nullptr;
+        QLabel* title = nullptr;
+        QLabel* meta = nullptr;
+        QLabel* description = nullptr;
+        QLabel* details = nullptr;
+        QLabel* installedPath = nullptr;
+        QLabel* status = nullptr;
+        QProgressBar* progressBar = nullptr;
+        QPushButton* action = nullptr;
+        QPushButton* open = nullptr;
+        QString lastMessage;
+        int lastPercent = 0;
+    };
+
+    void buildAddonsPage();
+    void refreshAddonRow(const QString& id);
+    void refreshAllAddonRows();
     void refreshDevices();
     void refreshThemeCombo(const QString& selectId = {});
     void refreshLatencyEstimate();
@@ -69,6 +98,10 @@ private:
     QSpinBox* canvasWidth_ = nullptr;
     QSpinBox* canvasHeight_ = nullptr;
     QLabel* canvasInfo_ = nullptr;
+
+    platform::AddonManager* addonManager_ = nullptr;
+    QWidget* addonsPage_ = nullptr;
+    QHash<QString, AddonRow> addonRows_;
 };
 
 } // namespace rona::ui

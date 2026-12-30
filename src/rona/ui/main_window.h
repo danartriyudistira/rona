@@ -69,6 +69,7 @@ namespace rona {
 class PreviewDisplay;
 class OutputWindow;
 namespace platform {
+class AddonManager;
 class DashboardServer;
 class ResolumeLink;
 }
@@ -796,6 +797,7 @@ private:
     QAction* layerLeftAction_ = nullptr;
     QAction* layerRightAction_ = nullptr;
     platform::DashboardServer* dashboardServer_ = nullptr;
+    platform::AddonManager* addonManager_ = nullptr;
     std::unordered_map<uint64_t, float> dashboardValues_;
     struct NodeParamGraphCache {
         std::string raw;

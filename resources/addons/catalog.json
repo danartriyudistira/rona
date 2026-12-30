@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-30",
+  "addons": [
+    {
+      "id": "p0rt4l",
+      "name": "P0RT4L",
+      "version": "3.0",
+      "author": "swtdr34mz",
+      "kind": "addon-archive",
+      "description": "Plugin hub SWTD AUDIO — install, update, dan kelola plugin VST3/AU dari satu tempat.",
+      "homepage": "https://github.com/swtdr34mz-afk/P0RT4L",
+      "license": "MPL-2.0",
+      "assets": {
+        "windows-x64": {
+          "file": "P0RT4L-3.0-Windows.zip",
+          "url": "https://github.com/swtdr34mz-afk/P0RT4L/releases/download/v3.0/P0RT4L-3.0-Windows.zip",
+          "size": 3559796,
+          "sha256": "b57d900dd208df3ce398fdee294103e623cbcf8dd049d264b8438b29e3d3fd95"
+        },
+        "macos": {
+          "file": "P0RT4L-3.0-macOS.zip",
+          "url": "https://github.com/swtdr34mz-afk/P0RT4L/releases/download/v3.0/P0RT4L-3.0-macOS.zip",
+          "size": 5442125,
+          "sha256": "690ed38454cc94628aa97d2158eb44a0cf9d1cf882495a917eb50d2f636d87a5"
+        },
+        "linux-x64": {
+          "file": "P0RT4L-3.0-Linux.tar.gz",
+          "url": "https://github.com/swtdr34mz-afk/P0RT4L/releases/download/v3.0/P0RT4L-3.0-Linux.tar.gz",
+          "size": 3243989,
+          "sha256": "39e7103a4fe53a6470d24cfbb9762ee6264e3c4d20f562f9fe5668cc5fdd994f"
+        }
+      }
+    }
+  ]
+}

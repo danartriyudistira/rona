@@ -1,6 +1,10 @@
 # Arsitektur — RONA Add-on Platform
 
-Status: **desain (docs-only)** — 30 Des 2026 · target implementasi: v0.4.0
+Status: **Phase 1 terimplementasi (v0.2.10)** — 30 Des 2026 · target platform penuh: v0.4.0
+Phase 1 menghadirkan Add-on Manager dasar di **Preferences > Add-ons** dengan katalog
+bundled, verifikasi SHA-256, ekstrak per-pengguna, uninstall, dan add-on pertama
+**P0RT4L v3.0**; kontrak `addon-content`/`addon-service`/`addon-native` di bawah tetap
+menjadi target v0.4.0.
 Rujukan: `docs/roadmap-master.md`, `docs/architecture/module-system.md`,
 `docs/architecture/v1-basic-template.md`.
 
@@ -143,11 +147,54 @@ Aturan field:
   dengan peringatan.
 - Tanpa auto-install/auto-update tanpa persetujuan pengguna.
 
+**Phase 1 (v0.2.10) — katalog bundled:** `resources/addons/catalog.json` (skema
+`schemaVersion: 1`, `updatedAt`, `addons[]`) dengan `kind: "addon-archive"` dan peta
+`assets` per platform (`windows-x64`, `macos`, `linux-x64`). Tiap aset mem-pin `file`,
+`url`, `size`, dan `sha256` (rilis GitHub add-on). Parser Qt-free ada di
+`src/rona/domain/addon_catalog.{h,cpp}` dan memilih aset sesuai OS/arch host
+(`macos-arm64` → fallback `macos`, `windows-arm64` → `windows-x64`, dst.).
+
 ---
 
 ## 6. Add-on Manager (UI)
 
-Lokasi: menu **Add-ons → Add-on Manager…** (dan tombol di `Preferences → Modules`).
+Lokasi: **Preferences > Add-ons** (Phase 1 v0.2.10; menu terpisah **Add-ons → Add-on
+Manager…** dan tipe `addon-service`/`addon-native` menyusul di v0.4.0).
+
+### Phase 1 (v0.2.10) — implementasi saat ini
+
+- **UI:** tab **Add-ons** di `PreferencesDialog` menampilkan kartu tiap add-on (ikon/nama,
+  versi, penulis, lisensi, deskripsi, ukuran, platform, nama paket, sumber, path
+  terpasang) dengan tombol aksi lebar tetap di sisi kanan: **Install** → **Cancel** saat
+  proses → **Uninstall** saat terpasang, plus **Open** bila executable/app terdeteksi.
+  Progress bar + baris status memperlihatkan tahap `Menyiapkan unduhan…` → `Mengunduh…` →
+  `Memverifikasi paket…` → `Mengekstrak paket…` → `Terpasang`, atau pesan kesalahan.
+- **Manager:** `src/rona/platform/addon_manager.{h,cpp}` (`AddonManager`, QObject).
+  Unduhan HTTP(S) asinkron via `QNetworkAccessManager` ke
+  `<cacheDir>/Addons/<file>.part`; katalog `file://` didukung untuk katalog offline/test.
+  Satu job aktif; **Cancel** menghentikan unduhan dan membersihkan file sementara/staging.
+- **Verifikasi & ekstrak:** ukuran + SHA-256 wajib cocok; daftar entri ZIP divalidasi
+  dengan `miniz` (termasuk direktori) dan TAR.GZ dengan `tar -tzf`; path absolut,
+  `..`, drive letter, karakter ilegal, dan nama reserved Windows ditolak. Ekstrak ke
+  `<settingsDir>/addons/.staging-<id>-<pid>` lalu rename atomik ke
+  `<settingsDir>/addons/<id>/<version>/`; arsip sementara dihapus setelah selesai/gagal.
+  Di macOS `com.apple.quarantine` dibersihkan dari hasil ekstrak.
+- **State & uninstall:** `<settingsDir>/addons.json` (`schemaVersion`, `addons.<id>`:
+  `version`, `directory`, `executable`, `installedAt`, `source`, `hash`, `enabled`) ditulis
+  via `QSaveFile`. Uninstall hanya menghapus `<settingsDir>/addons/<id>/` + entri state;
+  tidak menyentuh folder sistem, plugin VST3/AU, atau data pengguna lain. Path state
+  divalidasi ulang saat dimuat agar tidak bisa keluar dari folder add-on.
+- **Add-on pertama — P0RT4L v3.0** (MPL-2.0, plugin hub SWTD AUDIO): tiga aset platform
+  (Windows ZIP, macOS ZIP, Linux TAR.GZ; `.pkg` tidak dipakai). Tombol **Open** menjalankan
+  app/executable hasil ekstrak; plugin VST3/AU yang dipasang P0RT4L kemudian terdeteksi
+  oleh `VstPluginManager` yang sudah ada.
+- **Tanpa installer sistem:** tidak ada `.pkg`/MSI, tidak ada prompt admin/UAC, tidak ada
+  penulisan ke folder aplikasi atau folder sistem.
+- **Test:** `tests/addon_manager_test.cpp` (parse katalog + pemilihan aset platform,
+  katalog bundled, install/uninstall ZIP lokal, checksum salah, zip-slip, cancel) dan
+  smoke `RONA_ADDON_SMOKE=1` (unduh → verifikasi → ekstrak → uninstall).
+
+### Target v0.4.0 (belum diimplementasikan)
 
 1. **Jelajahi**: daftar dari katalog (filter: jenis, platform, trust, terpasang);
    kartu: nama, ringkasan, versi, kompatibilitas RONA, platform, ukuran, lisensi, repo,
