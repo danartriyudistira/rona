@@ -42,6 +42,7 @@ void Preferences::load() {
     video = {};
     daw = {};
     timeline = {};
+    nodeEditor = {};
     resolume = {};
     version = kPreferencesVersion;
 
@@ -111,6 +112,11 @@ void Preferences::load() {
                 enabled != it->end() && enabled->is_boolean())
                 timeline.editorEnabled = enabled->get<bool>();
         }
+        if (const auto it = root.find("nodeEditor"); it != root.end() && it->is_object()) {
+            if (const auto enabled = it->find("enabled");
+                enabled != it->end() && enabled->is_boolean())
+                nodeEditor.enabled = enabled->get<bool>();
+        }
         if (const auto it = root.find("resolume"); it != root.end() && it->is_object()) {
             if (const std::string savedHost = jsonString(*it, "host"); !savedHost.empty())
                 resolume.host = savedHost;
@@ -179,6 +185,9 @@ bool Preferences::save() const {
     nlohmann::json timelineJson = nlohmann::json::object();
     timelineJson["editorEnabled"] = timeline.editorEnabled;
     root["timeline"] = std::move(timelineJson);
+    nlohmann::json nodeEditorJson = nlohmann::json::object();
+    nodeEditorJson["enabled"] = nodeEditor.enabled;
+    root["nodeEditor"] = std::move(nodeEditorJson);
     nlohmann::json resolumeJson = nlohmann::json::object();
     resolumeJson["host"] = resolume.host.empty() ? std::string("127.0.0.1") : resolume.host;
     resolumeJson["oscPort"] = std::clamp(resolume.oscPort, 1, 65535);

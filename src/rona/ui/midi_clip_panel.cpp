@@ -3014,6 +3014,14 @@ void MidiClipPanel::rebuildMidiOutCombo() {
     }
 }
 
+void MidiClipPanel::setNodeEditorEnabled(bool enabled) {
+    nodeEditorEnabled_ = enabled;
+    if (!enabled) {
+        if (nodeEditorBtn_) nodeEditorBtn_->setVisible(false);
+        if (routeNodeBtn_) routeNodeBtn_->setVisible(false);
+    }
+}
+
 void MidiClipPanel::setContext(const Context& nextCtx) {
     const bool clipChanged = (ctx_.clipId != nextCtx.clipId || ctx_.hasClip != nextCtx.hasClip);
     const bool midiChanged = (ctx_.midi != nextCtx.midi);
@@ -3386,7 +3394,7 @@ void MidiClipPanel::syncControlsFromData() {
 
     vstGuiBtn_->setVisible(ctx_.layerInstrument.kind == "vst" &&
                            !ctx_.layerInstrument.plugin_path.empty());
-    nodeEditorBtn_->setVisible(ctx_.hasClip &&
+    nodeEditorBtn_->setVisible(nodeEditorEnabled_ && ctx_.hasClip &&
                                (ctx_.isNodeGraphClip || ctx_.hasClipGraph));
     createClipBtn_->setVisible(!ctx_.hasClip && ctx_.layerIndex >= 0 && ctx_.columnIndex >= 0);
     visualMenuBtn_->setVisible(ctx_.hasClip);
@@ -3399,7 +3407,8 @@ void MidiClipPanel::syncControlsFromData() {
                                ? QStringLiteral("Active")
                                : QString::fromStdString(ctx_.visualLabel).left(14)));
     }
-    routeNodeBtn_->setVisible(ctx_.hasClip && ctx_.isNodeGraphClip && !ctx_.nodeGraphHasMidiIn);
+    routeNodeBtn_->setVisible(nodeEditorEnabled_ && ctx_.hasClip && ctx_.isNodeGraphClip &&
+                              !ctx_.nodeGraphHasMidiIn);
     if (instrumentRouteLabel_) {
         if (ctx_.hasClip && ctx_.hasClipInstrument) {
             instrumentRouteLabel_->setText(

@@ -196,6 +196,11 @@ bool timelineUiEnabled() {
            Preferences::instance().timeline.editorEnabled;
 }
 
+bool nodeEditorUiEnabled() {
+    // Machine-local preference (Preferences > Features > Enable Node Editor).
+    return Preferences::instance().nodeEditor.enabled;
+}
+
 /// Translucent top-level overlay that previews the exact dock rectangle a dragged panel
 /// will occupy. A top-level window is used (instead of a child QRubberBand) because native
 /// libobs monitor views are separate NSViews and would otherwise cover an in-window child.
@@ -4658,6 +4663,7 @@ void MainWindow::buildUi() {
     clipDock_ = makePanelDock(QStringLiteral("Clip"), QStringLiteral("clipDock"), clipPage);
 
     midiClipPanel_ = new MidiClipPanel(this);
+    midiClipPanel_->setNodeEditorEnabled(nodeEditorUiEnabled());
     midiClipPanel_->onCreateMidiClip = [this](int layer, int col,
                                               const core::MidiClipData& initData,
                                               const std::string& suggestedInst) {
@@ -9313,17 +9319,19 @@ void MainWindow::showClipMenu(int layer, int column, const QPoint& globalPos) {
                      "rona_nodes");
             }
         }
-        if (isNodes) {
+        if (isNodes && nodeEditorUiEnabled()) {
             QAction* openNodesAct = menu.addAction(QStringLiteral("Open Node Editor..."));
             connect(openNodesAct, &QAction::triggered, this,
                     [this, layer, column] { openNodeEditor(layer, column); });
         }
     }
     if (hasClipGraph || supportsNodeGraph) {
-        QAction* editNodesAct = menu.addAction(QStringLiteral("Edit Nodes..."));
-        connect(editNodesAct, &QAction::triggered, this,
-                [this, layer, column] { openNodeEditor(layer, column); });
-    } else if (canConvertToNode) {
+        if (nodeEditorUiEnabled()) {
+            QAction* editNodesAct = menu.addAction(QStringLiteral("Edit Nodes..."));
+            connect(editNodesAct, &QAction::triggered, this,
+                    [this, layer, column] { openNodeEditor(layer, column); });
+        }
+    } else if (canConvertToNode && nodeEditorUiEnabled()) {
         QAction* convertAct = menu.addAction(QStringLiteral("Convert to Node"));
         convertAct->setToolTip(
             QStringLiteral("Convert this media clip into an editable node-composition clip"));
@@ -16268,6 +16276,7 @@ void MainWindow::showBatchOptimizeDialog() {
 void MainWindow::openPreferences() {
     const bool before = core::midiDawEnabled();
     const bool timelineBefore = Preferences::instance().timeline.editorEnabled;
+    const bool nodeEditorBefore = Preferences::instance().nodeEditor.enabled;
     PreferencesDialog dialog(
         this, [this](const QString& themeId) { applyAppTheme(themeId); },
         [this](int width, int height) { setCanvasSize(width, height); },
@@ -16277,6 +16286,20 @@ void MainWindow::openPreferences() {
     applyMidiDawEnabled(after, false, after != before);
     const bool timelineAfter = Preferences::instance().timeline.editorEnabled;
     if (timelineAfter != timelineBefore) applyTimelineEditorEnabled(timelineAfter);
+    const bool nodeEditorAfter = Preferences::instance().nodeEditor.enabled;
+    if (nodeEditorAfter != nodeEditorBefore) applyNodeEditorEnabled(nodeEditorAfter);
+}
+
+void MainWindow::applyNodeEditorEnabled(bool enabled) {
+    if (!enabled) closeNodeEditor();
+    if (midiClipPanel_) {
+        midiClipPanel_->setNodeEditorEnabled(enabled);
+        refreshMidiClipPanel();
+    }
+    rebuildInspector();
+    setStatusNotice(enabled ? QStringLiteral("Node Editor aktif")
+                            : QStringLiteral("Node Editor dinonaktifkan (Preferences > Features)"),
+                    3.0);
 }
 
 void MainWindow::applyTimelineEditorEnabled(bool enabled) {
@@ -19065,6 +19088,11 @@ bool MainWindow::applyClipGraphEdit(uint64_t clipId, const core::NodeGraph& chan
 }
 
 void MainWindow::openNodeEditor(int layer, int column) {
+    if (!nodeEditorUiEnabled()) {
+        setStatusNotice(QStringLiteral("Node Editor dinonaktifkan (Preferences > Features)"),
+                        3.0);
+        return;
+    }
     core::NodeGraph graph;
     uint64_t clipId = 0;
     int outputWidth = 1280;
@@ -23025,7 +23053,7 @@ void MainWindow::rebuildInspector() {
                 paramSection->deleteLater();
             }
         }
-        if (clip.clip_graph) {
+        if (clip.clip_graph && nodeEditorUiEnabled()) {
             auto* editNodes = new QPushButton(QStringLiteral("Edit Nodes..."), clipBody_);
             editNodes->setToolTip(
                 QStringLiteral("Open this clip's node-composition graph in the Node Editor"));
@@ -23888,10 +23916,12 @@ void MainWindow::rebuildInspector() {
         addNote(src, QStringLiteral(
                         "Node graph source. Edit the graph to build visuals and sound; the "
                         "result is mixed through the layer like any other clip."));
-        auto* edit = new QPushButton(QStringLiteral("Edit Nodes..."), clipBody_);
-        connect(edit, &QPushButton::clicked, this,
-                [this, layer, column] { openNodeEditor(layer, column); });
-        addRow(src, QStringLiteral("Graph"), edit);
+        if (nodeEditorUiEnabled()) {
+            auto* edit = new QPushButton(QStringLiteral("Edit Nodes..."), clipBody_);
+            connect(edit, &QPushButton::clicked, this,
+                    [this, layer, column] { openNodeEditor(layer, column); });
+            addRow(src, QStringLiteral("Graph"), edit);
+        }
         auto* cameraViewButton = new QPushButton(QStringLiteral("Open Camera View..."),
                                                  clipBody_);
         cameraViewButton->setObjectName(QStringLiteral("openCameraViewButton"));
@@ -23970,14 +24000,16 @@ void MainWindow::rebuildInspector() {
         addNote(src, QStringLiteral(
             "Node-composition clip. Pin parameters with the checkbox in the Node Editor "
             "to show their sliders in Parameters."));
-        auto* edit = new QPushButton(QStringLiteral("Edit Nodes..."), clipBody_);
-        ui::applyStoredStyle(edit, QStringLiteral(
-            "QPushButton{background:#132320;border:1px solid #80FFD2;border-radius:4px;"
-            "color:#80FFD2;font-weight:600;padding:5px;}"
-            "QPushButton:hover{background:#17302B;}"));
-        connect(edit, &QPushButton::clicked, this,
-                [this, layer, column] { openNodeEditor(layer, column); });
-        src->addWidget(edit);
+        if (nodeEditorUiEnabled()) {
+            auto* edit = new QPushButton(QStringLiteral("Edit Nodes..."), clipBody_);
+            ui::applyStoredStyle(edit, QStringLiteral(
+                "QPushButton{background:#132320;border:1px solid #80FFD2;border-radius:4px;"
+                "color:#80FFD2;font-weight:600;padding:5px;}"
+                "QPushButton:hover{background:#17302B;}"));
+            connect(edit, &QPushButton::clicked, this,
+                    [this, layer, column] { openNodeEditor(layer, column); });
+            src->addWidget(edit);
+        }
         auto* cameraViewButton = new QPushButton(QStringLiteral("Open Camera View..."),
                                                  clipBody_);
         cameraViewButton->setObjectName(QStringLiteral("openCameraViewButton"));
@@ -26677,7 +26709,7 @@ void MainWindow::showAttachVisualMenu(int layer, int column, const QPoint& globa
         rebuildInspector();
     });
 
-    if (isNodes) {
+    if (isNodes && nodeEditorUiEnabled()) {
         menu.addSeparator();
         QAction* editNodesAct = menu.addAction(QStringLiteral("Customize Visual in Node Editor..."));
         connect(editNodesAct, &QAction::triggered, this, [this, layer, column] {

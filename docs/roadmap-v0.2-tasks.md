@@ -1066,3 +1066,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   aman, framework macOS (IOKit/CoreFoundation) ditautkan ke `rona-obs-host`. Suite
   **17176 assertions / 266 test cases**, `ctest` 2/2, release smoke lulus, gpu-selftest
   lulus.
+
+- **Toggle Enable/Disable Node Editor (30 Des, di atas 0.2.10):** preferensi baru
+  `nodeEditor.enabled` (default true, `preferences.json`) + checkbox **Enable Node Editor
+  (node graph authoring)** di Preferences > Features. Saat nonaktif: window Node Editor
+  ditutup, `openNodeEditor()` ditolak dengan status notice, aksi Open/Edit Nodes, Convert
+  to Node, Customize Visual in Node Editor, tombol Edit Nodes di Clip panel, serta tombol
+  Node Editor / + MIDI In di MIDI Clip panel disembunyikan. Runtime ClipGraph/node clip
+  tetap render & play dan project tidak berubah. Berlaku tanpa restart. Suite & `ctest`
+  2/2, release smoke lulus.

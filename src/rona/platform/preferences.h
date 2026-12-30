@@ -50,6 +50,13 @@ struct TimelinePreferences {
     bool editorEnabled = true;
 };
 
+/// Node Editor toggle: when off, the Node Editor window and its authoring entry points
+/// (Open/Edit Nodes, Convert to Node, Node Editor buttons) are disabled. Runtime ClipGraph
+/// rendering for media/MIDI clips keeps working from saved projects. Stored machine-local.
+struct NodeEditorPreferences {
+    bool enabled = true;
+};
+
 /// RONA-as-master Resolume Link settings (machine-local, not stored in the project).
 struct ResolumePreferences {
     std::string host = "127.0.0.1";
@@ -82,6 +89,7 @@ public:
     VideoPreferences video;
     DawPreferences daw;
     TimelinePreferences timeline;
+    NodeEditorPreferences nodeEditor;
     ResolumePreferences resolume;
 
     static std::string filePath();

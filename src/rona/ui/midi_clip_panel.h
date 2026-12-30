@@ -67,6 +67,9 @@ public:
 
     /// Syncs the panel with the currently selected grid cell & layer track.
     void setContext(const Context& ctx);
+    /// Preferences > Features > Enable Node Editor: hides Node Editor / graph-authoring
+    /// buttons without changing saved clips or their runtime ClipGraph playback.
+    void setNodeEditorEnabled(bool enabled);
 
     /// Updates the moving live playhead beat position [0..length_beats).
     void setPlayheadBeat(double beat, bool playing);
@@ -130,6 +133,7 @@ private:
     void releaseAllComputerKeys();
 
     Context ctx_;
+    bool nodeEditorEnabled_ = true;
     bool syncingUi_ = false;
     bool recordArmed_ = false;
     bool computerKeysEnabled_ = false;

@@ -371,6 +371,20 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
         "without restarting."));
     featuresLayout->addSpacing(6);
 
+    nodeEditor_ = new QCheckBox(
+        QStringLiteral("Enable Node Editor (node graph authoring)"), featuresPage_);
+    nodeEditor_->setObjectName(QStringLiteral("nodeEditorCheck"));
+    nodeEditor_->setToolTip(QStringLiteral(
+        "On = Open/Edit Nodes menu actions, double-click node clips and Node Editor buttons "
+        "work. Off = open Node Editor windows are closed and authoring entry points are "
+        "hidden; existing node/ClipGraph clips keep rendering and playing."));
+    nodeEditor_->setChecked(Preferences::instance().nodeEditor.enabled);
+    featuresLayout->addWidget(nodeEditor_);
+    addFeatureNote(QStringLiteral(
+        "Disable when node graph authoring is not needed; saved node-composition clips keep "
+        "rendering normally. Re-enable any time without restarting."));
+    featuresLayout->addSpacing(6);
+
     midiDaw_ = new QCheckBox(
         QStringLiteral("Enable MIDI DAW (MIDI clips, internal instruments, VST instruments)"),
         featuresPage_);
@@ -963,6 +977,13 @@ bool PreferencesDialog::apply() {
         const bool enabled = timelineEditor_->isChecked();
         if (preferences.timeline.editorEnabled != enabled) {
             preferences.timeline.editorEnabled = enabled;
+            preferences.save();
+        }
+    }
+    if (nodeEditor_) {
+        const bool enabled = nodeEditor_->isChecked();
+        if (preferences.nodeEditor.enabled != enabled) {
+            preferences.nodeEditor.enabled = enabled;
             preferences.save();
         }
     }

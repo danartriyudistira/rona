@@ -423,8 +423,8 @@ Semua pengaturan fitur RONA dikumpulkan di **Preferences > Features**:
   tema custom Anda).
 - **Core Foundation - always on** - Audio & Video Mixer dan Visual Effects adalah fondasi
   dasar RONA dan tidak bisa dinonaktifkan.
-- **Additional Features** - toggle **Enable 3D Engine** dan **Enable MIDI DAW** untuk
-  menyesuaikan performa mesin.
+- **Additional Features** - toggle **Enable 3D Engine**, **Enable Timeline Editor**,
+  **Enable Node Editor**, dan **Enable MIDI DAW** untuk menyesuaikan performa mesin.
 - **Performance & Add-ons** - area untuk sistem analisis komputer (CPU/RAM/GPU/audio) dan
   manajemen add-on/plugin di masa depan; analyzer akan merekomendasikan fitur tambahan
   mana yang sebaiknya aktif/nonaktif sesuai spesifikasi laptop.
@@ -477,6 +477,25 @@ mematikan video, audio FX, atau 3D Engine:
 - Saat nonaktif, item **MIDI Clip** juga disembunyikan dari **View > Panels**; saat aktif,
   panel **MIDI Clip** selalu dikembalikan ke grup tab panel kiri (Composition / Layer /
   Clip / Audio Clip), tidak lagi terlepas sebagai floating window dari layout lama.
+
+## Enable / Disable Node Editor
+
+Node Editor (authoring graph) bisa dinonaktifkan tanpa mengganggu pemutaran clip:
+
+- Buka **Preferences > Features** lalu centang/hapus **Enable Node Editor (node graph
+  authoring)**.
+- Saat **nonaktif**:
+  - window Node Editor yang sedang terbuka ditutup;
+  - aksi **Open Node Editor...**, **Edit Nodes...**, **Convert to Node**, dan
+    **Customize Visual in Node Editor...** disembunyikan dari context menu;
+  - tombol **Edit Nodes...** di Clip panel serta tombol **Node Editor** dan
+    **+ MIDI In** di MIDI Clip panel disembunyikan;
+  - double-click clip Nodes/ClipGraph dan percobaan membuka Node Editor ditolak dengan
+    status "Node Editor dinonaktifkan";
+  - clip node/ClipGraph yang sudah ada tetap dirender dan diputar normal (runtime
+    ClipGraph tidak dihapus/diubah), dan project `.rona` tidak dimodifikasi.
+- Preferensi disimpan di `preferences.json` (`nodeEditor.enabled`), berlaku langsung tanpa
+  restart, dan mengaktifkan kembali memulihkan semua entry point Node Editor.
 
 ## Timeline (disembunyikan sementara)
 

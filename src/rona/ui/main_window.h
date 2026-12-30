@@ -256,6 +256,9 @@ private:
     /// Runtime toggle for Preferences > Features > Enable Timeline Editor: shows/hides the
     /// Timeline dock + Panels action and stops/rejects Timeline transport when disabled.
     void applyTimelineEditorEnabled(bool enabled);
+    /// Runtime toggle for Preferences > Features > Enable Node Editor: closes/rejects the
+    /// Node Editor window and hides editor entry points; runtime ClipGraph playback stays.
+    void applyNodeEditorEnabled(bool enabled);
     void addLayer(int insertIndex = -1);
     void duplicateLayer(int layer);
     void removeLayer(int layer);
