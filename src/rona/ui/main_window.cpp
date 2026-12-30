@@ -156,6 +156,7 @@
 #include "nodes/editor/node_editor_window.h"
 #include "rona/ui/timeline_panel.h"
 #include "rona/platform/update_installer.h"
+#include "rona/platform/addon_manager.h"
 #include "rona/ui/output_window.h"
 #include "stage_mapping/source.h"
 #include "stage_mapping_dialog.h"
@@ -5035,6 +5036,8 @@ void MainWindow::buildUi() {
         timelineDock_ = makePanelDock(QStringLiteral("Timeline"),
                                       QStringLiteral("timelineDock"), timelinePanel_);
     }
+    addonManager_ = new platform::AddonManager(this);
+    addonManager_->loadCatalog();
     dashboardServer_ = new platform::DashboardServer(this);
     dashboardServer_->setStateProvider([this] { return dashboardEditorState(); });
     dashboardServer_->setApplyHandler(
@@ -16280,7 +16283,7 @@ void MainWindow::openPreferences() {
     PreferencesDialog dialog(
         this, [this](const QString& themeId) { applyAppTheme(themeId); },
         [this](int width, int height) { setCanvasSize(width, height); },
-        static_cast<int>(comp_.width), static_cast<int>(comp_.height));
+        static_cast<int>(comp_.width), static_cast<int>(comp_.height), addonManager_);
     dialog.exec();
     const bool after = Preferences::instance().daw.enabled;
     applyMidiDawEnabled(after, false, after != before);

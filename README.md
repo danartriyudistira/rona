@@ -59,6 +59,10 @@ for uses outside its intended personal capacity.*
 - **Layout & tema:** **View > Save Layout** (`Ctrl+Alt+L`) untuk menyimpan workspace;
   **Preferences > Features > Appearance > Customize Theme** untuk membuat tema warna
   custom sendiri (tersimpan di `themes.json`) di samping tema bawaan.
+- **Add-ons:** **Preferences > Add-ons** untuk install/uninstall add-on langsung di dalam
+  RONA (tanpa installer sistem/admin) — mulai dengan **P0RT4L v3.0** (plugin hub SWTD
+  AUDIO, MPL-2.0): unduh otomatis paket platform (Windows/macOS/Linux), verifikasi
+  SHA-256, ekstrak ke folder pengguna RONA, lalu tombol **Open**.
 - **Kontrol live:** MIDI, Dashboard, OSC/Resolume Link, MCP lokal.
 - **Output:** monitor layar penuh, multi-output, Spout2.
 - **Rona Stage Mapping (terpisah di `packages/stage-mapping`):** display management &
@@ -165,6 +169,7 @@ Roadmap rilis lengkap: [docs/roadmap-master.md](docs/roadmap-master.md).
   pemula; Timeline P4 + published panel; gate G1–G7 + 3D P0.
 - **v0.4.0 — Add-on Platform 1.0** *(pre-release)*: SDK add-on (`content`/`service`/
   `native`), Add-on Manager + katalog, add-on pertama (Three.js, VST pack, content).
+  Phase 1 sudah tersedia di v0.2.10: **Preferences > Add-ons** dengan P0RT4L v3.0.
 - **v0.5.0 — Ekosistem & RC** *(pre-release)*: hardening, signing, API stabil, RC.
 - **v1.0.0 — Rilis Resmi RONA** (stable): Basic VJ default + add-on platform terbukti +
   installer signed + format/API 1.0.

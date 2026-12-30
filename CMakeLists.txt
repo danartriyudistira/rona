@@ -212,6 +212,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/rona/platform/update_checker.h
     src/rona/platform/update_installer.cpp
     src/rona/platform/update_installer.h
+    src/rona/platform/addon_manager.cpp
+    src/rona/platform/addon_manager.h
     src/rona/platform/vst_host.cpp
     src/rona/platform/vst_host.h
     src/rona/engine/mix_state.h
@@ -434,6 +436,7 @@ add_library(rona-core STATIC
     src/rona/domain/cook.cpp
     src/rona/domain/session_controller.cpp
     src/rona/platform/atomic_file.cpp
+    src/rona/domain/addon_catalog.cpp
     src/rona/project/project.cpp
     src/rona/domain/transform.cpp
     vendor/miniz/miniz.c
@@ -458,22 +461,31 @@ set(RONA_TEST_SOURCES
     tests/audio_stretch_test.cpp
     tests/syntetika_media_test.cpp
     tests/clip_graph_test.cpp
+    tests/addon_manager_test.cpp
     tests/foundation_test.cpp
     packages/stage-mapping/tests/stage_mapping_test.cpp
 )
 if(RONA_WITH_3D AND (WIN32 OR APPLE))
     list(APPEND RONA_TEST_SOURCES tests/engine3d_test.cpp)
 endif()
+set(RONA_ADDON_TEST_SOURCES
+    src/rona/platform/addon_manager.cpp
+    src/rona/platform/addon_manager.h
+    src/rona/platform/paths.cpp
+)
 add_executable(rona-tests
     ${RONA_TEST_SOURCES}
+    ${RONA_ADDON_TEST_SOURCES}
     vendor/catch2/catch_amalgamated.cpp
 )
-target_link_libraries(rona-tests PRIVATE rona-core rona-audio rona-stage-core)
+target_link_libraries(rona-tests PRIVATE rona-core rona-audio rona-stage-core
+    Qt6::Core Qt6::Network Qt6::Gui)
 if(RONA_WITH_3D AND (WIN32 OR APPLE))
     target_link_libraries(rona-tests PRIVATE rona-engine3d)
     target_compile_definitions(rona-tests PRIVATE RONA_HAVE_3D=1)
 endif()
 target_include_directories(rona-tests PRIVATE vendor/catch2 tests)
+target_compile_definitions(rona-tests PRIVATE RONA_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 # Headless micro-benchmark for module load analysis (see docs/performance.md).
 add_executable(rona-bench benchmarks/rona_bench.cpp)
