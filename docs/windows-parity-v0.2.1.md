@@ -114,7 +114,7 @@ Perubahan bersama yang belum ada di build Windows rilis lama:
 | MIDI DAW toggle, Freeze/Cook audio, Batch Optimize Media | ✅ (sync `f63f96f`/`14c0c30`) | ✅ mulai `f63f96f`/`14c0c30` (perlu rebuild) | rebuild dengan fix terbaru |
 | Custom theme + Save Layout | ✅ (`63a3f56`) | ✅ kode sama, perlu rebuild | rebuild |
 | UI anti-terpotong Preferences | ✅ (`4671f97`,`8698740`) | perlu verifikasi DPI | visual check |
-| Add-on Manager Phase 1 (**Preferences > Add-ons**, P0RT4L v3.0, SHA-256, ZIP/TAR.GZ, uninstall) | ✅ kode + test + smoke `RONA_ADDON_SMOKE=1` | ✅ kode sama di `main` (paket `P0RT4L-3.0-Windows.zip`), perlu rebuild + verifikasi | rebuild dengan `main` terbaru |
+| Add-on Manager Phase 1 (**Preferences > Add-ons**, P0RT4L v3.1, SHA-256, ZIP/TAR.GZ, uninstall, ZIP lokal, Source Grid) | ✅ kode + test + smoke `RONA_ADDON_SMOKE=1` | ✅ kode sama di `main` (paket `P0RT4L-3.1-Windows.zip`), perlu rebuild + verifikasi | rebuild dengan `main` terbaru |
 | v0.2.1 M2 core (`SongClock`,`TimelinePlayer`) + M3 dock Timeline | ✅ core + panel (UI Timeline **disembunyikan via `kTimelineFeatureEnabled=false`** di `main_window.cpp`; M1/M2 tetap utuh) | ❌ | synced; jangan tampilkan panel sebelum flag dibuka |
 | In-app updater | ✅ macOS (`v0.2.2`) | ✅ kode Windows di `main` (download/verifikasi/ekstrak/versi + helper swap/rollback) | build & upload paket ZIP Windows |
 

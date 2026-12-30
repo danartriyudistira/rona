@@ -92,7 +92,7 @@ signals:
 private:
     struct StateEntry {
         std::string version;
-        std::string directory;  ///< relative to addonsRoot (e.g. "p0rt4l/3.0")
+        std::string directory;  ///< relative to addonsRoot (e.g. "p0rt4l/3.1")
         std::string executable; ///< relative to the version directory (optional)
         std::string installedAt;
         std::string source;

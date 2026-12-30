@@ -221,12 +221,15 @@ TEST_CASE("Bundled add-on catalog pins platform assets for P0RT4L") {
     for (const auto& entry : catalog.addons)
         if (entry.id == "p0rt4l") p0rt4l = &entry;
     REQUIRE(p0rt4l != nullptr);
-    CHECK(p0rt4l->version == "3.0");
+    CHECK(p0rt4l->version == "3.1");
     CHECK(p0rt4l->license == "MPL-2.0");
     CHECK(p0rt4l->assets.size() == 3);
-    CHECK(p0rt4l->assets.at("windows-x64").file == "P0RT4L-3.0-Windows.zip");
-    CHECK(p0rt4l->assets.at("macos").file == "P0RT4L-3.0-macOS.zip");
-    CHECK(p0rt4l->assets.at("linux-x64").file == "P0RT4L-3.0-Linux.tar.gz");
+    CHECK(p0rt4l->assets.at("windows-x64").file == "P0RT4L-3.1-Windows.zip");
+    CHECK(p0rt4l->assets.at("macos").file == "P0RT4L-3.1-macOS.zip");
+    CHECK(p0rt4l->assets.at("linux-x64").file == "P0RT4L-3.1-Linux.tar.gz");
+    CHECK(p0rt4l->assets.at("windows-x64").size == 3560192);
+    CHECK(p0rt4l->assets.at("macos").size == 5442448);
+    CHECK(p0rt4l->assets.at("linux-x64").size == 3242317);
     for (const auto& [platform, asset] : p0rt4l->assets) {
         CHECK(asset.size > 1000000);
         CHECK(asset.sha256.size() == 64);

@@ -58,7 +58,7 @@ addon_root="$TMP/addon-src"
 mkdir -p "$addon_root/P0RT4L.app/Contents/MacOS"
 printf '#!/bin/sh\nexit 0\n' > "$addon_root/P0RT4L.app/Contents/MacOS/P0RT4L"
 chmod +x "$addon_root/P0RT4L.app/Contents/MacOS/P0RT4L"
-addon_zip="$TMP/P0RT4L-3.0-macOS.zip"
+addon_zip="$TMP/P0RT4L-3.1-macOS.zip"
 (cd "$addon_root" && /usr/bin/ditto -c -k --keepParent P0RT4L.app "$addon_zip")
 addon_sha="$(shasum -a 256 "$addon_zip" | awk '{print $1}')"
 addon_size="$(stat -f%z "$addon_zip")"
@@ -70,7 +70,7 @@ cat > "$TMP/addons-catalog.json" <<EOF
     {
       "id": "p0rt4l",
       "name": "P0RT4L",
-      "version": "3.0",
+      "version": "3.1",
       "author": "swtdr34mz",
       "kind": "addon-archive",
       "description": "CI fixture add-on",
@@ -78,7 +78,7 @@ cat > "$TMP/addons-catalog.json" <<EOF
       "license": "MPL-2.0",
       "assets": {
         "macos": {
-          "file": "P0RT4L-3.0-macOS.zip",
+          "file": "P0RT4L-3.1-macOS.zip",
           "url": "file://$addon_zip",
           "size": $addon_size,
           "sha256": "$addon_sha"

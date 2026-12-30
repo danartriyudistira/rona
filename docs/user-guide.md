@@ -491,12 +491,12 @@ sistem, tanpa `.pkg`/MSI, tanpa izin admin):
   dan status. Tombol aksi berada di sisi kanan kartu: **Install**, **Cancel** saat proses
   berjalan, **Uninstall** saat terpasang, serta **Open** bila add-on punya app/executable
   (mis. `P0RT4L.app` di macOS atau `P0RT4L.exe` di Windows).
-- **P0RT4L v3.0** (plugin hub SWTD AUDIO, lisensi MPL-2.0) adalah add-on pertama. RONA
-  otomatis memilih paket sesuai platform: `P0RT4L-3.0-Windows.zip` di Windows,
-  `P0RT4L-3.0-macOS.zip` di macOS (Universal), atau `P0RT4L-3.0-Linux.tar.gz` di Linux.
+- **P0RT4L v3.1** (plugin hub SWTD AUDIO, lisensi MPL-2.0) adalah add-on pertama. RONA
+  otomatis memilih paket sesuai platform: `P0RT4L-3.1-Windows.zip` di Windows,
+  `P0RT4L-3.1-macOS.zip` di macOS (Universal), atau `P0RT4L-3.1-Linux.tar.gz` di Linux.
   File `.pkg` tidak dipakai.
 - Alur **Install**: unduh ke `<cacheDir>/Addons/*.part` → verifikasi ukuran + SHA-256 →
-  ekstrak ke folder sementara → pindahkan atomik ke `<settingsDir>/addons/p0rt4l/3.0/` →
+  ekstrak ke folder sementara → pindahkan atomik ke `<settingsDir>/addons/p0rt4l/3.1/` →
   catat di `<settingsDir>/addons.json`. Di Windows `%APPDATA%\Rona`, di macOS
   `~/Library/Application Support/Rona`. Selama proses, tombol berubah menjadi **Cancel**.
 - **Uninstall** menghapus hanya folder add-on milik RONA (`<settingsDir>/addons/p0rt4l/`)

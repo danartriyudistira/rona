@@ -5,7 +5,7 @@
     {
       "id": "p0rt4l",
       "name": "P0RT4L",
-      "version": "3.0",
+      "version": "3.1",
       "author": "swtdr34mz",
       "kind": "addon-archive",
       "description": "Plugin hub SWTD AUDIO — install, update, dan kelola plugin VST3/AU dari satu tempat.",
@@ -13,22 +13,22 @@
       "license": "MPL-2.0",
       "assets": {
         "windows-x64": {
-          "file": "P0RT4L-3.0-Windows.zip",
-          "url": "https://github.com/swtdr34mz-afk/P0RT4L/releases/download/v3.0/P0RT4L-3.0-Windows.zip",
-          "size": 3559796,
-          "sha256": "b57d900dd208df3ce398fdee294103e623cbcf8dd049d264b8438b29e3d3fd95"
+          "file": "P0RT4L-3.1-Windows.zip",
+          "url": "https://github.com/swtdr34mz-afk/P0RT4L/releases/download/v3.1/P0RT4L-3.1-Windows.zip",
+          "size": 3560192,
+          "sha256": "d7d93dd28b3767990a636bc4bac330f28576030df161326a48dddbcac3b73c8a"
         },
         "macos": {
-          "file": "P0RT4L-3.0-macOS.zip",
-          "url": "https://github.com/swtdr34mz-afk/P0RT4L/releases/download/v3.0/P0RT4L-3.0-macOS.zip",
-          "size": 5442125,
-          "sha256": "690ed38454cc94628aa97d2158eb44a0cf9d1cf882495a917eb50d2f636d87a5"
+          "file": "P0RT4L-3.1-macOS.zip",
+          "url": "https://github.com/swtdr34mz-afk/P0RT4L/releases/download/v3.1/P0RT4L-3.1-macOS.zip",
+          "size": 5442448,
+          "sha256": "0193375dbcb75f1ec60e18aaf27167ed397037fc1f33dfc7a08d04278587220e"
         },
         "linux-x64": {
-          "file": "P0RT4L-3.0-Linux.tar.gz",
-          "url": "https://github.com/swtdr34mz-afk/P0RT4L/releases/download/v3.0/P0RT4L-3.0-Linux.tar.gz",
-          "size": 3243989,
-          "sha256": "39e7103a4fe53a6470d24cfbb9762ee6264e3c4d20f562f9fe5668cc5fdd994f"
+          "file": "P0RT4L-3.1-Linux.tar.gz",
+          "url": "https://github.com/swtdr34mz-afk/P0RT4L/releases/download/v3.1/P0RT4L-3.1-Linux.tar.gz",
+          "size": 3242317,
+          "sha256": "7263796e62be95a67ea5c7a26200f2c32b69edbe81d8fc2a60383dd365b21aad"
         }
       }
     },
