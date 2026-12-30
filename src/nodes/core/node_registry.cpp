@@ -44,7 +44,8 @@ void finalizeCategories(std::vector<NodeTypeSpec>& out) {
                     "color_map", "drop_shadow", "switcher"});
     assignCategory(out, NodeCategory::Visual3D,
                    {"mesh_primitive", "gltf_mesh", "material3d", "geo3d", "geo_instancer3d",
-                    "camera3d", "light3d", "render3d"});
+                    "camera3d", "light3d", "render3d", "voxelize", "voxel_points",
+                    "space_colonization", "branch_sdf", "sdf_mesh", "mesh_ao"});
     assignCategory(out, NodeCategory::AudioInstrument,
                    {"oscillator", "audio_noise", "drum_player", "synth", "drum_synth",
                     "bassline_generator", "karplus_strong", "model_d", "metallic", "wavetable",

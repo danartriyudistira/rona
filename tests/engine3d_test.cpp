@@ -294,6 +294,64 @@ double meanLuma(const std::vector<uint8_t>& bgra, int w, int h) {
 
 } // namespace
 
+TEST_CASE("engine3d renders CPU custom meshes and applies baked vertex AO") {
+    MeshDesc sphereDesc;
+    sphereDesc.shape = MeshShape::Sphere;
+    sphereDesc.segments = 16;
+    sphereDesc.rings = 10;
+    CustomMesh cpu;
+    REQUIRE(buildCpuMesh(sphereDesc, cpu));
+    REQUIRE_FALSE(cpu.vertices.empty());
+    REQUIRE_FALSE(cpu.indices.empty());
+
+    auto renderMesh = [](const CustomMesh& custom, std::vector<uint8_t>& out, int& w, int& h) {
+        RenderRequest req;
+        req.width = 160;
+        req.height = 160;
+        req.ambient = 1.0f;
+        req.exposure = 1.0f;
+        req.clearColor = {0.0f, 0.0f, 0.0f, 0.0f};
+        req.camera.position[2] = 3.2f;
+        GeometryDesc geo;
+        geo.mesh.shape = MeshShape::Custom;
+        geo.mesh.size = 1.5f;
+        geo.mesh.customMesh = std::make_shared<CustomMesh>(custom);
+        geo.material.baseColor = {0.85f, 0.85f, 0.85f, 1.0f};
+        geo.material.metallic = 0.0f;
+        geo.material.roughness = 0.9f;
+        geo.material.useTexture = false;
+        req.geometries.push_back(geo);
+        return render(req, out, w, h);
+    };
+
+    CustomMesh lit = cpu;
+    lit.revision = 1001;
+    for (MeshVertex& v : lit.vertices) v.ao = 1.0f;
+    CustomMesh dark = cpu;
+    dark.revision = 1002;
+    for (MeshVertex& v : dark.vertices) v.ao = 0.15f;
+
+    std::vector<uint8_t> litPixels, darkPixels;
+    int lw = 0, lh = 0, dw = 0, dh = 0;
+    REQUIRE(renderMesh(lit, litPixels, lw, lh));
+    REQUIRE(renderMesh(dark, darkPixels, dw, dh));
+    CHECK(countVisible(litPixels, lw, lh) > 500);
+    const double litLuma = meanLuma(litPixels, lw, lh);
+    const double darkLuma = meanLuma(darkPixels, dw, dh);
+    CHECK(litLuma > 60.0);
+    CHECK(darkLuma < litLuma * 0.55);
+
+    // CPU extraction also works for generated custom meshes (round trip).
+    MeshDesc customDesc;
+    customDesc.shape = MeshShape::Custom;
+    customDesc.customMesh = std::make_shared<CustomMesh>(lit);
+    CustomMesh copied;
+    REQUIRE(buildCpuMesh(customDesc, copied));
+    CHECK(copied.vertices.size() == lit.vertices.size());
+    CHECK(copied.indices.size() == lit.indices.size());
+    shutdown();
+}
+
 TEST_CASE("engine3d renders cone, capsule, disc and grid primitives with non-uniform scale") {
     auto renderShape = [](MeshShape shape, float sx, float sy, int& outW, int& outH,
                           std::vector<uint8_t>& out) {

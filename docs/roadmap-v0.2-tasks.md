@@ -1107,3 +1107,16 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Source Grid bisa di-install langsung dari tombol **Install** di Preferences > Add-ons.
   Test katalog + install Source Grid lewat Add-on Manager ditambahkan. Suite
   **17331 assertions / 274 test cases**, `ctest` 2/2, release smoke lulus.
+
+- **Generative Geometry 3D node family (30 Des, di atas 0.2.10):** enam modul 3D baru
+  (`voxelize`, `voxel_points`, `space_colonization`, `branch_sdf`, `sdf_mesh`, `mesh_ao`)
+  + port types baru (`Voxels`, `Points`, `Branches`, `Sdf`) + library CPU
+  `generative_geometry` (surface voxelization + flood-fill interior, voxel point sampler,
+  Runions-style space colonization dengan spatial hash, smooth capsule-union SDF, Surface
+  Nets meshing, SDF/voxel ambient occlusion). `engine3d` mendukung `CustomMesh` (CPU)
+  dengan layout vertex +AO dan shader D3D11/Metal mengalikan baked AO; `buildCpuMesh`
+  mengekstrak mesh primitive/glTF/custom untuk voxelize/AO. Runtime Node Editor men-cache
+  hasil generatif per signature; template menu
+  **Generative Geometry: Voxels -> Space Colonization -> SDF + AO (3D)**. Test baru di
+  `tests/generative_geometry_test.cpp` + engine3d custom mesh/AO. Suite
+  **26231 assertions / 278 test cases**, `ctest` 2/2, release smoke lulus.

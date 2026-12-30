@@ -420,6 +420,10 @@ add_library(rona-core STATIC
     src/nodes/modules/visual/source/visual_source_nodes.cpp
     src/nodes/modules/visual/fx/visual_fx_nodes.cpp
     src/nodes/modules/visual/3d/engine3d_nodes.cpp
+    src/nodes/modules/visual/3d/generative_geometry.cpp
+    src/nodes/modules/visual/3d/generative_geometry.h
+    src/nodes/modules/visual/3d/generative_geometry_nodes.cpp
+    src/nodes/modules/visual/3d/generative_geometry_nodes.h
     src/nodes/modules/visual/particles/particle_nodes.cpp
     src/nodes/modules/audio/instrument/audio_instrument_nodes.cpp
     src/nodes/modules/audio/fx/audio_fx_nodes.cpp
@@ -463,6 +467,7 @@ set(RONA_TEST_SOURCES
     tests/clip_graph_test.cpp
     tests/addon_manager_test.cpp
     tests/foundation_test.cpp
+    tests/generative_geometry_test.cpp
     packages/stage-mapping/tests/stage_mapping_test.cpp
 )
 if(RONA_WITH_3D AND (WIN32 OR APPLE))

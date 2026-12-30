@@ -37,11 +37,7 @@
 namespace rona::engine3d {
 namespace {
 
-struct Vertex {
-    float x, y, z;
-    float nx, ny, nz;
-    float u, v;
-};
+using Vertex = MeshVertex;
 
 struct MeshData {
     std::vector<Vertex> vertices;
@@ -543,7 +539,8 @@ MeshData makeMesh(const MeshDesc& desc) {
         case MeshShape::Capsule: return makeCapsule(desc.segments, desc.rings);
         case MeshShape::Disc: return makeDisc(desc.segments, desc.rings);
         case MeshShape::Grid: return makeGrid(desc.segments, desc.rings);
-        case MeshShape::Gltf: break;
+        case MeshShape::Gltf:
+        case MeshShape::Custom: break;
     }
     return makeSphere(desc.segments, desc.rings);
 }
@@ -553,6 +550,14 @@ uint64_t meshKey(const MeshDesc& d) {
     auto mix = [&](uint64_t v) {
         h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
     };
+    if (d.customMesh) {
+        mix(0xC0570A1ull);
+        mix(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(d.customMesh.get())));
+        mix(d.customMesh->revision);
+        mix(static_cast<uint64_t>(d.customMesh->vertices.size()));
+        mix(static_cast<uint64_t>(d.customMesh->indices.size()));
+        return h;
+    }
     mix(static_cast<uint64_t>(d.shape));
     mix(static_cast<uint64_t>(std::clamp(d.segments, 3, 96)));
     mix(static_cast<uint64_t>(std::clamp(d.rings, 2, 48)));
@@ -1441,6 +1446,7 @@ struct VSIn {
     float3 pos : POSITION;
     float3 nrm : NORMAL;
     float2 uv : TEXCOORD0;
+    float ao : TEXCOORD1;
 };
 
 struct VSOut {
@@ -1448,6 +1454,7 @@ struct VSOut {
     float3 wpos : TEXCOORD0;
     float3 nrm : TEXCOORD1;
     float2 uv : TEXCOORD2;
+    float ao : TEXCOORD3;
 };
 
 struct SkyVSOut {
@@ -1502,6 +1509,7 @@ VSOut VS(VSIn v) {
     o.wpos = wp.xyz;
     o.nrm = mul(float4(v.nrm, 0.0), World).xyz;
     o.uv = v.uv;
+    o.ao = v.ao;
     return o;
 }
 
@@ -1557,10 +1565,10 @@ float4 PS(VSOut i) : SV_TARGET {
         return float4(unlit.b * alpha, unlit.g * alpha, unlit.r * alpha, alpha);
     }
 
-    float ao = 1.0;
+    float ao = saturate(i.ao);
     if (MapParams.z > 0.5) {
         float occ = occlusionTex.Sample(samp, i.uv).r;
-        ao = lerp(1.0, occ, saturate(TextureParams.y));
+        ao *= lerp(1.0, occ, saturate(TextureParams.y));
     }
 
     float3 V = normalize(CameraPos.xyz - i.wpos);
@@ -1618,7 +1626,7 @@ float4 PS(VSOut i) : SV_TARGET {
         Lo += (diff + spec) * radiance * NdotL;
     }
     float3 ambient = base * Ambient.rgb * ao;
-    float3 color = ambient + Lo + emissive;
+    float3 color = ambient + Lo * lerp(0.45, 1.0, ao) + emissive;
     if (EnvParams.x > 0.5) {
         float3 R = reflect(-V, N);
         float3 irr = sampleEnv(N);
@@ -1759,8 +1767,9 @@ struct EngineState {
                 {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
                 {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
                 {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0},
             };
-            hr = dev->CreateInputLayout(elems, 3, vsBlob->GetBufferPointer(),
+            hr = dev->CreateInputLayout(elems, 4, vsBlob->GetBufferPointer(),
                                         vsBlob->GetBufferSize(), &layout);
         }
         vsBlob->Release();
@@ -2027,7 +2036,11 @@ struct EngineState {
         MeshData data;
         std::shared_ptr<GltfAsset> gltf;
         int gltfMesh = -1, gltfPrim = -1;
-        if (desc.shape == MeshShape::Gltf) {
+        if (desc.customMesh && !desc.customMesh->vertices.empty() &&
+            !desc.customMesh->indices.empty()) {
+            data.vertices = desc.customMesh->vertices;
+            data.indices = desc.customMesh->indices;
+        } else if (desc.shape == MeshShape::Gltf) {
             if (desc.assetPath.empty()) return nullptr;
             gltf = getGltfAsset(desc.assetPath);
             if (!gltf || !gltf->ok) return nullptr;
@@ -2159,6 +2172,38 @@ void matToFloat(const Mat4& m, float* out) {
 #endif
 
 } // namespace
+
+bool buildCpuMesh(const MeshDesc& desc, CustomMesh& out) {
+    out = CustomMesh{};
+    if (desc.customMesh) {
+        if (desc.customMesh->vertices.empty() || desc.customMesh->indices.empty()) return false;
+        out = *desc.customMesh;
+        return true;
+    }
+    if (desc.shape == MeshShape::Gltf) {
+#if defined(_WIN32) || defined(__APPLE__)
+        if (desc.assetPath.empty()) return false;
+        auto gltf = getGltfAsset(desc.assetPath);
+        if (!gltf || !gltf->ok) return false;
+        if (desc.meshIndex < 0 || desc.meshIndex >= static_cast<int>(gltf->meshes.size()))
+            return false;
+        const auto& prims = gltf->meshes[static_cast<size_t>(desc.meshIndex)];
+        if (desc.primitiveIndex < 0 ||
+            desc.primitiveIndex >= static_cast<int>(prims.size()))
+            return false;
+        const GltfPrimitiveData& prim = prims[static_cast<size_t>(desc.primitiveIndex)];
+        out.vertices = prim.mesh.vertices;
+        out.indices = prim.mesh.indices;
+        return !out.vertices.empty() && !out.indices.empty();
+#else
+        return false;
+#endif
+    }
+    MeshData data = makeMesh(desc);
+    out.vertices = std::move(data.vertices);
+    out.indices = std::move(data.indices);
+    return !out.vertices.empty() && !out.indices.empty();
+}
 
 bool queryGltfMaterial(const std::string& assetPath, int meshIndex, int primitiveIndex,
                        MaterialDesc& out) {

@@ -190,6 +190,10 @@ QString portLabel(core::NodePortType type) {
         case core::NodePortType::Camera: return QStringLiteral("camera");
         case core::NodePortType::Light: return QStringLiteral("light");
         case core::NodePortType::Timeline: return QStringLiteral("timeline");
+        case core::NodePortType::Voxels: return QStringLiteral("voxels");
+        case core::NodePortType::Points: return QStringLiteral("points");
+        case core::NodePortType::Branches: return QStringLiteral("branches");
+        case core::NodePortType::Sdf: return QStringLiteral("sdf");
         case core::NodePortType::Float:
         default: return QStringLiteral("float");
     }
@@ -208,6 +212,10 @@ QColor portColor(core::NodePortType type) {
         case core::NodePortType::Camera: return QColor("#9AA7FF");
         case core::NodePortType::Light: return QColor("#FFE66B");
         case core::NodePortType::Timeline: return QColor("#5CE1FF");
+        case core::NodePortType::Voxels: return QColor("#C8FF6B");
+        case core::NodePortType::Points: return QColor("#7CE8FF");
+        case core::NodePortType::Branches: return QColor("#FF9F6B");
+        case core::NodePortType::Sdf: return QColor("#B58BFF");
         case core::NodePortType::Float:
         default: return QColor("#AEB8C4");
     }
@@ -7637,6 +7645,97 @@ NodeEditorWindow::NodeEditorWindow(const core::NodeGraph& graph, QWidget* parent
         canvas_->notify();
         refreshNodePanel();
     });
+    // Generative geometry reference composition (nodes.io-style):
+    // base geometry -> voxelize -> voxel points -> space colonization -> branch SDF ->
+    // SDF mesh -> ambient occlusion -> geo3d/render3d.
+    tplMenu->addAction(
+        QStringLiteral("Generative Geometry: Voxels -> Space Colonization -> SDF + AO (3D)"),
+        this, [this] {
+            if (!core::engine3DEnabled()) return;
+            core::NodeGraph g;
+            g.version = 1;
+            auto add = [&g](const char* type, float x, float y) -> uint32_t {
+                const core::NodeTypeSpec* spec = core::findNodeType(type);
+                if (!spec) return 0;
+                core::NodeGraphNode n;
+                n.id = g.nextNodeId();
+                n.type = type;
+                n.x = x;
+                n.y = y;
+                n.params = core::defaultParams(*spec);
+                g.nodes.push_back(std::move(n));
+                return g.nodes.back().id;
+            };
+            const uint32_t mesh = add("mesh_primitive", 40.0f, 60.0f);
+            const uint32_t voxelize = add("voxelize", 300.0f, 60.0f);
+            const uint32_t points = add("voxel_points", 560.0f, 60.0f);
+            const uint32_t colony = add("space_colonization", 820.0f, 60.0f);
+            const uint32_t sdf = add("branch_sdf", 1080.0f, 60.0f);
+            const uint32_t sdfMesh = add("sdf_mesh", 1340.0f, 60.0f);
+            const uint32_t ao = add("mesh_ao", 1600.0f, 60.0f);
+            const uint32_t material = add("material3d", 1600.0f, 280.0f);
+            const uint32_t geo = add("geo3d", 1900.0f, 120.0f);
+            const uint32_t camera = add("camera3d", 1900.0f, 360.0f);
+            const uint32_t light = add("light3d", 1900.0f, 560.0f);
+            const uint32_t render = add("render3d", 2220.0f, 160.0f);
+            const uint32_t output = add("output", 2540.0f, 180.0f);
+            if (!mesh || !voxelize || !points || !colony || !sdf || !sdfMesh || !ao ||
+                !material || !geo || !camera || !light || !render || !output)
+                return;
+            auto setParam = [&g](uint32_t id, const char* key, const core::json& value) {
+                if (core::NodeGraphNode* node = g.findNode(id)) node->params[key] = value;
+            };
+            setParam(mesh, "shape", std::string("sphere"));
+            setParam(mesh, "size", 1.5f);
+            setParam(mesh, "segments", 36.0f);
+            setParam(mesh, "rings", 20.0f);
+            setParam(voxelize, "resolution", 30.0f);
+            setParam(voxelize, "fill", true);
+            setParam(points, "stride", 2.0f);
+            setParam(points, "jitter", 0.15f);
+            setParam(colony, "root_y", -0.42f);
+            setParam(colony, "step", 0.03f);
+            setParam(colony, "influence", 0.2f);
+            setParam(colony, "kill", 0.075f);
+            setParam(colony, "max_nodes", 700.0f);
+            setParam(sdf, "resolution", 36.0f);
+            setParam(sdf, "radius", 0.03f);
+            setParam(sdf, "smoothness", 0.01f);
+            setParam(ao, "strength", 1.0f);
+            setParam(ao, "radius", 0.15f);
+            setParam(ao, "samples", 6.0f);
+            setParam(material, "color", std::string("#D8DDE4"));
+            setParam(material, "metallic", 0.25f);
+            setParam(material, "roughness", 0.35f);
+            setParam(camera, "pos_x", 1.9f);
+            setParam(camera, "pos_y", 1.2f);
+            setParam(camera, "pos_z", 3.1f);
+            setParam(camera, "fov", 40.0f);
+            setParam(light, "type", std::string("directional"));
+            setParam(light, "intensity", 2.4f);
+            setParam(render, "clear_color", std::string("#05070A"));
+            setParam(render, "clear_alpha", 1.0f);
+            setParam(render, "ambient", 0.25f);
+            setParam(render, "shadows", true);
+            g.cables = {
+                core::NodeGraphCable{mesh, "out", voxelize, "mesh"},
+                core::NodeGraphCable{voxelize, "out", points, "voxels"},
+                core::NodeGraphCable{points, "out", colony, "points"},
+                core::NodeGraphCable{colony, "out", sdf, "branches"},
+                core::NodeGraphCable{sdf, "out", sdfMesh, "sdf"},
+                core::NodeGraphCable{sdfMesh, "out", ao, "mesh"},
+                core::NodeGraphCable{ao, "out", geo, "mesh"},
+                core::NodeGraphCable{material, "out", geo, "material"},
+                core::NodeGraphCable{geo, "out", render, "geo1"},
+                core::NodeGraphCable{camera, "out", render, "camera"},
+                core::NodeGraphCable{light, "out", render, "light1"},
+                core::NodeGraphCable{render, "out", output, "in"},
+            };
+            canvas_->applyGraphContent(g);
+            canvas_->frameAllNodes();
+            canvas_->notify();
+            refreshNodePanel();
+        });
     tplMenu->addSeparator();
     for (size_t s = 0; s < sizeof(kStarters) / sizeof(kStarters[0]); ++s) {
         if (s == 5 || s == 10) tplMenu->addSeparator();

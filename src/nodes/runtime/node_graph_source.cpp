@@ -47,6 +47,7 @@ extern "C" {
 
 #include "nodes/runtime/svg_animation.h"
 #include "engine3d/engine3d.h"
+#include "nodes/modules/visual/3d/generative_geometry.h"
 #include "nodes/modules/audio/instrument/bassline_generator/bassline_generator.h"
 #include "nodes/modules/audio/instrument/drum_player/drum_player.h"
 #include "nodes/modules/audio/sequencer/drum_sequencer.h"
@@ -809,6 +810,20 @@ struct SpectrumNodeState {
     double lastTime = -1.0;
 };
 
+/// Cached CPU results of the expensive generative-geometry nodes, keyed by a content
+/// signature (node id/type + evaluated params + upstream signature). Survives frame pool
+/// resets so voxelization/space colonization/SDF meshing only recompute when an input or
+/// parameter changes instead of every 60 Hz frame.
+struct GenerativeNodeCacheEntry {
+    uint64_t signature = 0;
+    std::shared_ptr<const rona::generative::VoxelGrid> voxels;
+    std::shared_ptr<const rona::generative::PointCloud> points;
+    std::shared_ptr<const rona::generative::BranchSkeleton> branches;
+    std::shared_ptr<const rona::generative::SdfField> sdf;
+    std::shared_ptr<const rona::generative::TriangleMesh> generatedMesh;
+    std::shared_ptr<const rona::engine3d::CustomMesh> renderMesh;
+};
+
 struct Visual3DNodeState {
     bool meshValid = false;
     rona::engine3d::MeshDesc mesh{};
@@ -827,7 +842,86 @@ struct Visual3DNodeState {
     rona::engine3d::CameraDesc camera{};
     bool lightValid = false;
     rona::engine3d::LightDesc light{};
+    // Generative geometry intermediates carried between the new 3D modules.
+    std::shared_ptr<const rona::generative::VoxelGrid> voxels;
+    std::shared_ptr<const rona::generative::PointCloud> points;
+    std::shared_ptr<const rona::generative::BranchSkeleton> branches;
+    std::shared_ptr<const rona::generative::SdfField> sdf;
+    std::shared_ptr<const rona::generative::TriangleMesh> generatedMesh;
+    uint64_t genSignature = 0;
 };
+
+uint64_t genHashMix(uint64_t h, uint64_t value) {
+    h ^= value + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    return h;
+}
+
+uint64_t genHashFloat(uint64_t h, float value) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return genHashMix(h, bits);
+}
+
+uint64_t genHashString(uint64_t h, const std::string& text) {
+    h = genHashMix(h, text.size());
+    for (unsigned char c : text) h = genHashMix(h, c);
+    return h;
+}
+
+std::shared_ptr<rona::engine3d::CustomMesh> makeRenderMesh(
+    const rona::generative::TriangleMesh& mesh) {
+    static std::atomic<uint64_t> nextRevision{1};
+    auto out = std::make_shared<rona::engine3d::CustomMesh>();
+    out->vertices.resize(mesh.positions.size());
+    for (size_t i = 0; i < mesh.positions.size(); ++i) {
+        rona::engine3d::MeshVertex& v = out->vertices[i];
+        v.x = mesh.positions[i].x;
+        v.y = mesh.positions[i].y;
+        v.z = mesh.positions[i].z;
+        if (i < mesh.normals.size()) {
+            v.nx = mesh.normals[i].x;
+            v.ny = mesh.normals[i].y;
+            v.nz = mesh.normals[i].z;
+        }
+        if (i < mesh.uvs.size()) {
+            v.u = mesh.uvs[i].x;
+            v.v = mesh.uvs[i].y;
+        }
+        v.ao = i < mesh.ao.size() ? mesh.ao[i] : 1.0f;
+    }
+    out->indices = mesh.indices;
+    out->revision = nextRevision.fetch_add(1, std::memory_order_relaxed);
+    return out;
+}
+
+rona::generative::TriangleMesh triangleMeshFromRender(
+    const rona::engine3d::CustomMesh& source, float sourceSize) {
+    rona::generative::TriangleMesh out;
+    out.sourceSize = sourceSize;
+    out.positions.resize(source.vertices.size());
+    out.normals.resize(source.vertices.size());
+    out.uvs.resize(source.vertices.size());
+    out.ao.assign(source.vertices.size(), 1.0f);
+    for (size_t i = 0; i < source.vertices.size(); ++i) {
+        const rona::engine3d::MeshVertex& v = source.vertices[i];
+        out.positions[i] = {v.x, v.y, v.z};
+        out.normals[i] = {v.nx, v.ny, v.nz};
+        out.uvs[i] = {v.u, v.v};
+    }
+    out.indices = source.indices;
+    return out;
+}
+
+/// Fills a MeshDesc custom mesh from a generated TriangleMesh, preserving the upstream
+/// size multiplier so geo3d renders it at the same world scale as the base geometry.
+void applyGeneratedMesh(rona::engine3d::MeshDesc& desc,
+                        const std::shared_ptr<const rona::engine3d::CustomMesh>& renderMesh,
+                        float sourceSize) {
+    desc = rona::engine3d::MeshDesc{};
+    desc.shape = rona::engine3d::MeshShape::Custom;
+    desc.size = sourceSize > 0.001f ? sourceSize : 1.0f;
+    desc.customMesh = renderMesh;
+}
 
 /// Persistent frame-buffer and plan pool owned by the OBS video thread on `NodeGraphSource`.
 /// Keeps `QImage` reference counts strictly at 1 via raw `const QImage*` output pointers,
@@ -862,6 +956,7 @@ struct VisualRenderPool {
     std::vector<ParticleState> particleStates;
     std::vector<ParticleLifeSim> particleLifeStates;
     std::vector<Visual3DNodeState> threeD;
+    std::vector<GenerativeNodeCacheEntry> generativeCache;
     std::vector<SpectrumNodeState> spectrumStates;
     std::unordered_map<std::string, std::shared_ptr<NodeVideoFeed>> videoFeeds;
     uint8_t pureVectorFinal = 0;
@@ -905,6 +1000,7 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
     }
     if (pool.threeD.size() != n) pool.threeD.resize(n);
     for (Visual3DNodeState& st : pool.threeD) st = Visual3DNodeState{};
+    if (pool.generativeCache.size() != n) pool.generativeCache.resize(n);
     if (pool.spectrumStates.size() != n) pool.spectrumStates.resize(n);
 
     if (pool.planVersion != graphVersion || pool.nodeSpecs.size() != n ||
@@ -1089,7 +1185,9 @@ void prepareVisualPlan(const CompiledGraph& compiled, uint64_t graphVersion, int
         if (node.type == "mesh_primitive" || node.type == "gltf_mesh" ||
             node.type == "material3d" || node.type == "geo3d" ||
             node.type == "geo_instancer3d" || node.type == "camera3d" ||
-            node.type == "light3d" || node.type == "render3d")
+            node.type == "light3d" || node.type == "render3d" || node.type == "voxelize" ||
+            node.type == "voxel_points" || node.type == "space_colonization" ||
+            node.type == "branch_sdf" || node.type == "sdf_mesh" || node.type == "mesh_ao")
             dep = true;
         const auto inIt = compiled.inputs.find(idx);
         if (inIt != compiled.inputs.end()) {
@@ -1777,6 +1875,13 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             st.mesh.rings =
                 std::clamp(static_cast<int>(std::lround(evalParam("rings", 12.0f))), 2, 48);
             st.meshValid = true;
+            uint64_t sig = genHashMix(1469598103934665603ull, node.id);
+            sig = genHashString(sig, node.type);
+            sig = genHashString(sig, shape.toStdString());
+            sig = genHashFloat(sig, st.mesh.size);
+            sig = genHashMix(sig, static_cast<uint64_t>(st.mesh.segments));
+            sig = genHashMix(sig, static_cast<uint64_t>(st.mesh.rings));
+            st.genSignature = sig;
             pool.nodeOutputs[index] = &pool.emptyImage;
             lastVisualPtr = &pool.emptyImage;
             continue;
@@ -1794,6 +1899,12 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 static_cast<int>(std::lround(evalParam("animation", 0.0f))), -1, 64);
             st.mesh.animationSpeed = clamp(evalParam("anim_speed", 1.0f), -4.0f, 4.0f);
             st.meshValid = !st.mesh.assetPath.empty();
+            uint64_t sig = genHashMix(1469598103934665603ull, node.id);
+            sig = genHashString(sig, node.type);
+            sig = genHashString(sig, st.mesh.assetPath);
+            sig = genHashMix(sig, static_cast<uint64_t>(st.mesh.meshIndex));
+            sig = genHashMix(sig, static_cast<uint64_t>(st.mesh.primitiveIndex));
+            st.genSignature = sig;
 #if defined(RONA_HAVE_3D)
             // Expose the embedded glTF material on the node's `material` output port, with
             // the node's PBR sliders applied as overrides when changed from neutral values.
@@ -2019,6 +2130,213 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 st.geometryValid = false;
                 st.instancesValid = false;
                 st.instances.clear();
+            }
+            pool.nodeOutputs[index] = &pool.emptyImage;
+            lastVisualPtr = &pool.emptyImage;
+            continue;
+        }
+
+        // --- Generative geometry nodes (voxelize -> points -> space colonization -> SDF
+        // -> surface-nets mesh -> baked vertex AO). Heavy CPU stages are cached per node
+        // by content signature so static patches compute once. ------------------------
+        if (node.type == "voxelize" || node.type == "voxel_points" ||
+            node.type == "space_colonization" || node.type == "branch_sdf" ||
+            node.type == "sdf_mesh" || node.type == "mesh_ao") {
+            Visual3DNodeState& st = pool.threeD[index];
+            auto sourceOf = [&](const char* port) -> int {
+                if (!step.inputs) return -1;
+                const auto it = step.inputs->find(port);
+                if (it == step.inputs->end() || it->second >= numNodes) return -1;
+                return static_cast<int>(it->second);
+            };
+            const int srcIndex = node.type == "voxelize"       ? sourceOf("mesh")
+                                 : node.type == "voxel_points" ? sourceOf("voxels")
+                                 : node.type == "space_colonization" ? sourceOf("points")
+                                 : node.type == "branch_sdf"        ? sourceOf("branches")
+                                 : node.type == "sdf_mesh"          ? sourceOf("sdf")
+                                                                    : sourceOf("mesh");
+            const Visual3DNodeState* src =
+                srcIndex >= 0 ? &pool.threeD[static_cast<size_t>(srcIndex)] : nullptr;
+            uint64_t sig = genHashMix(1469598103934665603ull, node.id);
+            sig = genHashString(sig, node.type);
+            if (src) sig = genHashMix(sig, src->genSignature);
+
+            if (node.type == "voxelize") {
+                const int resolution = std::clamp(
+                    static_cast<int>(std::lround(evalParam("resolution", 32.0f))), 4, 64);
+                const bool fill = paramBool(params, "fill", true);
+                sig = genHashMix(sig, static_cast<uint64_t>(resolution));
+                sig = genHashMix(sig, fill ? 1u : 0u);
+                GenerativeNodeCacheEntry& cache = pool.generativeCache[index];
+                if (cache.signature != sig) {
+                    cache = GenerativeNodeCacheEntry{};
+                    cache.signature = sig;
+#if defined(RONA_HAVE_3D)
+                    if (src && src->meshValid) {
+                        engine3d::CustomMesh cpu;
+                        if (engine3d::buildCpuMesh(src->mesh, cpu)) {
+                            const generative::TriangleMesh tri =
+                                triangleMeshFromRender(cpu, src->mesh.size);
+                            cache.voxels = std::make_shared<const generative::VoxelGrid>(
+                                generative::voxelizeMesh(tri, resolution, fill,
+                                                         src->mesh.size));
+                        }
+                    }
+#else
+                    (void)resolution;
+                    (void)fill;
+#endif
+                }
+                st.voxels = cache.voxels;
+                st.genSignature = sig;
+            } else if (node.type == "voxel_points") {
+                const int stride = std::clamp(
+                    static_cast<int>(std::lround(evalParam("stride", 2.0f))), 1, 8);
+                const float jitter = clamp(evalParam("jitter", 0.0f), 0.0f, 1.0f);
+                const uint32_t seed = static_cast<uint32_t>(std::max(
+                    0.0f, std::round(evalParam("seed", 7.0f))));
+                sig = genHashMix(sig, static_cast<uint64_t>(stride));
+                sig = genHashFloat(sig, jitter);
+                sig = genHashMix(sig, seed);
+                GenerativeNodeCacheEntry& cache = pool.generativeCache[index];
+                if (cache.signature != sig) {
+                    cache = GenerativeNodeCacheEntry{};
+                    cache.signature = sig;
+                    if (src && src->voxels) {
+                        cache.points = std::make_shared<const generative::PointCloud>(
+                            generative::voxelGridPoints(*src->voxels, stride, jitter, seed));
+                    }
+                }
+                st.points = cache.points;
+                st.genSignature = sig;
+            } else if (node.type == "space_colonization") {
+                const generative::Vec3 root{clamp(evalParam("root_x", 0.0f), -1.0f, 1.0f),
+                                            clamp(evalParam("root_y", -0.42f), -1.0f, 1.0f),
+                                            clamp(evalParam("root_z", 0.0f), -1.0f, 1.0f)};
+                const float stepSize = clamp(evalParam("step", 0.025f), 0.005f, 0.2f);
+                const float influence = clamp(evalParam("influence", 0.18f), 0.02f, 0.8f);
+                const float kill = clamp(evalParam("kill", 0.055f), 0.01f, 0.5f);
+                const int maxNodes = std::clamp(
+                    static_cast<int>(std::lround(evalParam("max_nodes", 900.0f))), 50, 2000);
+                sig = genHashFloat(sig, root.x);
+                sig = genHashFloat(sig, root.y);
+                sig = genHashFloat(sig, root.z);
+                sig = genHashFloat(sig, stepSize);
+                sig = genHashFloat(sig, influence);
+                sig = genHashFloat(sig, kill);
+                sig = genHashMix(sig, static_cast<uint64_t>(maxNodes));
+                GenerativeNodeCacheEntry& cache = pool.generativeCache[index];
+                if (cache.signature != sig) {
+                    cache = GenerativeNodeCacheEntry{};
+                    cache.signature = sig;
+                    if (src && src->points) {
+                        cache.branches = std::make_shared<const generative::BranchSkeleton>(
+                            generative::spaceColonization(*src->points, root, stepSize,
+                                                          influence, kill, maxNodes));
+                    }
+                }
+                st.branches = cache.branches;
+                st.genSignature = sig;
+            } else if (node.type == "branch_sdf") {
+                const int resolution = std::clamp(
+                    static_cast<int>(std::lround(evalParam("resolution", 36.0f))), 8, 64);
+                const float radius = clamp(evalParam("radius", 0.025f), 0.005f, 0.1f);
+                const float smoothness =
+                    clamp(evalParam("smoothness", 0.008f), 0.0f, 0.05f);
+                sig = genHashMix(sig, static_cast<uint64_t>(resolution));
+                sig = genHashFloat(sig, radius);
+                sig = genHashFloat(sig, smoothness);
+                GenerativeNodeCacheEntry& cache = pool.generativeCache[index];
+                if (cache.signature != sig) {
+                    cache = GenerativeNodeCacheEntry{};
+                    cache.signature = sig;
+                    if (src && src->branches) {
+                        cache.sdf = std::make_shared<const generative::SdfField>(
+                            generative::skeletonToSdf(*src->branches, resolution, radius,
+                                                      smoothness));
+                    }
+                }
+                st.sdf = cache.sdf;
+                st.genSignature = sig;
+            } else if (node.type == "sdf_mesh") {
+                const float iso = clamp(evalParam("iso", 0.0f), -0.05f, 0.05f);
+                sig = genHashFloat(sig, iso);
+                GenerativeNodeCacheEntry& cache = pool.generativeCache[index];
+                if (cache.signature != sig) {
+                    cache = GenerativeNodeCacheEntry{};
+                    cache.signature = sig;
+                    if (src && src->sdf) {
+                        auto tri = std::make_shared<generative::TriangleMesh>(
+                            generative::sdfToMesh(*src->sdf, iso));
+                        if (!tri->positions.empty() && !tri->indices.empty()) {
+                            cache.generatedMesh = tri;
+                            cache.renderMesh = makeRenderMesh(*tri);
+                        }
+                    }
+                }
+                if (cache.generatedMesh && cache.renderMesh) {
+                    applyGeneratedMesh(st.mesh, cache.renderMesh,
+                                       cache.generatedMesh->sourceSize);
+                    st.meshValid = true;
+                    st.generatedMesh = cache.generatedMesh;
+                    st.sdf = src ? src->sdf : nullptr;
+                }
+                st.genSignature = sig;
+            } else if (node.type == "mesh_ao") {
+                const float strength = clamp(evalParam("strength", 1.0f), 0.0f, 2.0f);
+                const float radius = clamp(evalParam("radius", 0.12f), 0.01f, 0.5f);
+                const int samples = std::clamp(
+                    static_cast<int>(std::lround(evalParam("samples", 6.0f))), 2, 16);
+                sig = genHashFloat(sig, strength);
+                sig = genHashFloat(sig, radius);
+                sig = genHashMix(sig, static_cast<uint64_t>(samples));
+                GenerativeNodeCacheEntry& cache = pool.generativeCache[index];
+                if (cache.signature != sig) {
+                    cache = GenerativeNodeCacheEntry{};
+                    cache.signature = sig;
+                    if (src && src->meshValid) {
+                        generative::TriangleMesh tri;
+                        bool haveMesh = false;
+                        if (src->generatedMesh) {
+                            tri = *src->generatedMesh;
+                            haveMesh = true;
+                        } else {
+#if defined(RONA_HAVE_3D)
+                            engine3d::CustomMesh cpu;
+                            if (engine3d::buildCpuMesh(src->mesh, cpu)) {
+                                tri = triangleMeshFromRender(cpu, src->mesh.size);
+                                haveMesh = true;
+                            }
+#endif
+                        }
+                        if (haveMesh) {
+                            if (src->sdf) {
+                                tri = generative::applySdfAmbientOcclusion(
+                                    tri, *src->sdf, radius, strength, samples);
+                            } else {
+                                // Generic fallback: approximate occluders with a coarse
+                                // solid voxel grid when no SDF is available upstream.
+                                const generative::VoxelGrid occ =
+                                    generative::voxelizeMesh(tri, 24, true, tri.sourceSize);
+                                tri = generative::applyVoxelAmbientOcclusion(
+                                    tri, occ, radius, strength, samples);
+                            }
+                            auto meshPtr = std::make_shared<generative::TriangleMesh>(
+                                std::move(tri));
+                            cache.generatedMesh = meshPtr;
+                            cache.renderMesh = makeRenderMesh(*meshPtr);
+                        }
+                    }
+                }
+                if (cache.generatedMesh && cache.renderMesh && src) {
+                    st.mesh = src->mesh;
+                    st.mesh.shape = engine3d::MeshShape::Custom;
+                    st.mesh.customMesh = cache.renderMesh;
+                    st.meshValid = true;
+                    st.generatedMesh = cache.generatedMesh;
+                    st.sdf = src->sdf;
+                }
+                st.genSignature = sig;
             }
             pool.nodeOutputs[index] = &pool.emptyImage;
             lastVisualPtr = &pool.emptyImage;

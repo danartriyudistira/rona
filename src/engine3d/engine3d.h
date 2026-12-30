@@ -6,10 +6,28 @@
 // an independent, testable subsystem that can be enabled or disabled as a whole.
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace rona::engine3d {
+
+/// One CPU-generated vertex matching the renderer vertex layout. `ao` is a baked
+/// per-vertex ambient occlusion term (1 = fully lit, 0 = fully occluded).
+struct MeshVertex {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+    float u = 0.0f, v = 0.0f;
+    float ao = 1.0f;
+};
+
+/// Immutable CPU mesh uploaded on demand by the 3D engine. `revision` must change when
+/// the buffer contents change so the GPU cache never reuses stale buffers.
+struct CustomMesh {
+    std::vector<MeshVertex> vertices;
+    std::vector<uint32_t> indices;
+    uint64_t revision = 0;
+};
 
 struct Color {
     float r = 1.0f;
@@ -29,6 +47,7 @@ enum class MeshShape : int {
     Capsule = 7,
     Disc = 8,
     Grid = 9,
+    Custom = 10,
 };
 
 struct MeshDesc {
@@ -43,6 +62,10 @@ struct MeshDesc {
     /// glTF animation selection: -1 plays the rest pose, otherwise 0-based clip index.
     int animationIndex = 0;
     float animationSpeed = 1.0f;
+    /// CPU-generated mesh (voxel/SDF/space-colonization pipeline). When set it overrides
+    /// `shape`; the renderer keeps the shared pointer alive and keys GPU buffers by pointer
+    /// + revision.
+    std::shared_ptr<const CustomMesh> customMesh;
 };
 
 /// RGBA/BGRA texture uploaded to the 3D material. `bgra` points to tightly packed BGRA8
@@ -164,6 +187,10 @@ struct RenderRequest {
 /// so the OBS output thread and Node Editor thumbnail previews can both call it safely.
 bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& outWidth,
             int& outHeight);
+
+/// Builds the CPU triangle mesh for a MeshDesc (primitive, glTF rest mesh or custom mesh).
+/// Used by generative geometry nodes (voxelize/AO) that need vertices rather than GPU buffers.
+bool buildCpuMesh(const MeshDesc& desc, CustomMesh& out);
 
 /// Reads the embedded glTF material of a mesh primitive into `out` (including its
 /// gltfPath/texture reference) so nodes can expose it as a Material port. Returns false

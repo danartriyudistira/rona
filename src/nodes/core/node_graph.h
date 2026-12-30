@@ -11,7 +11,22 @@ namespace rona::core {
 
 using json = nlohmann::json;
 
-enum class NodePortType { Texture, Audio, Float, Midi, Mesh, Material, Geometry, Camera, Light, Timeline };
+enum class NodePortType {
+    Texture,
+    Audio,
+    Float,
+    Midi,
+    Mesh,
+    Material,
+    Geometry,
+    Camera,
+    Light,
+    Timeline,
+    Voxels,
+    Points,
+    Branches,
+    Sdf
+};
 enum class NodeDomain { Visual, Audio };
 
 /// Operator family shown in the Node Editor picker, menus and card footer. Visual modules

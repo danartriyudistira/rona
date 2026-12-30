@@ -34,6 +34,7 @@ struct VSOut {
     float3 wpos;
     float3 nrm;
     float2 uv;
+    float ao;
 };
 struct SkyVSOut {
     float4 pos [[position]];
@@ -86,7 +87,7 @@ static inline float shadowVisibility(float4 lightClip, depth2d<float> shadowTex,
 vertex VSOut vsMain(uint vid [[vertex_id]],
                     constant CB& cb [[buffer(0)]],
                     const device float* verts [[buffer(1)]]) {
-    const device float* v = verts + vid * 8;
+    const device float* v = verts + vid * 9;
     float3 pos = float3(v[0], v[1], v[2]);
     float3 nrm = float3(v[3], v[4], v[5]);
     float2 uv = float2(v[6], v[7]);
@@ -96,6 +97,7 @@ vertex VSOut vsMain(uint vid [[vertex_id]],
     o.wpos = wp.xyz;
     o.nrm = rowMul(float4(nrm, 0.0f), cb.World).xyz;
     o.uv = uv;
+    o.ao = v[8];
     return o;
 }
 fragment float4 fsMain(VSOut in [[stage_in]],
@@ -154,10 +156,10 @@ fragment float4 fsMain(VSOut in [[stage_in]],
         float3 unlit = pow(max(base, float3(0.0f)), float3(1.0f / 2.2f));
         return float4(unlit.r * alpha, unlit.g * alpha, unlit.b * alpha, alpha);
     }
-    float ao = 1.0f;
+    float ao = saturatef(in.ao);
     if (cb.MapParams.z > 0.5f) {
         float occ = occlusionTex.sample(samp, uv).r;
-        ao = mix(1.0f, occ, saturatef(cb.TextureParams.y));
+        ao *= mix(1.0f, occ, saturatef(cb.TextureParams.y));
     }
     float3 V = normalize(cb.CameraPos.xyz - in.wpos);
     float NdotV = max(dot(N, V), 0.001f);
@@ -215,7 +217,7 @@ fragment float4 fsMain(VSOut in [[stage_in]],
         Lo += (diff + spec) * radiance * NdotL;
     }
     float3 ambient = base * cb.Ambient.rgb * ao;
-    float3 color = ambient + Lo + emissive;
+    float3 color = ambient + Lo * mix(0.45f, 1.0f, ao) + emissive;
     if (cb.EnvParams.x > 0.5f) {
         float3 R = reflect(-V, N);
         float3 irr = sampleEnv(N, envTex, samp, cb.EnvParams.z);
@@ -584,7 +586,11 @@ struct MetalEngineState {
         MeshData data;
         std::shared_ptr<GltfAsset> gltf;
         int gltfMesh = -1, gltfPrim = -1;
-        if (desc.shape == MeshShape::Gltf) {
+        if (desc.customMesh && !desc.customMesh->vertices.empty() &&
+            !desc.customMesh->indices.empty()) {
+            data.vertices = desc.customMesh->vertices;
+            data.indices = desc.customMesh->indices;
+        } else if (desc.shape == MeshShape::Gltf) {
             if (desc.assetPath.empty()) return nullptr;
             gltf = getGltfAsset(desc.assetPath);
             if (!gltf || !gltf->ok) return nullptr;

@@ -3137,7 +3137,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
     // (solid/gradient/checker unified into the visible color_field module).
     REQUIRE(visualSources == 19);
     REQUIRE(visualEffects == 13);
-    REQUIRE(visual3D == 8);
+    REQUIRE(visual3D == 14); // + 6 generative geometry modules (voxelize..mesh_ao)
     REQUIRE(audioInstruments == 12);
     REQUIRE(audioEffects == 8);
     REQUIRE(utilities == 13); // + Time Slider and FFT Audio utility modules

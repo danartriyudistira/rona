@@ -1,4 +1,5 @@
 ﻿#include "nodes/core/node_spec_builder.h"
+#include "nodes/modules/visual/3d/generative_geometry_nodes.h"
 
 namespace rona::core {
 
@@ -162,6 +163,15 @@ void registerVisual3DNodeSpecs(std::vector<NodeTypeSpec>& out) {
          boolParam("msaa", "MSAA 4x", false),
          choiceParam("tone_map", "Tone Mapping", {"aces", "reinhard", "linear"}, "aces")}));
     mark3D("render3d");
+
+    // Generative geometry family (voxelize -> points -> space colonization -> SDF -> mesh -> AO).
+    registerGenerativeGeometryNodeSpecs(out);
+    for (NodeTypeSpec& spec : out) {
+        if (spec.type == "voxelize" || spec.type == "voxel_points" ||
+            spec.type == "space_colonization" || spec.type == "branch_sdf" ||
+            spec.type == "sdf_mesh" || spec.type == "mesh_ao")
+            spec.category = NodeCategory::Visual3D;
+    }
 }
 
 } // namespace rona::core

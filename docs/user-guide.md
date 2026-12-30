@@ -232,6 +232,40 @@ camera3d ? render3d                     ?
 light3d ? render3d light1..8 ????????????
 ```
 
+### Generative Geometry 3D (Voxel → Space Colonization → SDF + AO)
+
+Modul 3D generatif mengikuti komposisi node-editor *generative geometry*: base geometry
+diubah menjadi voxel, daftar titik, cabang space colonization, signed distance field,
+mesh 3D, lalu ambient occlusion yang di-bake ke vertex:
+
+- `3D Voxelize` (`voxelize`) — input `mesh` (dari `mesh_primitive`, `gltf_mesh`, atau mesh
+  custom), output `voxels`. Parameter **Resolution** (4–64) dan **Fill Interior** (solid
+  voxel via flood-fill; matikan untuk shell/surface saja).
+- `Voxel Points` (`voxel_points`) — input `voxels`, output `points`. Mengubah voxel solid
+  menjadi point cloud dengan **Point Stride** (subsampling per sumbu), **Jitter**, dan
+  **Seed** deterministik.
+- `Space Colonization` (`space_colonization`) — input `points`, output `branches`
+  (skeleton pohon). Parameter **Root X/Y/Z**, **Step Size**, **Influence Radius**,
+  **Kill Distance**, dan **Max Nodes**. Algoritma Runions-style memakai spatial hash
+  sehingga tetap cepat untuk ribuan attractor.
+- `Branches to SDF` (`branch_sdf`) — input `branches`, output `sdf`. Setiap segmen cabang
+  menjadi kapsul; gabungannya di-blend halus menjadi grid signed distance field
+  (**Resolution**, **Branch Radius**, **Smooth Blend**).
+- `SDF to 3D Mesh` (`sdf_mesh`) — input `sdf`, output `mesh` custom (Surface Nets) dengan
+  normal dari gradien SDF dan winding mengarah keluar. Parameter **Iso Level**.
+- `Mesh Ambient Occlusion` (`mesh_ao`) — input `mesh`, output `mesh` dengan nilai AO
+  per-vertex. Memakai sampling SDF di sekitar normal jika upstream menyediakan SDF
+  (pipeline branch SDF), atau fallback voxel occupancy untuk mesh umum. Parameter
+  **AO Strength**, **AO Radius**, **AO Samples**. Vertex AO dikalikan ke ambient/diffuse
+  di shader D3D11/Metal.
+
+Semua hasil berat (voxel grid, point cloud, skeleton, SDF, mesh, AO) di-cache per node
+berdasarkan signature parameter + upstream, jadi graph statis hanya menghitung sekali.
+
+Template siap pakai: **Templates ? Generative Geometry: Voxels -> Space Colonization ->
+SDF + AO (3D)** (merangkai `mesh_primitive → voxelize → voxel_points →
+space_colonization → branch_sdf → sdf_mesh → mesh_ao → geo3d → render3d → output`).
+
 Template siap pakai: di Node Editor pilih **Templates ? ? Basic 3D Scene (PBR Lite + Blend)**.
 Gunakan **Render Scale** pada `render3d` (0.25?1.0) untuk menurunkan biaya GPU/readback di
 mesin hemat daya. Semua parameter Float (rotasi, FOV, intensity, metallic, dll.) dapat
