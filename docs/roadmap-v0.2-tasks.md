@@ -1030,3 +1030,16 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   maupun Advanced Display) tanpa membuka dialog. Receiver Rona di Stage Mapping aktif
   default (`useRonaDefault = true`, termasuk `.rsm` lama tanpa field settings). Suite
   **17046 assertions / 252 test cases**, `ctest` 2/2, release smoke lulus.
+
+- **Fix pipeline input/output Stage Mapping (30 Des, di atas 0.2.10):** input: layer
+  opacity Stage kini diterapkan, routing `useStageLayer`/`stageLayerId` dari layer
+  terisolasi (core + UI combo), Region Mode Rect/Polygon dengan vertex editing, rect
+  berotasi digambar/di-resize sesuai rotasi, `SourceRuntime` retry membuka shared-memory
+  channel untuk sender yang mulai belakangan, referensi layer yatim dibersihkan saat
+  layer/stage dihapus, polygon mode triangle (>=3 titik) diperbaiki. Output: opacity screen
+  diterapkan terakhir (opacity 0 selalu hitam), solo yang di-bypass tidak menyembunyikan
+  slice lain, soft-edge auto-overlap menghormati solo/bypass, screen disabled/langsung
+  dikosongkan, delay screen 0?1000 ms benar-benar menunda frame output window, ukuran
+  maksimum screen disamakan (8192), output window ditutup saat ganti project, guard
+  double-click window tanpa handle. Ditambah test input/output baru; suite
+  **17097 assertions / 261 test cases**; build 2 target, `ctest` 2/2, release smoke lulus.

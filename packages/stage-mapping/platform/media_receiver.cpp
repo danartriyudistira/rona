@@ -1,5 +1,7 @@
 #include "media_receiver.h"
 
+#include "stage_mapping/defaults.h"
+
 #include <QImage>
 #include <QFileInfo>
 
@@ -30,7 +32,7 @@ struct MediaReceiver::Impl {
     int width = 0;
     int height = 0;
     uint64_t nextDueMs = 0;
-    double frameIntervalMs = 33.0;
+    double frameIntervalMs = defaults::kDefaultImageIntervalMs;
     bool opened = false;
     bool failed = false;
 };

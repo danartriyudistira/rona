@@ -1,4 +1,6 @@
 #include "stage_mapping/compositor.h"
+#include "stage_mapping/defaults.h"
+#include "stage_mapping/soft_edge.h"
 
 #include <algorithm>
 #include <array>
@@ -8,6 +10,8 @@
 
 namespace rona::stage {
 namespace {
+
+namespace d = rona::stage::defaults;
 
 struct ColorF {
     float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;
@@ -106,44 +110,179 @@ void blendPixel(Image& img, int x, int y, const ColorF& src, BlendMode mode, boo
     writePixel(img, x, y, out);
 }
 
-float smoothStep(float edge0, float edge1, float x) {
-    if (edge1 <= edge0) return 1.0f;
-    const float t = clamp01((x - edge0) / (edge1 - edge0));
-    return t * t * (3.0f - 2.0f * t);
+void compositeStageLayer(Image& canvas, const LayerDef& layer, const Image& frame) {
+    if (!frame.valid() || !layer.visible || layer.opacity <= 0.0f) return;
+    const float cw = static_cast<float>(canvas.width);
+    const float ch = static_cast<float>(canvas.height);
+    const float dx = layer.dest.x * cw;
+    const float dy = layer.dest.y * ch;
+    const float dw = layer.dest.w * cw;
+    const float dh = layer.dest.h * ch;
+    if (dw <= 0.0f || dh <= 0.0f) return;
+    const float cx = dx + dw * 0.5f;
+    const float cy = dy + dh * 0.5f;
+    const float rot = layer.rotationDeg * 3.14159265358979323846f / 180.0f;
+    const float cosR = std::cos(rot);
+    const float sinR = std::sin(rot);
+
+    int minX = static_cast<int>(std::floor(dx));
+    int maxX = static_cast<int>(std::ceil(dx + dw));
+    int minY = static_cast<int>(std::floor(dy));
+    int maxY = static_cast<int>(std::ceil(dy + dh));
+    if (layer.rotationDeg != 0.0f) {
+        const float rx = std::abs(dw * 0.5f * cosR) + std::abs(dh * 0.5f * sinR);
+        const float ry = std::abs(dw * 0.5f * sinR) + std::abs(dh * 0.5f * cosR);
+        minX = static_cast<int>(std::floor(cx - rx));
+        maxX = static_cast<int>(std::ceil(cx + rx));
+        minY = static_cast<int>(std::floor(cy - ry));
+        maxY = static_cast<int>(std::ceil(cy + ry));
+    }
+    minX = std::clamp(minX, 0, canvas.width - 1);
+    maxX = std::clamp(maxX, 0, canvas.width - 1);
+    minY = std::clamp(minY, 0, canvas.height - 1);
+    maxY = std::clamp(maxY, 0, canvas.height - 1);
+    const float visibleW = std::max(d::kMinVisibleFraction,
+                                    1.0f - layer.crop.left - layer.crop.right);
+    const float visibleH = std::max(d::kMinVisibleFraction,
+                                    1.0f - layer.crop.top - layer.crop.bottom);
+    const float opacity = clamp01(layer.opacity);
+    for (int y = minY; y <= maxY; ++y) {
+        const float py = static_cast<float>(y) + 0.5f - cy;
+        for (int x = minX; x <= maxX; ++x) {
+            const float px = static_cast<float>(x) + 0.5f - cx;
+            float lx, ly;
+            if (rot != 0.0f) {
+                lx = px * cosR + py * sinR + dw * 0.5f;
+                ly = -px * sinR + py * cosR + dh * 0.5f;
+            } else {
+                lx = (static_cast<float>(x) + 0.5f) - dx;
+                ly = (static_cast<float>(y) + 0.5f) - dy;
+            }
+            if (lx < 0.0f || ly < 0.0f || lx >= dw || ly >= dh) continue;
+            float u = lx / dw;
+            float v = ly / dh;
+            if (layer.flipH) u = 1.0f - u;
+            if (layer.flipV) v = 1.0f - v;
+            u = layer.crop.left + u * visibleW;
+            v = layer.crop.top + v * visibleH;
+            ColorF src = sampleBilinear(frame, u, v);
+            src.a *= opacity;
+            blendPixel(canvas, x, y, src, layer.blend, false);
+        }
+    }
 }
 
-float edgeBlendFactor(const EdgeBlend& blend, float u, float v) {
+float edgeBlendFactor(const EdgeBlend& blend, const SoftEdgeWidths& widths, float u, float v) {
+    // Paul Bourke ramp (openVJ/Resolume Soft Edge); Power/Luminance shape the curve so
+    // two overlapping slices sum to 1 at luminance 0.5.
+    const float power =
+        std::clamp(blend.power, d::kMinEdgeBlendPower, d::kMaxEdgeBlendPower);
+    const float luminance = clamp01(blend.luminance);
     float factor = 1.0f;
-    if (blend.left > 0.0f) factor *= smoothStep(0.0f, blend.left, u);
-    if (blend.right > 0.0f) factor *= smoothStep(0.0f, blend.right, 1.0f - u);
-    if (blend.top > 0.0f) factor *= smoothStep(0.0f, blend.top, v);
-    if (blend.bottom > 0.0f) factor *= smoothStep(0.0f, blend.bottom, 1.0f - v);
+    if (widths.left > 0.0f) factor *= softEdgeRamp(u / widths.left, power, luminance);
+    if (widths.right > 0.0f) factor *= softEdgeRamp((1.0f - u) / widths.right, power, luminance);
+    if (widths.top > 0.0f) factor *= softEdgeRamp(v / widths.top, power, luminance);
+    if (widths.bottom > 0.0f)
+        factor *= softEdgeRamp((1.0f - v) / widths.bottom, power, luminance);
     if (factor >= 0.999f) return 1.0f;
-    factor = std::pow(clamp01(factor), std::clamp(blend.power, 0.1f, 8.0f));
-    factor = std::pow(factor, 1.0f / std::clamp(blend.gamma, 0.1f, 8.0f));
-    const float luma = clamp01(blend.luminance);
-    factor = std::max(0.0f, factor * luma);
+    factor = std::pow(clamp01(factor), 1.0f / std::clamp(blend.gamma, d::kMinGamma, d::kMaxGamma));
     return clamp01(factor);
 }
 
+Point2f bilinearPoints(const Point2f& topLeft, const Point2f& topRight,
+                       const Point2f& bottomRight, const Point2f& bottomLeft, float u,
+                       float v) {
+    auto lerp = [](const Point2f& a, const Point2f& b, float t) {
+        return Point2f{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+    };
+    const Point2f top = lerp(topLeft, topRight, u);
+    const Point2f bottom = lerp(bottomLeft, bottomRight, u);
+    return lerp(top, bottom, v);
+}
+
+Point2f cubicPoints(const Point2f& p0, const Point2f& p1, const Point2f& p2,
+                    const Point2f& p3, float t) {
+    const float s = 1.0f - t;
+    const float a = s * s * s;
+    const float b = 3.0f * s * s * t;
+    const float c = 3.0f * s * t * t;
+    const float e = t * t * t;
+    return Point2f{a * p0.x + b * p1.x + c * p2.x + e * p3.x,
+                   a * p0.y + b * p1.y + c * p2.y + e * p3.y};
+}
+
+Point2f catmullRomPoints(const Point2f& p0, const Point2f& p1, const Point2f& p2,
+                         const Point2f& p3, float t) {
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    auto f = [&](float a, float b, float c, float d) {
+        return 0.5f * (2.0f * b + (c - a) * t + (2.0f * a - 5.0f * b + 4.0f * c - d) * t2 +
+                       (3.0f * b - a - 3.0f * c + d) * t3);
+    };
+    return Point2f{f(p0.x, p1.x, p2.x, p3.x), f(p0.y, p1.y, p2.y, p3.y)};
+}
+
+/// Warp mesh UV offset sampling. Linear bilinear and Bezier bicubic/Catmull-Rom modes
+/// adapted from openVJ's warp grid_point (GPL-3.0-or-later, crates/openvj-core/src/output.rs).
 Point2f warpOffset(const WarpMesh& mesh, float u, float v) {
     if (mesh.cols < 2 || mesh.rows < 2) return {};
-    if (mesh.offsets.size() != static_cast<size_t>(mesh.cols) * mesh.rows) return {};
-    const float gx = clamp01(u) * static_cast<float>(mesh.cols - 1);
-    const float gy = clamp01(v) * static_cast<float>(mesh.rows - 1);
-    const int x0 = std::min(static_cast<int>(gx), mesh.cols - 2);
-    const int y0 = std::min(static_cast<int>(gy), mesh.rows - 2);
-    const float tx = gx - static_cast<float>(x0);
-    const float ty = gy - static_cast<float>(y0);
-    auto at = [&](int x, int y) { return mesh.offsets[static_cast<size_t>(y) * mesh.cols + x]; };
-    const Point2f p00 = at(x0, y0);
-    const Point2f p10 = at(x0 + 1, y0);
-    const Point2f p01 = at(x0, y0 + 1);
-    const Point2f p11 = at(x0 + 1, y0 + 1);
-    auto lerp = [&](float a, float b, float c, float d) {
-        return (a * (1.0f - tx) + b * tx) * (1.0f - ty) + (c * (1.0f - tx) + d * tx) * ty;
+    const int cols = mesh.cols;
+    const int rows = mesh.rows;
+    if (mesh.offsets.size() != static_cast<size_t>(cols) * static_cast<size_t>(rows)) return {};
+    const auto get = [&](int c, int r) { return mesh.offsets[static_cast<size_t>(r) * cols + c]; };
+    const auto at = [&](int c, int r) {
+        struct Edge {
+            int near = 0;
+            int farIndex = 0;
+            float k = 0.0f;
+        };
+        auto edge = [](int i, int n) {
+            if (i < 0) return Edge{0, 1, static_cast<float>(i)};
+            if (i >= n) return Edge{n - 1, n - 2, static_cast<float>(i - (n - 1))};
+            return Edge{i, i, 0.0f};
+        };
+        const Edge ec = edge(c, cols);
+        const Edge er = edge(r, rows);
+        const Point2f p = get(ec.near, er.near);
+        const Point2f dc{p.x - get(ec.farIndex, er.near).x, p.y - get(ec.farIndex, er.near).y};
+        const Point2f dr{p.x - get(ec.near, er.farIndex).x, p.y - get(ec.near, er.farIndex).y};
+        return Point2f{p.x + dc.x * std::abs(ec.k) + dr.x * std::abs(er.k),
+                       p.y + dc.y * std::abs(ec.k) + dr.y * std::abs(er.k)};
     };
-    return Point2f{lerp(p00.x, p10.x, p01.x, p11.x), lerp(p00.y, p10.y, p01.y, p11.y)};
+    const float cu = clamp01(u);
+    const float cv = clamp01(v);
+    const float fx = cu * static_cast<float>(cols - 1);
+    const float fy = cv * static_cast<float>(rows - 1);
+    const int cx = std::min(static_cast<int>(std::floor(fx)), cols - 2);
+    const int cy = std::min(static_cast<int>(std::floor(fy)), rows - 2);
+    const float tx = fx - static_cast<float>(cx);
+    const float ty = fy - static_cast<float>(cy);
+    if (!mesh.bezier) {
+        return bilinearPoints(at(cx, cy), at(cx + 1, cy), at(cx + 1, cy + 1), at(cx, cy + 1),
+                              tx, ty);
+    }
+    if ((cols - 1) % 3 == 0 && (rows - 1) % 3 == 0) {
+        // One bicubic Bezier patch per 3x3 block of grid cells.
+        const int blocksX = (cols - 1) / 3;
+        const int blocksY = (rows - 1) / 3;
+        const float bx = cu * static_cast<float>(blocksX);
+        const float by = cv * static_cast<float>(blocksY);
+        const int px = std::min(static_cast<int>(std::floor(bx)), blocksX - 1);
+        const int py = std::min(static_cast<int>(std::floor(by)), blocksY - 1);
+        const float tbx = bx - static_cast<float>(px);
+        const float tby = by - static_cast<float>(py);
+        auto rowPoint = [&](int r) {
+            const int c = px * 3;
+            return cubicPoints(get(c, r), get(c + 1, r), get(c + 2, r), get(c + 3, r), tbx);
+        };
+        const int r = py * 3;
+        return cubicPoints(rowPoint(r), rowPoint(r + 1), rowPoint(r + 2), rowPoint(r + 3), tby);
+    }
+    auto rowPoint = [&](int r) {
+        return catmullRomPoints(at(cx - 1, r), at(cx, r), at(cx + 1, r), at(cx + 2, r), tx);
+    };
+    return catmullRomPoints(rowPoint(cy - 1), rowPoint(cy), rowPoint(cy + 1), rowPoint(cy + 2),
+                            ty);
 }
 
 std::array<double, 9> quadHomography(const std::array<Point2f, 4>& quad) {
@@ -298,7 +437,7 @@ Point2f forwardOutputTransform(const OutputTransform& out, float u, float v) {
 }
 
 Point2f localToStageUv(const InputSelection& input, float u, float v) {
-    if (input.mode == RegionMode::Polygon && input.polygon.size() >= 4) {
+    if (input.mode == RegionMode::Polygon && input.polygon.size() >= 3) {
         if (input.polygon.size() == 4) {
             std::array<Point2f, 4> quad{input.polygon[0], input.polygon[1], input.polygon[2],
                                         input.polygon[3]};
@@ -452,9 +591,8 @@ Image makeTestCard(int width, int height) {
 void applyScreenAdjustments(Image& image, const ScreenAdjustments& adjustments) {
     if (!image.valid()) return;
     auto channel = [&](float v, float mul) {
-        float x = v * adjustments.brightness * adjustments.opacity;
-        x = (x - 0.5f) * adjustments.contrast + 0.5f;
-        x *= mul;
+        float x = (v * adjustments.brightness - 0.5f) * adjustments.contrast + 0.5f;
+        x *= mul * adjustments.opacity;
         return clamp01(x);
     };
     for (size_t i = 0; i + 3 < image.rgba.size(); i += 4) {
@@ -497,8 +635,6 @@ Image StageCompositor::renderStage(const StageProject& project,
     std::stable_sort(ordered.begin(), ordered.end(),
                      [](const LayerDef* a, const LayerDef* b) { return a->zOrder < b->zOrder; });
 
-    const float cw = static_cast<float>(canvas.width);
-    const float ch = static_cast<float>(canvas.height);
     for (const LayerDef* layer : ordered) {
         if (!layer->visible || layer->opacity <= 0.0f) continue;
         const Image* frame = sources.effectiveFrame(layer->sourceId);
@@ -506,82 +642,86 @@ Image StageCompositor::renderStage(const StageProject& project,
         usedSources.insert(layer->sourceId);
         ++stats_.layersDrawn;
         ++stats_.instances;
-
-        const float dx = layer->dest.x * cw;
-        const float dy = layer->dest.y * ch;
-        const float dw = layer->dest.w * cw;
-        const float dh = layer->dest.h * ch;
-        if (dw <= 0.0f || dh <= 0.0f) continue;
-        const float cx = dx + dw * 0.5f;
-        const float cy = dy + dh * 0.5f;
-        const float rot = layer->rotationDeg * 3.14159265358979323846f / 180.0f;
-        const float cosR = std::cos(rot);
-        const float sinR = std::sin(rot);
-
-        int minX = static_cast<int>(std::floor(dx));
-        int maxX = static_cast<int>(std::ceil(dx + dw));
-        int minY = static_cast<int>(std::floor(dy));
-        int maxY = static_cast<int>(std::ceil(dy + dh));
-        if (layer->rotationDeg != 0.0f) {
-            const float rx = std::abs(dw * 0.5f * cosR) + std::abs(dh * 0.5f * sinR);
-            const float ry = std::abs(dw * 0.5f * sinR) + std::abs(dh * 0.5f * cosR);
-            minX = static_cast<int>(std::floor(cx - rx));
-            maxX = static_cast<int>(std::ceil(cx + rx));
-            minY = static_cast<int>(std::floor(cy - ry));
-            maxY = static_cast<int>(std::ceil(cy + ry));
-        }
-        minX = std::clamp(minX, 0, canvas.width - 1);
-        maxX = std::clamp(maxX, 0, canvas.width - 1);
-        minY = std::clamp(minY, 0, canvas.height - 1);
-        maxY = std::clamp(maxY, 0, canvas.height - 1);
-        for (int y = minY; y <= maxY; ++y) {
-            const float py = static_cast<float>(y) + 0.5f - cy;
-            for (int x = minX; x <= maxX; ++x) {
-                const float px = static_cast<float>(x) + 0.5f - cx;
-                float lx, ly;
-                if (rot != 0.0f) {
-                    lx = px * cosR + py * sinR + dw * 0.5f;
-                    ly = -px * sinR + py * cosR + dh * 0.5f;
-                } else {
-                    lx = (static_cast<float>(x) + 0.5f) - dx;
-                    ly = (static_cast<float>(y) + 0.5f) - dy;
-                }
-                if (lx < 0.0f || ly < 0.0f || lx >= dw || ly >= dh) continue;
-                float u = lx / dw;
-                float v = ly / dh;
-                if (layer->flipH) u = 1.0f - u;
-                if (layer->flipV) v = 1.0f - v;
-                const float visibleW = std::max(0.01f, 1.0f - layer->crop.left - layer->crop.right);
-                const float visibleH = std::max(0.01f, 1.0f - layer->crop.top - layer->crop.bottom);
-                u = layer->crop.left + u * visibleW;
-                v = layer->crop.top + v * visibleH;
-                const ColorF src = sampleBilinear(*frame, u, v);
-                blendPixel(canvas, x, y, src, layer->blend, false);
-            }
-        }
+        compositeStageLayer(canvas, *layer, *frame);
     }
     stats_.uniqueSources = static_cast<int>(usedSources.size());
     stats_.frameCopies = 0;
     return canvas;
 }
 
+Image StageCompositor::renderStageLayer(const StageProject& project,
+                                        const SourceRuntime& sources,
+                                        uint64_t stageLayerId) const {
+    const StageDef* stage = activeStage(project);
+    if (!stage || stageLayerId == 0) return {};
+    Image canvas;
+    // Isolated layer raster: neutral black outside the layer's own transformed area so
+    // stage background/composition does not leak into direct-layer Input Selection.
+    canvas.allocate(stage->canvasWidth, stage->canvasHeight, 0, 0, 0, 255);
+    const LayerDef* found = nullptr;
+    auto search = [&](const StageDef& candidate) {
+        if (found) return;
+        for (const LayerDef& layer : candidate.layers) {
+            if (layer.id == stageLayerId) {
+                found = &layer;
+                return;
+            }
+        }
+    };
+    search(*stage);
+    if (!found) {
+        for (const StageDef& candidate : project.stages) {
+            search(candidate);
+            if (found) break;
+        }
+    }
+    if (!found) return canvas;
+    const Image* frame = sources.effectiveFrame(found->sourceId);
+    if (frame && frame->valid()) compositeStageLayer(canvas, *found, *frame);
+    return canvas;
+}
+
 Image StageCompositor::renderScreen(const StageProject& project, const Image& stageRaster,
-                                    const ScreenDef& screen, bool calibration) const {
+                                    const ScreenDef& screen, bool calibration,
+                                    const std::map<uint64_t, Image>* layerRasters,
+                                    TestPatternMode mode) const {
     Image output;
-    const int ow = std::clamp(screen.width, 16, 8192);
-    const int oh = std::clamp(screen.height, 16, 8192);
+    const int ow = std::clamp(screen.width, d::kMinCanvasSize, d::kMaxScreenDim);
+    const int oh = std::clamp(screen.height, d::kMinCanvasSize, d::kMaxScreenDim);
+    // WATCHOUT-style output diagnosis: Muted / White bypass the entire mapping pipeline.
+    if (mode == TestPatternMode::Muted) {
+        output.allocate(ow, oh, 0, 0, 0, 255);
+        return output;
+    }
+    if (mode == TestPatternMode::White) {
+        output.allocate(ow, oh, 255, 255, 255, 255);
+        // White point / colour correction still applies so it can be calibrated visually,
+        // but warp and masks are bypassed.
+        applyScreenAdjustments(output, screen.adjustments);
+        return output;
+    }
+    const bool maskedMode = mode == TestPatternMode::Masked;
+    const bool patternMode = mode == TestPatternMode::Pattern;
     output.allocate(ow, oh, 0, 0, 0, 255);
-    if (!stageRaster.valid()) return output;
+    if (!stageRaster.valid() && !maskedMode) return output;
+    Image patternRaster;
+    const Image* patternOverride = nullptr;
+    if (patternMode && stageRaster.valid()) {
+        patternRaster = makeAlignmentChart(stageRaster.width, stageRaster.height);
+        patternOverride = &patternRaster;
+    }
 
     // Solo rules are per Screen (like a slice screen stack on stage).
     bool anySolo = false;
     for (const SliceDef& slice : project.slices) {
-        if (slice.screenId == screen.id && slice.enabled && slice.input.solo) {
+        if (slice.screenId == screen.id && slice.enabled && !slice.input.bypass &&
+            slice.input.solo) {
             anySolo = true;
             break;
         }
     }
 
+    const SoftEdgeMap autoEdges = computeSoftEdgeWidths(project);
     std::vector<const SliceDef*> slices;
     for (const SliceDef& slice : project.slices) {
         if (slice.screenId != screen.id || !slice.enabled) continue;
@@ -596,8 +736,27 @@ Image StageCompositor::renderScreen(const StageProject& project, const Image& st
     const float h = static_cast<float>(oh);
     for (const SliceDef* slicePtr : slices) {
         const SliceDef& slice = *slicePtr;
+        SoftEdgeWidths blendWidths{slice.output.blend.left, slice.output.blend.right,
+                                   slice.output.blend.top, slice.output.blend.bottom};
+        if (slice.output.blend.autoOverlap) {
+            const auto it = autoEdges.find(slice.id);
+            if (it != autoEdges.end())
+                blendWidths = it->second;
+            else
+                blendWidths = SoftEdgeWidths{};
+        }
         const auto perspectiveH = quadHomography(slice.output.perspective);
         const auto inversePerspective = invertHomography(perspectiveH);
+        // Input routing: default slice takes the composed Stage raster; useStageLayer
+        // takes directly from one isolated Stage layer when the host supplies its raster.
+        // Pattern replaces show content with the alignment chart; Masked uses a white field.
+        const Image* sourceRaster = patternOverride ? patternOverride : &stageRaster;
+        if (!patternOverride && !maskedMode && slice.input.useStageLayer &&
+            slice.input.stageLayerId != 0 && layerRasters) {
+            const auto layerIt = layerRasters->find(slice.input.stageLayerId);
+            if (layerIt != layerRasters->end() && layerIt->second.valid())
+                sourceRaster = &layerIt->second;
+        }
         for (int y = 0; y < oh; ++y) {
             const float v = (static_cast<float>(y) + 0.5f) / h;
             for (int x = 0; x < ow; ++x) {
@@ -619,19 +778,25 @@ Image StageCompositor::renderScreen(const StageProject& project, const Image& st
                 if (slice.output.flipH) su = 1.0f - su;
                 if (slice.output.flipV) sv = 1.0f - sv;
                 if (su < 0.0f || su > 1.0f || sv < 0.0f || sv > 1.0f) continue;
-                const Point2f stageUv = localToStageUv(slice.input, su, sv);
-                if (stageUv.x < 0.0f || stageUv.x > 1.0f || stageUv.y < 0.0f ||
-                    stageUv.y > 1.0f)
-                    continue;
-                ColorF src = sampleBilinear(stageRaster, stageUv.x, stageUv.y);
-                if (src.a <= 0.0f) continue;
-                applyColorCorrection(src, slice.output.color);
-                if (slice.output.isKey) {
-                    const float luma = 0.299f * src.r + 0.587f * src.g + 0.114f * src.b;
-                    src.r = src.g = src.b = luma;
-                    src.a = 1.0f;
+                ColorF src;
+                if (maskedMode) {
+                    // Masked: white field passes through warp/mask/soft-edge geometry only.
+                    src = ColorF{1.0f, 1.0f, 1.0f, 1.0f};
+                } else {
+                    const Point2f stageUv = localToStageUv(slice.input, su, sv);
+                    if (stageUv.x < 0.0f || stageUv.x > 1.0f || stageUv.y < 0.0f ||
+                        stageUv.y > 1.0f)
+                        continue;
+                    src = sampleBilinear(*sourceRaster, stageUv.x, stageUv.y);
+                    if (src.a <= 0.0f) continue;
+                    applyColorCorrection(src, slice.output.color);
+                    if (slice.output.isKey) {
+                        const float luma = 0.299f * src.r + 0.587f * src.g + 0.114f * src.b;
+                        src.r = src.g = src.b = luma;
+                        src.a = 1.0f;
+                    }
                 }
-                const float edge = edgeBlendFactor(slice.output.blend, localU, localV);
+                const float edge = edgeBlendFactor(slice.output.blend, blendWidths, localU, localV);
                 src.r *= edge;
                 src.g *= edge;
                 src.b *= edge;

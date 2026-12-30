@@ -2,6 +2,7 @@
 
 #include <QWidget>
 
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -47,6 +48,7 @@ public:
     QString projectPath() const { return QString::fromStdString(rsmPath_); }
 
     void refreshDisplays();
+    void refreshInputLayerCombo();
     void startUpdates();
     void stopUpdates();
     void shutdownOutputs();
@@ -155,6 +157,9 @@ private:
 
     // Input tab controls
     QLabel* inputSliceLabel_ = nullptr;
+    QComboBox* inMode_ = nullptr;
+    QCheckBox* inUseStageLayer_ = nullptr;
+    QComboBox* inStageLayer_ = nullptr;
     QDoubleSpinBox* inX_ = nullptr;
     QDoubleSpinBox* inY_ = nullptr;
     QDoubleSpinBox* inW_ = nullptr;
@@ -203,14 +208,20 @@ private:
     QDoubleSpinBox* blendGamma_ = nullptr;
     QDoubleSpinBox* blendPower_ = nullptr;
     QDoubleSpinBox* blendLuminance_ = nullptr;
+    QCheckBox* blendAuto_ = nullptr;
     QSpinBox* meshCols_ = nullptr;
     QSpinBox* meshRows_ = nullptr;
+    QCheckBox* meshBezier_ = nullptr;
     QComboBox* outMaskPreset_ = nullptr;
     QCheckBox* outMaskBezier_ = nullptr;
     QCheckBox* outMaskInvert_ = nullptr;
-    QDoubleSpinBox* outMaskLastSpin_ = nullptr; // not used, keeps layout simple
 
+    struct DelayedOutputFrame {
+        uint64_t timestampMs = 0;
+        Image frame;
+    };
     std::map<uint64_t, StageOutputWindow*> outputs_;
+    std::map<uint64_t, std::deque<DelayedOutputFrame>> delayedOutputs_;
     std::map<uint64_t, std::unique_ptr<SpoutReceiver>> spoutReceivers_;
     std::map<uint64_t, std::unique_ptr<NdiReceiver>> ndiReceivers_;
     std::map<uint64_t, std::unique_ptr<MediaReceiver>> mediaReceivers_;

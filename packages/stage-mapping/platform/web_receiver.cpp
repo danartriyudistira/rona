@@ -1,5 +1,7 @@
 #include "web_receiver.h"
 
+#include "stage_mapping/defaults.h"
+
 #include <QByteArray>
 #include <QImage>
 #include <QNetworkAccessManager>
@@ -39,7 +41,7 @@ struct WebReceiver::Impl {
     bool streaming = false;
     uint64_t nextFetchMs = 0;
     uint64_t lastNowMs = 0;
-    uint64_t intervalMs = 1000;
+    uint64_t intervalMs = defaults::kWebPollIntervalMs;
     bool started = false;
 };
 
@@ -126,7 +128,7 @@ bool WebReceiver::receive(Image& out, uint64_t nowMs) {
                     if (qImageToStageImage(image, impl_->pending)) {
                         impl_->hasPending = true;
                         impl_->active = true;
-                        impl_->nextFetchMs = impl_->lastNowMs + 250;
+                        impl_->nextFetchMs = impl_->lastNowMs + defaults::kWebMjpegRetryMs;
                         status_ = "Web: MJPEG live";
                     }
                 }
@@ -164,8 +166,9 @@ bool WebReceiver::receive(Image& out, uint64_t nowMs) {
             impl_->reply = nullptr;
             reply->deleteLater();
             impl_->buffer.clear();
-            impl_->nextFetchMs =
-                impl_->streaming ? impl_->lastNowMs + 500 : impl_->lastNowMs + impl_->intervalMs;
+            impl_->nextFetchMs = impl_->streaming
+                                     ? impl_->lastNowMs + defaults::kWebErrorRetryMs
+                                     : impl_->lastNowMs + impl_->intervalMs;
         });
     }
     return false;

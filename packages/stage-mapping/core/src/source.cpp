@@ -1,4 +1,5 @@
 #include "stage_mapping/source.h"
+#include "stage_mapping/defaults.h"
 
 #include <algorithm>
 #include <atomic>
@@ -19,11 +20,14 @@
 namespace rona::stage {
 namespace {
 
-constexpr uint32_t kMagic = 0x52534D31u; // "RSM1"
+namespace d = rona::stage::defaults;
+
+constexpr uint32_t kMagic = d::kSharedFrameMagic;
 constexpr uint32_t kFormatRgba8 = 1;
-constexpr size_t kMaxFrameBytes = 4096ull * 2160ull * 4ull;
-constexpr int kMaxWidth = 4096;
-constexpr int kMaxHeight = 2160;
+constexpr size_t kMaxFrameBytes = static_cast<size_t>(d::kMaxFrameWidth) *
+                                  static_cast<size_t>(d::kMaxFrameHeight) * 4ull;
+constexpr int kMaxWidth = d::kMaxFrameWidth;
+constexpr int kMaxHeight = d::kMaxFrameHeight;
 
 struct SharedFrameHeader {
     uint32_t magic;
@@ -164,14 +168,14 @@ struct ShmHandle {
 
 } // namespace
 
-const char* defaultRonaOutputChannel() { return "Local\\RonaStageMapping_RonaOutput"; }
+const char* defaultRonaOutputChannel() { return d::kRonaOutputChannel; }
 
 std::string channelNameForSource(const SourceDef& source) {
-    static const std::string prefix = "shm:";
+    static const std::string prefix = d::kSharedMemoryPrefix;
     if (source.locator.rfind(prefix, 0) == 0 && source.locator.size() > prefix.size())
         return source.locator.substr(prefix.size());
     if (source.kind == SourceKind::RonaOutput) return defaultRonaOutputChannel();
-    return std::string("Local\\RonaStageMapping_Bridge_") + sourceKindToString(source.kind) + "_" +
+    return std::string(d::kBridgeChannelPrefix) + sourceKindToString(source.kind) + "_" +
            std::to_string(source.id) + "_" + sanitizeChannelPart(source.locator);
 }
 
@@ -330,8 +334,8 @@ void RonaOutputPublisher::configure(bool enabled, const std::string& channel, in
                                     int height) {
     std::lock_guard<std::mutex> lock(mutex_);
     enabled_ = enabled;
-    if (width > 0) width_ = std::min(width, kMaxWidth);
-    if (height > 0) height_ = std::min(height, kMaxHeight);
+    if (width > 0) width_ = std::min(width, d::kMaxFrameWidth);
+    if (height > 0) height_ = std::min(height, d::kMaxFrameHeight);
     if (!enabled_) {
         writer_.close();
         return;
@@ -453,6 +457,11 @@ void SourceRuntime::poll(uint64_t nowMs) {
             entry.state.detail = "Internal test pattern";
             continue;
         }
+        // Senders/bridges may start after Stage Mapping configured the source; retry the
+        // shared-memory channel until it exists so late-started Rona Output/adapters work.
+        if (entry.reader && !entry.reader->isOpen()) {
+            entry.reader->open(channelNameForSource(def));
+        }
         Image fresh;
         uint64_t seq = 0;
         uint64_t stamp = 0;
@@ -471,7 +480,8 @@ void SourceRuntime::poll(uint64_t nowMs) {
         }
         const uint64_t age =
             now >= entry.state.timestampMs ? now - entry.state.timestampMs : 0;
-        const uint64_t stale = static_cast<uint64_t>(std::max(50, def.staleTimeoutMs));
+        const uint64_t stale =
+            static_cast<uint64_t>(std::max(d::kMinStaleTimeoutMs, def.staleTimeoutMs));
         if (age <= stale) {
             entry.state.status = SourceStatus::Live;
             entry.state.detail = "Live";

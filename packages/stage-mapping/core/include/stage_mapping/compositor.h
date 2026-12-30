@@ -1,5 +1,7 @@
 #pragma once
 
+#include <map>
+
 #include "stage_mapping/source.h"
 #include "stage_mapping/types.h"
 
@@ -28,13 +30,23 @@ public:
         return renderStage(project, sources, base);
     }
 
+    /// Renders one Stage layer in isolation (same transform/crop/flip/opacity) so Input
+    /// Selection can take directly from a layer via `useStageLayer`/`stageLayerId`.
+    Image renderStageLayer(const StageProject& project, const SourceRuntime& sources,
+                           uint64_t stageLayerId) const;
+
     /// Tab 2+3 — Input Selection from Stage and Output Transformation into one Screen.
     /// `calibration=true` draws editor guides; false is the clean live output.
+    /// `layerRasters` supplies isolated layer rasters for slices with
+    /// `input.useStageLayer`; when absent those slices fall back to the Stage raster.
     Image renderScreen(const StageProject& project, const Image& stageRaster,
-                       const ScreenDef& screen, bool calibration) const;
+                       const ScreenDef& screen, bool calibration,
+                       const std::map<uint64_t, Image>* layerRasters = nullptr,
+                       TestPatternMode mode = TestPatternMode::None) const;
     Image renderDisplay(const StageProject& project, const Image& stageRaster,
-                        const DisplayDef& display, bool calibration) const {
-        return renderScreen(project, stageRaster, display, calibration);
+                        const DisplayDef& display, bool calibration,
+                        TestPatternMode mode = TestPatternMode::None) const {
+        return renderScreen(project, stageRaster, display, calibration, nullptr, mode);
     }
 
     const CompositeStats& lastStats() const { return stats_; }
@@ -43,8 +55,12 @@ private:
     mutable CompositeStats stats_;
 };
 
-/// Generates a full-raster test card for aligning outputs/slices.
+/// Generates a full-raster color-bar test card for the Stage input.
 Image makeTestCard(int width, int height);
+
+/// Generates the WATCHOUT-style alignment chart used by TestPatternMode::Pattern:
+/// dark field with high-frequency grid, major lines/center cross, circles and diagonals.
+Image makeAlignmentChart(int width, int height);
 
 /// Applies Screen opacity/brightness/contrast/RGB adjustments in-place.
 void applyScreenAdjustments(Image& image, const ScreenAdjustments& adjustments);

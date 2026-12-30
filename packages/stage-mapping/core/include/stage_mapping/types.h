@@ -97,6 +97,17 @@ enum class RegionMode {
     Polygon = 1,
 };
 
+/// WATCHOUT-style per-display diagnostic output modes. Runtime-only (never saved in .rsm).
+enum class TestPatternMode {
+    None = 0,    ///< normal show output
+    Muted = 1,   ///< black; timeline/source keeps running
+    White = 2,   ///< full white field bypassing warp/mask pipeline
+    Masked = 3,  ///< white field through warp/mask/soft-edge pipeline
+    Pattern = 4, ///< built-in alignment grid through full pipeline
+};
+
+const char* testPatternModeLabel(TestPatternMode mode);
+
 SourceKind sourceKindFromString(const std::string& value);
 std::string sourceKindToString(SourceKind kind);
 const char* sourceKindLabel(SourceKind kind);
@@ -184,6 +195,9 @@ struct WarpMesh {
     int rows = 0;
     /// Normalized UV offsets per grid node (cols * rows).
     std::vector<Point2f> offsets;
+    /// false = linear interpolation; true = cubic Bezier patches (grid sizes 4/7/10...)
+    /// with Catmull-Rom fallback, adapted from openVJ's warp PointMode.
+    bool bezier = false;
 };
 
 struct EdgeBlend {
@@ -193,9 +207,12 @@ struct EdgeBlend {
     float top = 0.0f;
     float bottom = 0.0f;
     float gamma = 2.2f;
-    /// Resolume-style curve tuning: slope power and luminance of the fade center.
-    float power = 1.0f;
-    float luminance = 1.0f;
+    /// Resolume/openVJ soft-edge curve: Paul Bourke ramp power and midpoint luminance.
+    float power = 2.0f;
+    float luminance = 0.5f;
+    /// When true, widths derive automatically from overlaps between this slice's Stage
+    /// input region and other enabled slices (Resolume-style Soft Edge, as in openVJ).
+    bool autoOverlap = false;
 };
 
 // ---------------------------------------------------------------------------

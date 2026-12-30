@@ -83,9 +83,11 @@ void StageOutputWindow::keyPressEvent(QKeyEvent* event) {
 void StageOutputWindow::mouseDoubleClickEvent(QMouseEvent*) {
     fullscreen_ = !fullscreen_;
     if (fullscreen_) {
-        if (QScreen* screen = this->screen() ? this->screen() : windowHandle()->screen()) {
+        QScreen* target = this->screen();
+        if (!target && windowHandle()) target = windowHandle()->screen();
+        if (target) {
             setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
-            setGeometry(screen->geometry());
+            setGeometry(target->geometry());
             showFullScreen();
         }
     } else {

@@ -1,5 +1,7 @@
 #include "ndi_receiver.h"
 
+#include "stage_mapping/defaults.h"
+
 #include <cstring>
 
 #if defined(_WIN32)
@@ -170,7 +172,7 @@ NdiReceiver::NdiReceiver(const std::string& sourceName) : sourceName_(sourceName
         return;
     }
     std::string resolved = sourceName_;
-    if (resolved.rfind("shm:", 0) == 0) {
+    if (resolved.rfind(defaults::kSharedMemoryPrefix, 0) == 0) {
         status_ = "NDI: using shared-memory bridge";
         return;
     }
@@ -222,7 +224,8 @@ bool NdiReceiver::receive(Image& out) {
     const int w = video.xres;
     const int h = video.yres;
     const int stride = video.line_stride_in_bytes;
-    if (w <= 0 || h <= 0 || w > 4096 || h > 2160 || stride <= 0) {
+    if (w <= 0 || h <= 0 || w > defaults::kMaxFrameWidth ||
+        h > defaults::kMaxFrameHeight || stride <= 0) {
         rt.recv_free_video_v2(impl_->recv, &video);
         return false;
     }

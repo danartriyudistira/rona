@@ -1,4 +1,5 @@
 #include "stage_mapping/project.h"
+#include "stage_mapping/defaults.h"
 
 #include <algorithm>
 #include <chrono>
@@ -12,6 +13,7 @@ namespace rona::stage {
 namespace {
 
 using json = nlohmann::json;
+namespace d = rona::stage::defaults;
 
 template <typename T>
 T valueOr(const json& j, const char* key, T fallback) {
@@ -107,7 +109,7 @@ SourceDef sourceFromJson(const json& j) {
     s.kind = sourceKindFromString(valueOr<std::string>(j, "kind", "test_pattern"));
     s.locator = valueOr<std::string>(j, "locator", "");
     s.fallback = fallbackFromString(valueOr<std::string>(j, "fallback", "hold_last_frame"));
-    s.staleTimeoutMs = valueOr<int>(j, "staleTimeoutMs", 1500);
+    s.staleTimeoutMs = valueOr<int>(j, "staleTimeoutMs", d::kStaleTimeoutMs);
     s.enabled = valueOr<bool>(j, "enabled", true);
     return s;
 }
@@ -132,8 +134,8 @@ StageDef stageFromJson(const json& j) {
     if (!j.is_object()) return stage;
     stage.id = valueOr<uint64_t>(j, "id", 0);
     stage.name = valueOr<std::string>(j, "name", "Stage");
-    stage.canvasWidth = valueOr<int>(j, "width", 1920);
-    stage.canvasHeight = valueOr<int>(j, "height", 1080);
+    stage.canvasWidth = valueOr<int>(j, "width", d::kCanvasWidth);
+    stage.canvasHeight = valueOr<int>(j, "height", d::kCanvasHeight);
     if (j.contains("background") && j["background"].is_array() && j["background"].size() >= 4) {
         stage.background.r = static_cast<uint8_t>(
             clampi(readNumber(j["background"][0], 0), 0, 255));
@@ -192,7 +194,10 @@ LayerDef layerFromJson(const json& j) {
 }
 
 json warpToJson(const WarpMesh& m) {
-    return json{{"cols", m.cols}, {"rows", m.rows}, {"offsets", pointsToJson(m.offsets)}};
+    return json{{"cols", m.cols},
+                {"rows", m.rows},
+                {"offsets", pointsToJson(m.offsets)},
+                {"bezier", m.bezier}};
 }
 
 WarpMesh warpFromJson(const json& j) {
@@ -201,13 +206,14 @@ WarpMesh warpFromJson(const json& j) {
     m.cols = valueOr<int>(j, "cols", 0);
     m.rows = valueOr<int>(j, "rows", 0);
     if (j.contains("offsets")) m.offsets = pointsFromJson(j["offsets"]);
+    m.bezier = valueOr<bool>(j, "bezier", false);
     return m;
 }
 
 json blendToJson(const EdgeBlend& b) {
-    return json{{"left", b.left},   {"right", b.right}, {"top", b.top},
-                {"bottom", b.bottom}, {"gamma", b.gamma}, {"power", b.power},
-                {"luminance", b.luminance}};
+    return json{{"left", b.left},         {"right", b.right},         {"top", b.top},
+                {"bottom", b.bottom},     {"gamma", b.gamma},         {"power", b.power},
+                {"luminance", b.luminance}, {"autoOverlap", b.autoOverlap}};
 }
 
 EdgeBlend blendFromJson(const json& j) {
@@ -217,9 +223,10 @@ EdgeBlend blendFromJson(const json& j) {
     b.right = valueOr<float>(j, "right", 0.0f);
     b.top = valueOr<float>(j, "top", 0.0f);
     b.bottom = valueOr<float>(j, "bottom", 0.0f);
-    b.gamma = valueOr<float>(j, "gamma", 2.2f);
-    b.power = valueOr<float>(j, "power", 1.0f);
-    b.luminance = valueOr<float>(j, "luminance", 1.0f);
+    b.gamma = valueOr<float>(j, "gamma", d::kDefaultBlendGamma);
+    b.power = valueOr<float>(j, "power", d::kEdgeBlendPowerDefault);
+    b.luminance = valueOr<float>(j, "luminance", d::kEdgeBlendLuminanceDefault);
+    b.autoOverlap = valueOr<bool>(j, "autoOverlap", false);
     return b;
 }
 
@@ -359,8 +366,8 @@ ScreenDef screenFromJson(const json& j) {
     d.index = valueOr<int>(j, "index", 0);
     d.x = valueOr<int>(j, "x", 0);
     d.y = valueOr<int>(j, "y", 0);
-    d.width = valueOr<int>(j, "width", 1920);
-    d.height = valueOr<int>(j, "height", 1080);
+    d.width = valueOr<int>(j, "width", d::kScreenWidth);
+    d.height = valueOr<int>(j, "height", d::kScreenHeight);
     d.enabled = valueOr<bool>(j, "enabled", true);
     d.primary = valueOr<bool>(j, "primary", false);
     if (j.contains("output") && j["output"].is_object()) {
@@ -536,6 +543,17 @@ const char* screenOutputLabel(ScreenOutputType type) {
     }
 }
 
+const char* testPatternModeLabel(TestPatternMode mode) {
+    switch (mode) {
+    case TestPatternMode::Muted: return "Muted";
+    case TestPatternMode::White: return "White";
+    case TestPatternMode::Masked: return "Masked";
+    case TestPatternMode::Pattern: return "Pattern";
+    case TestPatternMode::None:
+    default: return "None";
+    }
+}
+
 RegionMode regionModeFromString(const std::string& value) {
     return value == "polygon" ? RegionMode::Polygon : RegionMode::Rect;
 }
@@ -600,7 +618,7 @@ StageDef& ensureActiveStage(StageProject& project) {
 
 StageProject makeDefaultProject() {
     StageProject p;
-    p.formatVersion = 3;
+    p.formatVersion = d::kFormatVersion;
     p.name = "Stage Mapping";
     p.nextId = 1;
     p.useRonaDefault = true; // default input from RONA; uncheck to use Add Source
@@ -610,8 +628,8 @@ StageProject makeDefaultProject() {
     StageDef stage;
     stage.id = p.nextId++;
     stage.name = "Stage 1";
-    stage.canvasWidth = 1920;
-    stage.canvasHeight = 1080;
+    stage.canvasWidth = d::kCanvasWidth;
+    stage.canvasHeight = d::kCanvasHeight;
     p.stages.push_back(stage);
     p.activeStageId = stage.id;
 
@@ -619,8 +637,8 @@ StageProject makeDefaultProject() {
     screen.id = p.nextId++;
     screen.name = "Screen 1";
     screen.index = 0;
-    screen.width = 1920;
-    screen.height = 1080;
+    screen.width = d::kScreenWidth;
+    screen.height = d::kScreenHeight;
     screen.outputType = ScreenOutputType::Display;
     screen.primary = true;
     p.displays.push_back(screen);
@@ -638,7 +656,7 @@ StageProject makeDefaultProject() {
 }
 
 void normalizeProject(StageProject& project) {
-    project.formatVersion = 3;
+    project.formatVersion = d::kFormatVersion;
     if (project.name.empty()) project.name = "Stage Mapping";
     if (project.nextId == 0) project.nextId = 1;
 
@@ -685,31 +703,31 @@ void normalizeProject(StageProject& project) {
     if (!activeFound) project.activeStageId = project.stages.front().id;
 
     for (SourceDef& s : project.sources) {
-        s.staleTimeoutMs = clampi(s.staleTimeoutMs, 50, 60000);
+        s.staleTimeoutMs = clampi(s.staleTimeoutMs, d::kMinStaleTimeoutMs, d::kMaxStaleTimeoutMs);
         if (s.name.empty()) s.name = sourceKindLabel(s.kind);
     }
     for (StageDef& stage : project.stages) {
         if (stage.name.empty()) stage.name = "Stage";
-        stage.canvasWidth = clampi(stage.canvasWidth, 16, 16384);
-        stage.canvasHeight = clampi(stage.canvasHeight, 16, 16384);
+        stage.canvasWidth = clampi(stage.canvasWidth, d::kMinCanvasSize, d::kMaxCanvasSize);
+        stage.canvasHeight = clampi(stage.canvasHeight, d::kMinCanvasSize, d::kMaxCanvasSize);
         for (LayerDef& l : stage.layers) {
             l.opacity = clampf(l.opacity, 0.0f, 1.0f);
-            l.dest.w = clampf(l.dest.w, 0.001f, 8.0f);
-            l.dest.h = clampf(l.dest.h, 0.001f, 8.0f);
-            l.dest.x = clampf(l.dest.x, -8.0f, 8.0f);
-            l.dest.y = clampf(l.dest.y, -8.0f, 8.0f);
+            l.dest.w = clampf(l.dest.w, d::kMinRectSize, d::kMaxRectExtent);
+            l.dest.h = clampf(l.dest.h, d::kMinRectSize, d::kMaxRectExtent);
+            l.dest.x = clampf(l.dest.x, -d::kMaxCoordinate, d::kMaxCoordinate);
+            l.dest.y = clampf(l.dest.y, -d::kMaxCoordinate, d::kMaxCoordinate);
             l.rotationDeg = std::isfinite(l.rotationDeg) ? l.rotationDeg : 0.0f;
-            l.crop.left = clampf(l.crop.left, 0.0f, 0.95f);
-            l.crop.right = clampf(l.crop.right, 0.0f, 0.95f);
-            l.crop.top = clampf(l.crop.top, 0.0f, 0.95f);
-            l.crop.bottom = clampf(l.crop.bottom, 0.0f, 0.95f);
-            if (l.crop.left + l.crop.right > 0.95f) {
-                const float scale = 0.95f / (l.crop.left + l.crop.right);
+            l.crop.left = clampf(l.crop.left, 0.0f, d::kMaxCrop);
+            l.crop.right = clampf(l.crop.right, 0.0f, d::kMaxCrop);
+            l.crop.top = clampf(l.crop.top, 0.0f, d::kMaxCrop);
+            l.crop.bottom = clampf(l.crop.bottom, 0.0f, d::kMaxCrop);
+            if (l.crop.left + l.crop.right > d::kMaxCrop) {
+                const float scale = d::kMaxCrop / (l.crop.left + l.crop.right);
                 l.crop.left *= scale;
                 l.crop.right *= scale;
             }
-            if (l.crop.top + l.crop.bottom > 0.95f) {
-                const float scale = 0.95f / (l.crop.top + l.crop.bottom);
+            if (l.crop.top + l.crop.bottom > d::kMaxCrop) {
+                const float scale = d::kMaxCrop / (l.crop.top + l.crop.bottom);
                 l.crop.top *= scale;
                 l.crop.bottom *= scale;
             }
@@ -723,12 +741,13 @@ void normalizeProject(StageProject& project) {
             p.x = clampf(p.x, -2.0f, 3.0f);
             p.y = clampf(p.y, -2.0f, 3.0f);
         }
-        if (m.points.size() > 256) m.points.resize(256);
+        if (m.points.size() > static_cast<size_t>(d::kMaxMaskPoints))
+            m.points.resize(static_cast<size_t>(d::kMaxMaskPoints));
         if (m.enabled && m.points.size() < 3) m.enabled = false;
     };
     auto normalizeMesh = [&](WarpMesh& mesh) {
-        mesh.cols = clampi(mesh.cols, 0, 64);
-        mesh.rows = clampi(mesh.rows, 0, 64);
+        mesh.cols = clampi(mesh.cols, 0, d::kMaxMeshNodes);
+        mesh.rows = clampi(mesh.rows, 0, d::kMaxMeshNodes);
         const size_t expected = mesh.cols >= 2 && mesh.rows >= 2
                                     ? static_cast<size_t>(mesh.cols) * mesh.rows
                                     : 0;
@@ -736,16 +755,27 @@ void normalizeProject(StageProject& project) {
             mesh.offsets.assign(expected, Point2f{0.0f, 0.0f});
     };
 
+    std::set<uint64_t> validLayerIds;
+    for (const StageDef& stage : project.stages)
+        for (const LayerDef& layer : stage.layers) validLayerIds.insert(layer.id);
+
     for (SliceDef& s : project.slices) {
         InputSelection& in = s.input;
-        in.region.w = clampf(in.region.w, 0.001f, 8.0f);
-        in.region.h = clampf(in.region.h, 0.001f, 8.0f);
-        in.region.x = clampf(in.region.x, -8.0f, 8.0f);
-        in.region.y = clampf(in.region.y, -8.0f, 8.0f);
+        if (in.stageLayerId != 0 && validLayerIds.find(in.stageLayerId) == validLayerIds.end()) {
+            // Deleted/missing layer: drop the direct-layer routing instead of leaving a
+            // dangling reference that would fail validation and block saving.
+            in.useStageLayer = false;
+            in.stageLayerId = 0;
+        }
+        if (in.useStageLayer && in.stageLayerId == 0) in.useStageLayer = false;
+        in.region.w = clampf(in.region.w, d::kMinRectSize, d::kMaxRectExtent);
+        in.region.h = clampf(in.region.h, d::kMinRectSize, d::kMaxRectExtent);
+        in.region.x = clampf(in.region.x, -d::kMaxCoordinate, d::kMaxCoordinate);
+        in.region.y = clampf(in.region.y, -d::kMaxCoordinate, d::kMaxCoordinate);
         in.rotationDeg = std::isfinite(in.rotationDeg) ? in.rotationDeg : 0.0f;
         for (Point2f& p : in.polygon) {
-            p.x = clampf(p.x, -4.0f, 5.0f);
-            p.y = clampf(p.y, -4.0f, 5.0f);
+            p.x = clampf(p.x, -d::kMaxPolygonCoordinate, d::kMaxPolygonCoordinate + 1.0f);
+            p.y = clampf(p.y, -d::kMaxPolygonCoordinate, d::kMaxPolygonCoordinate + 1.0f);
         }
         if (in.mode == RegionMode::Polygon && in.polygon.size() < 3) {
             in.mode = RegionMode::Rect;
@@ -754,28 +784,28 @@ void normalizeProject(StageProject& project) {
         normalizeMask(in.mask);
 
         OutputTransform& out = s.output;
-        out.x = clampf(out.x, -4.0f, 4.0f);
-        out.y = clampf(out.y, -4.0f, 4.0f);
-        out.scaleX = clampf(out.scaleX, 0.001f, 8.0f);
-        out.scaleY = clampf(out.scaleY, 0.001f, 8.0f);
+        out.x = clampf(out.x, -d::kMaxPolygonCoordinate, d::kMaxPolygonCoordinate);
+        out.y = clampf(out.y, -d::kMaxPolygonCoordinate, d::kMaxPolygonCoordinate);
+        out.scaleX = clampf(out.scaleX, d::kMinScale, d::kMaxScale);
+        out.scaleY = clampf(out.scaleY, d::kMinScale, d::kMaxScale);
         out.rotationDeg = std::isfinite(out.rotationDeg) ? out.rotationDeg : 0.0f;
         for (Point2f& p : out.perspective) {
-            p.x = clampf(p.x, -4.0f, 5.0f);
-            p.y = clampf(p.y, -4.0f, 5.0f);
+            p.x = clampf(p.x, -d::kMaxPolygonCoordinate, d::kMaxPolygonCoordinate + 1.0f);
+            p.y = clampf(p.y, -d::kMaxPolygonCoordinate, d::kMaxPolygonCoordinate + 1.0f);
         }
         normalizeMesh(out.mesh);
         for (MaskDef& m : out.masks) normalizeMask(m);
-        out.color.brightness = clampf(out.color.brightness, 0.0f, 4.0f);
-        out.color.contrast = clampf(out.color.contrast, 0.0f, 4.0f);
-        out.color.r = clampf(out.color.r, 0.0f, 4.0f);
-        out.color.g = clampf(out.color.g, 0.0f, 4.0f);
-        out.color.b = clampf(out.color.b, 0.0f, 4.0f);
-        out.blend.left = clampf(out.blend.left, 0.0f, 0.5f);
-        out.blend.right = clampf(out.blend.right, 0.0f, 0.5f);
-        out.blend.top = clampf(out.blend.top, 0.0f, 0.5f);
-        out.blend.bottom = clampf(out.blend.bottom, 0.0f, 0.5f);
-        out.blend.gamma = clampf(out.blend.gamma, 0.1f, 8.0f);
-        out.blend.power = clampf(out.blend.power, 0.1f, 8.0f);
+        out.color.brightness = clampf(out.color.brightness, 0.0f, d::kMaxColorMultiplier);
+        out.color.contrast = clampf(out.color.contrast, 0.0f, d::kMaxColorMultiplier);
+        out.color.r = clampf(out.color.r, 0.0f, d::kMaxColorMultiplier);
+        out.color.g = clampf(out.color.g, 0.0f, d::kMaxColorMultiplier);
+        out.color.b = clampf(out.color.b, 0.0f, d::kMaxColorMultiplier);
+        out.blend.left = clampf(out.blend.left, 0.0f, d::kMaxEdgeBlendWidth);
+        out.blend.right = clampf(out.blend.right, 0.0f, d::kMaxEdgeBlendWidth);
+        out.blend.top = clampf(out.blend.top, 0.0f, d::kMaxEdgeBlendWidth);
+        out.blend.bottom = clampf(out.blend.bottom, 0.0f, d::kMaxEdgeBlendWidth);
+        out.blend.gamma = clampf(out.blend.gamma, d::kMinGamma, d::kMaxGamma);
+        out.blend.power = clampf(out.blend.power, d::kMinEdgeBlendPower, d::kMaxEdgeBlendPower);
         out.blend.luminance = clampf(out.blend.luminance, 0.0f, 2.0f);
     }
     std::stable_sort(project.slices.begin(), project.slices.end(),
@@ -783,21 +813,22 @@ void normalizeProject(StageProject& project) {
 
     for (ScreenDef& d : project.displays) {
         d.index = std::max(0, d.index);
-        d.width = clampi(d.width, 16, 16384);
-        d.height = clampi(d.height, 16, 16384);
-        d.delayMs = clampi(d.delayMs, 0, 1000);
+        d.width = clampi(d.width, d::kMinCanvasSize, d::kMaxScreenDim);
+        d.height = clampi(d.height, d::kMinCanvasSize, d::kMaxScreenDim);
+        d.delayMs = clampi(d.delayMs, d::kMinDelayMs, d::kMaxDelayMs);
         d.adjustments.opacity = clampf(d.adjustments.opacity, 0.0f, 1.0f);
-        d.adjustments.brightness = clampf(d.adjustments.brightness, 0.0f, 4.0f);
-        d.adjustments.contrast = clampf(d.adjustments.contrast, 0.0f, 4.0f);
-        d.adjustments.r = clampf(d.adjustments.r, 0.0f, 4.0f);
-        d.adjustments.g = clampf(d.adjustments.g, 0.0f, 4.0f);
-        d.adjustments.b = clampf(d.adjustments.b, 0.0f, 4.0f);
+        d.adjustments.brightness = clampf(d.adjustments.brightness, 0.0f, d::kMaxColorMultiplier);
+        d.adjustments.contrast = clampf(d.adjustments.contrast, 0.0f, d::kMaxColorMultiplier);
+        d.adjustments.r = clampf(d.adjustments.r, 0.0f, d::kMaxColorMultiplier);
+        d.adjustments.g = clampf(d.adjustments.g, 0.0f, d::kMaxColorMultiplier);
+        d.adjustments.b = clampf(d.adjustments.b, 0.0f, d::kMaxColorMultiplier);
     }
     for (ProjectorFineTune& f : project.projectorStacking.fineTune) {
-        f.scaleX = clampf(f.scaleX, 0.1f, 4.0f);
-        f.scaleY = clampf(f.scaleY, 0.1f, 4.0f);
-        f.brightness = clampf(f.brightness, 0.0f, 4.0f);
-        f.contrast = clampf(f.contrast, 0.0f, 4.0f);
+        const float minScale = 1.0f / static_cast<float>(d::kMaxFineTuneScale);
+        f.scaleX = clampf(f.scaleX, minScale, d::kMaxFineTuneScale);
+        f.scaleY = clampf(f.scaleY, minScale, d::kMaxFineTuneScale);
+        f.brightness = clampf(f.brightness, 0.0f, d::kMaxFineTuneScale);
+        f.contrast = clampf(f.contrast, 0.0f, d::kMaxFineTuneScale);
     }
 }
 
@@ -842,7 +873,8 @@ std::vector<std::string> validateProject(const StageProject& project) {
         if (!screenIds.insert(d.id).second)
             errors.push_back("duplicate screen id " + std::to_string(d.id));
         if (d.width <= 0 || d.height <= 0) errors.push_back("screen size must be positive");
-        if (d.delayMs < 0 || d.delayMs > 1000) errors.push_back("screen delay out of range");
+        if (d.delayMs < d::kMinDelayMs || d.delayMs > d::kMaxDelayMs)
+            errors.push_back("screen delay out of range");
     }
     std::set<uint64_t> sliceIds;
     for (const SliceDef& s : project.slices) {
@@ -883,8 +915,8 @@ json projectToJson(const StageProject& project) {
     json slices = json::array();
     for (const SliceDef& s : project.slices) slices.push_back(sliceToJson(s));
 
-    return json{{"format", "rona-stage-mapping"},
-                {"formatVersion", 3},
+    return json{{"format", d::kFormatName},
+                {"formatVersion", d::kFormatVersion},
                 {"name", project.name},
                 {"settings",
                  {{"showCalibration", project.showCalibration},
@@ -907,10 +939,10 @@ bool projectFromJson(const json& j, StageProject& out, std::string* error) {
     };
     if (!j.is_object()) return fail("root must be a JSON object");
     if (j.contains("format") && j["format"].is_string() &&
-        j["format"].get<std::string>() != "rona-stage-mapping")
+        j["format"].get<std::string>() != d::kFormatName)
         return fail("not a rona-stage-mapping document");
     const int version = valueOr<int>(j, "formatVersion", 1);
-    if (version < 1 || version > 3)
+    if (version < 1 || version > d::kFormatVersion)
         return fail("unsupported rsm formatVersion " + std::to_string(version));
 
     StageProject p;
@@ -936,8 +968,8 @@ bool projectFromJson(const json& j, StageProject& out, std::string* error) {
         if (stageJson.contains("sources") && stageJson["sources"].is_array())
             for (const json& item : stageJson["sources"]) p.sources.push_back(sourceFromJson(item));
         StageDef stage;
-        stage.canvasWidth = valueOr<int>(stageJson, "width", 1920);
-        stage.canvasHeight = valueOr<int>(stageJson, "height", 1080);
+        stage.canvasWidth = valueOr<int>(stageJson, "width", d::kCanvasWidth);
+        stage.canvasHeight = valueOr<int>(stageJson, "height", d::kCanvasHeight);
         if (stageJson.contains("background") && stageJson["background"].is_array() &&
             stageJson["background"].size() >= 4) {
             stage.background.r = static_cast<uint8_t>(
@@ -964,8 +996,8 @@ bool projectFromJson(const json& j, StageProject& out, std::string* error) {
         StageDef stage;
         if (j.contains("canvas") && j["canvas"].is_object()) {
             const json& canvas = j["canvas"];
-            stage.canvasWidth = valueOr<int>(canvas, "width", 1920);
-            stage.canvasHeight = valueOr<int>(canvas, "height", 1080);
+            stage.canvasWidth = valueOr<int>(canvas, "width", d::kCanvasWidth);
+            stage.canvasHeight = valueOr<int>(canvas, "height", d::kCanvasHeight);
             if (canvas.contains("background") && canvas["background"].is_array() &&
                 canvas["background"].size() >= 4) {
                 stage.background.r = static_cast<uint8_t>(

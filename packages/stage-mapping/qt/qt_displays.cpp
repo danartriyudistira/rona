@@ -3,6 +3,7 @@
 #include <QGuiApplication>
 #include <QScreen>
 
+#include "stage_mapping/defaults.h"
 #include "stage_mapping/project.h"
 
 namespace rona::stage {
@@ -33,8 +34,8 @@ std::vector<DisplayDef> enumerateQtDisplays() {
         DisplayDef fallback;
         fallback.name = "Display 1";
         fallback.index = 0;
-        fallback.width = 1920;
-        fallback.height = 1080;
+        fallback.width = defaults::kScreenWidth;
+        fallback.height = defaults::kScreenHeight;
         fallback.enabled = true;
         fallback.primary = true;
         displays.push_back(fallback);

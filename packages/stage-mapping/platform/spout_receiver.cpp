@@ -1,5 +1,7 @@
 #include "spout_receiver.h"
 
+#include "stage_mapping/defaults.h"
+
 #include <vector>
 
 #if defined(RONA_STAGE_HAVE_SPOUT) && defined(_WIN32)
@@ -70,7 +72,8 @@ bool SpoutReceiver::receive(Image& out) {
         impl_->dx.ReceiveImage(nullptr, 0, 0, false, false);
         const unsigned int w = impl_->dx.GetSenderWidth();
         const unsigned int h = impl_->dx.GetSenderHeight();
-        if (w == 0 || h == 0 || w > 4096 || h > 2160) {
+        if (w == 0 || h == 0 || w > static_cast<unsigned int>(defaults::kMaxFrameWidth) ||
+            h > static_cast<unsigned int>(defaults::kMaxFrameHeight)) {
             status_ = "Spout: waiting for sender";
             return false;
         }

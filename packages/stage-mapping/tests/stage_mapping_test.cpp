@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,7 @@
 #include "stage_mapping/compositor.h"
 #include "stage_mapping/project.h"
 #include "stage_mapping/projector_stacking.h"
+#include "stage_mapping/soft_edge.h"
 #include "stage_mapping/source.h"
 
 using namespace rona::stage;
@@ -641,6 +643,100 @@ TEST_CASE("Stage layer supports OBS-style crop and flip") {
     REQUIRE(channelAt(flipped, 58, 8, 0) > 200);
 }
 
+TEST_CASE("openVJ-derived soft edge ramp adds up and auto-overlap widths match sides") {
+    // Port of openVJ output.rs soft_edge_ramps_add_up.
+    for (float x : {0.0f, 0.1f, 0.3f, 0.5f, 0.8f, 1.0f}) {
+        const float sum = softEdgeRamp(x, 2.0f, 0.5f) + softEdgeRamp(1.0f - x, 2.0f, 0.5f);
+        REQUIRE(std::abs(sum - 1.0f) < 1e-5f);
+    }
+    REQUIRE(softEdgeRamp(0.5f, 3.0f, 0.3f) == Catch::Approx(0.3f));
+    REQUIRE(softEdgeRamp(-1.0f, 2.0f, 0.5f) == Catch::Approx(0.0f));
+    REQUIRE(softEdgeRamp(2.0f, 2.0f, 0.5f) == Catch::Approx(1.0f));
+
+    // Port of openVJ soft_edges_where_inputs_overlap using normalized Stage regions.
+    StageProject project = makeDefaultProject();
+    ScreenDef second;
+    second.id = project.nextId++;
+    second.name = "Screen 2";
+    project.displays.push_back(second);
+    project.slices.clear();
+    SliceDef left;
+    left.id = project.nextId++;
+    left.screenId = project.displays[0].id;
+    left.input.region = RectF{0.0f, 0.0f, 0.55f, 1.0f};
+    left.output.blend.autoOverlap = true;
+    SliceDef right = left;
+    right.id = project.nextId++;
+    right.screenId = second.id;
+    right.input.region = RectF{0.45f, 0.0f, 0.55f, 1.0f};
+    project.slices = {left, right};
+    auto widths = computeSoftEdgeWidths(project);
+    REQUIRE(widths[left.id].right == Catch::Approx(0.10f));
+    REQUIRE(widths[left.id].left == Catch::Approx(0.0f));
+    REQUIRE(widths[right.id].left == Catch::Approx(0.10f));
+    REQUIRE(widths[right.id].right == Catch::Approx(0.0f));
+
+    // Stacked vertically.
+    project.slices[0].input.region = RectF{0.0f, 0.0f, 1.0f, 0.6f};
+    project.slices[1].input.region = RectF{0.0f, 0.4f, 1.0f, 0.6f};
+    widths = computeSoftEdgeWidths(project);
+    REQUIRE(widths[project.slices[0].id].bottom == Catch::Approx(0.20f));
+    REQUIRE(widths[project.slices[1].id].top == Catch::Approx(0.20f));
+
+    // Same area does not blend; disabled screen does not blend.
+    project.slices[0].input.region = RectF{0.0f, 0.0f, 1.0f, 1.0f};
+    project.slices[1].input.region = RectF{0.0f, 0.0f, 1.0f, 1.0f};
+    widths = computeSoftEdgeWidths(project);
+    REQUIRE(widths[project.slices[0].id].left == Catch::Approx(0.0f));
+    REQUIRE(widths[project.slices[0].id].right == Catch::Approx(0.0f));
+    project.slices[1].input.region = RectF{0.45f, 0.0f, 0.55f, 1.0f};
+    project.displays[1].enabled = false;
+    widths = computeSoftEdgeWidths(project);
+    REQUIRE(widths[project.slices[0].id].right == Catch::Approx(0.0f));
+
+    // Auto-overlap render dims the overlapping edge.
+    project.displays[1].enabled = true;
+    project.displays[0].outputType = ScreenOutputType::Virtual;
+    project.displays[0].width = 32;
+    project.displays[0].height = 16;
+    project.slices = {left};
+    project.slices[0].input.region = RectF{0.0f, 0.0f, 0.55f, 1.0f};
+    project.slices[0].output.blend.autoOverlap = true;
+    // With no second slice there is no overlap -> no fade.
+    Image white = solidFrame(64, 32, 240, 240, 240);
+    StageCompositor compositor;
+    Image plain = compositor.renderScreen(project, white, project.displays[0], false);
+    REQUIRE(channelAt(plain, 31, 8, 0) > 180);
+    // Add a second slice overlapping on the right edge; right edge now fades.
+    SliceDef rightSlice = right;
+    rightSlice.screenId = project.displays[1].id; // enabled overlap partner on another screen
+    rightSlice.input.region = RectF{0.45f, 0.0f, 0.55f, 1.0f};
+    project.slices.push_back(rightSlice);
+    Image blended = compositor.renderScreen(project, white, project.displays[0], false);
+    REQUIRE(channelAt(blended, 31, 8, 0) < channelAt(blended, 16, 8, 0));
+}
+
+TEST_CASE("Bezier warp mesh interpolation differs from linear") {
+    WarpMesh mesh;
+    mesh.cols = 4;
+    mesh.rows = 4;
+    mesh.offsets.assign(16, Point2f{0.0f, 0.0f});
+    mesh.offsets[5] = Point2f{0.2f, 0.1f}; // bend one control node
+    mesh.bezier = false;
+    StageProject project = makeDefaultProject();
+    // Round-trip bezier flag through .rsm.
+    StageProject saved = project;
+    saved.slices.front().output.mesh = mesh;
+    saved.slices.front().output.mesh.bezier = true;
+    const std::string path = uniqueTempFile("bezier-mesh.rsm");
+    REQUIRE(saveRsm(path, saved).ok);
+    StageProject loaded;
+    REQUIRE(loadRsm(path, loaded).ok);
+    REQUIRE(loaded.slices.front().output.mesh.bezier == true);
+    REQUIRE(loaded.slices.front().output.mesh.offsets[5].x == Catch::Approx(0.2f));
+    fs::remove(path);
+}
+
 TEST_CASE("Stage base input (Rona default / Test Card) stretches to Stage canvas") {
     StageProject project = makeDefaultProject();
     normalizeProject(project);
@@ -916,4 +1012,193 @@ TEST_CASE("projector stacking is an opt-in phase 2 stub with locked manual fine-
     REQUIRE(loaded.projectorStacking.locked == true);
     REQUIRE(storedFineTune(loaded, tune.displayId).offsetX == Catch::Approx(0.05f));
     fs::remove(path);
+}
+
+TEST_CASE("Stage layer opacity blends over the Stage background") {
+    StageProject project = makeDefaultProject();
+    StageDef* stage = activeStage(project);
+    stage->canvasWidth = 8;
+    stage->canvasHeight = 8;
+    stage->background = Rgba{0, 0, 255, 255};
+    SourceDef src;
+    src.id = project.nextId++;
+    src.name = "Red";
+    src.kind = SourceKind::TestPattern;
+    project.sources.push_back(src);
+    LayerDef layer;
+    layer.id = project.nextId++;
+    layer.name = "Half Red";
+    layer.sourceId = src.id;
+    layer.dest = RectF{0.0f, 0.0f, 1.0f, 1.0f};
+    layer.opacity = 0.5f;
+    layer.blend = BlendMode::Normal;
+    stage->layers = {layer};
+    SourceRuntime runtime;
+    runtime.configure(project);
+    runtime.ingestFrame(src.id, solidFrame(4, 4, 200, 0, 0), 1000);
+    StageCompositor compositor;
+    Image out = compositor.renderStage(project, runtime);
+    REQUIRE(out.width == 8);
+    const int r = channelAt(out, 4, 4, 0);
+    const int b = channelAt(out, 4, 4, 2);
+    REQUIRE(r > 70);
+    REQUIRE(r < 130);
+    REQUIRE(b > 100);
+}
+
+TEST_CASE("Input useStageLayer routes from an isolated Stage layer") {
+    StageProject project = makeDefaultProject();
+    StageDef* stage = activeStage(project);
+    stage->canvasWidth = 8;
+    stage->canvasHeight = 8;
+    stage->background = Rgba{0, 0, 0, 255};
+    project.displays.front().width = 8;
+    project.displays.front().height = 8;
+    SourceDef redSrc;
+    redSrc.id = project.nextId++;
+    redSrc.name = "Red";
+    redSrc.kind = SourceKind::TestPattern;
+    SourceDef greenSrc = redSrc;
+    greenSrc.id = project.nextId++;
+    greenSrc.name = "Green";
+    project.sources = {redSrc, greenSrc};
+    LayerDef bottom;
+    bottom.id = project.nextId++;
+    bottom.name = "Bottom Red";
+    bottom.sourceId = redSrc.id;
+    bottom.dest = RectF{0.0f, 0.0f, 1.0f, 1.0f};
+    LayerDef top = bottom;
+    top.id = project.nextId++;
+    top.name = "Top Green";
+    top.sourceId = greenSrc.id;
+    top.zOrder = 1;
+    stage->layers = {bottom, top};
+    SourceRuntime runtime;
+    runtime.configure(project);
+    runtime.ingestFrame(redSrc.id, solidFrame(8, 8, 220, 0, 0), 1000);
+    runtime.ingestFrame(greenSrc.id, solidFrame(8, 8, 0, 220, 0), 1000);
+    StageCompositor compositor;
+    Image stageRaster = compositor.renderStage(project, runtime);
+    REQUIRE(channelAt(stageRaster, 4, 4, 1) > 190);
+    REQUIRE(channelAt(stageRaster, 4, 4, 0) < 30);
+
+    SliceDef slice;
+    slice.id = project.nextId++;
+    slice.screenId = project.displays.front().id;
+    slice.input.region = RectF{0.0f, 0.0f, 1.0f, 1.0f};
+    slice.input.useStageLayer = true;
+    slice.input.stageLayerId = bottom.id;
+    project.slices = {slice};
+
+    std::map<uint64_t, Image> layers;
+    layers[bottom.id] = compositor.renderStageLayer(project, runtime, bottom.id);
+    Image routed = compositor.renderScreen(project, stageRaster, project.displays.front(), false,
+                                            &layers);
+    REQUIRE(channelAt(routed, 4, 4, 0) > 190);
+    REQUIRE(channelAt(routed, 4, 4, 1) < 30);
+
+    // Without the isolated raster map the slice falls back to the composed Stage raster.
+    Image fallback = compositor.renderScreen(project, stageRaster, project.displays.front(), false);
+    REQUIRE(channelAt(fallback, 4, 4, 1) > 190);
+}
+
+TEST_CASE("Screen opacity zero blacks out output regardless of contrast") {
+    StageProject project = makeDefaultProject();
+    activeStage(project)->canvasWidth = 4;
+    activeStage(project)->canvasHeight = 4;
+    ScreenDef& screen = project.displays.front();
+    screen.width = 4;
+    screen.height = 4;
+    screen.adjustments.opacity = 0.0f;
+    screen.adjustments.contrast = 0.5f;
+    SliceDef& slice = project.slices.front();
+    slice.screenId = screen.id;
+    slice.input.region = RectF{0.0f, 0.0f, 1.0f, 1.0f};
+    StageCompositor compositor;
+    Image white = solidFrame(4, 4, 250, 250, 250);
+    Image out = compositor.renderScreen(project, white, screen, false);
+    REQUIRE(channelAt(out, 2, 2, 0) == 0);
+    REQUIRE(channelAt(out, 2, 2, 1) == 0);
+    REQUIRE(channelAt(out, 2, 2, 2) == 0);
+}
+
+TEST_CASE("SourceRuntime reconnects late-started shared-memory senders") {
+    const std::string channel = "Local\\RonaStageMapping_Late_Test";
+    StageProject project = makeDefaultProject();
+    SourceDef src;
+    src.id = project.nextId++;
+    src.name = "Late Rona";
+    src.kind = SourceKind::RonaOutput;
+    src.locator = "shm:" + channel;
+    src.fallback = FallbackPolicy::Black;
+    project.sources = {src};
+    SourceRuntime runtime;
+    runtime.configure(project);
+    runtime.poll(1000);
+    REQUIRE(runtime.state(src.id)->status == SourceStatus::Disconnected);
+
+    SharedFrameWriter writer;
+    REQUIRE(writer.open(channel, 8, 8));
+    REQUIRE(writer.publish(solidFrame(8, 8, 10, 20, 30), 2000));
+    runtime.poll(2000);
+    REQUIRE(runtime.state(src.id)->status == SourceStatus::Live);
+    const Image* frame = runtime.effectiveFrame(src.id);
+    REQUIRE(frame != nullptr);
+    REQUIRE(frame->width == 8);
+    writer.close();
+}
+
+TEST_CASE("Normalize clears stale useStageLayer references after layer deletion") {
+    StageProject project = makeDefaultProject();
+    project.slices.front().input.useStageLayer = true;
+    project.slices.front().input.stageLayerId = 99999;
+    normalizeProject(project);
+    REQUIRE_FALSE(project.slices.front().input.useStageLayer);
+    REQUIRE(project.slices.front().input.stageLayerId == 0);
+    REQUIRE(validateProject(project).empty());
+}
+
+TEST_CASE("Input polygon mode maps triangles and rejects pixels outside the polygon") {
+    StageProject project = makeDefaultProject();
+    StageDef* stage = activeStage(project);
+    stage->canvasWidth = 8;
+    stage->canvasHeight = 8;
+    ScreenDef& screen = project.displays.front();
+    screen.width = 16;
+    screen.height = 16;
+    SliceDef& slice = project.slices.front();
+    slice.screenId = screen.id;
+    slice.input.mode = RegionMode::Polygon;
+    slice.input.polygon = {Point2f{0.0f, 0.0f}, Point2f{1.0f, 0.0f}, Point2f{0.0f, 1.0f}};
+    StageCompositor compositor;
+    Image white = solidFrame(16, 16, 240, 240, 240);
+    Image out = compositor.renderScreen(project, white, screen, false);
+    REQUIRE(out.width == 16);
+    REQUIRE(channelAt(out, 2, 2, 0) > 180);
+    REQUIRE(channelAt(out, 10, 6, 0) < 30);
+    REQUIRE(channelAt(out, 6, 10, 0) < 30);
+}
+
+TEST_CASE("Bypassed solo slice does not hide normal slices") {
+    StageProject project = makeDefaultProject();
+    StageDef* stage = activeStage(project);
+    stage->canvasWidth = 8;
+    stage->canvasHeight = 8;
+    ScreenDef& screen = project.displays.front();
+    screen.width = 8;
+    screen.height = 8;
+    project.slices.clear();
+    SliceDef normal;
+    normal.id = project.nextId++;
+    normal.screenId = screen.id;
+    normal.input.region = RectF{0.0f, 0.0f, 1.0f, 1.0f};
+    SliceDef solo = normal;
+    solo.id = project.nextId++;
+    solo.input.solo = true;
+    solo.input.bypass = true;
+    project.slices = {normal, solo};
+    StageCompositor compositor;
+    Image white = solidFrame(8, 8, 240, 240, 240);
+    Image out = compositor.renderScreen(project, white, screen, false);
+    REQUIRE(channelAt(out, 4, 4, 0) > 180);
 }

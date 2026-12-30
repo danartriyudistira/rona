@@ -42,12 +42,15 @@
 #include "ndi_receiver.h"
 #include "qt_displays.h"
 #include "spout_receiver.h"
+#include "stage_mapping/defaults.h"
 #include "stage_mapping/project.h"
 #include "stage_output_window.h"
 #include "web_receiver.h"
 
 namespace rona::stage {
 namespace {
+
+namespace d = rona::stage::defaults;
 
 template <typename W, typename V>
 void setSilently(W* widget, V value) {
@@ -101,6 +104,33 @@ bool pointInPoints(const std::vector<Point2f>& poly, float x, float y) {
             inside = !inside;
     }
     return inside;
+}
+
+constexpr float kPi = 3.14159265358979323846f;
+
+/// Corners of a rectangular Input Selection in normalized Stage space, respecting
+/// `rotationDeg` around the region center (matches compositor localToStageUv()).
+std::array<Point2f, 4> inputRectCorners(const InputSelection& in) {
+    const RectF& r = in.region;
+    const float cx = r.x + r.w * 0.5f;
+    const float cy = r.y + r.h * 0.5f;
+    const float rad = in.rotationDeg * kPi / 180.0f;
+    const float c = std::cos(rad), s = std::sin(rad);
+    const float hw = r.w * 0.5f, hh = r.h * 0.5f;
+    const std::array<Point2f, 4> local{{{ -hw, -hh }, { hw, -hh }, { hw, hh }, { -hw, hh }}};
+    std::array<Point2f, 4> world;
+    for (size_t i = 0; i < 4; ++i) {
+        world[i] = Point2f{cx + local[i].x * c - local[i].y * s,
+                           cy + local[i].x * s + local[i].y * c};
+    }
+    return world;
+}
+
+std::vector<Point2f> polygonFromRegion(const RectF& r) {
+    return {{r.x, r.y},
+            {r.x + r.w, r.y},
+            {r.x + r.w, r.y + r.h},
+            {r.x, r.y + r.h}};
 }
 
 void scaleStageProject(StageProject& project, int maxDim) {
@@ -311,15 +341,14 @@ protected:
             for (const SliceDef& slice : project_->slices) {
                 if (!slice.enabled) continue;
                 QPolygonF poly;
-                if (slice.input.mode == RegionMode::Polygon && slice.input.polygon.size() >= 3) {
+                const bool polygonMode =
+                    slice.input.mode == RegionMode::Polygon && slice.input.polygon.size() >= 3;
+                if (polygonMode) {
                     for (const Point2f& p : slice.input.polygon)
                         poly << uvToWidget(p, area);
                 } else {
-                    const RectF& r = slice.input.region;
-                    poly << uvToWidget({r.x, r.y}, area)
-                         << uvToWidget({r.x + r.w, r.y}, area)
-                         << uvToWidget({r.x + r.w, r.y + r.h}, area)
-                         << uvToWidget({r.x, r.y + r.h}, area);
+                    for (const Point2f& p : inputRectCorners(slice.input))
+                        poly << uvToWidget(p, area);
                 }
                 const bool selected = slice.id == sliceId_;
                 painter.setPen(QPen(selected ? highlight : dim, selected ? 2 : 1));
@@ -327,16 +356,18 @@ protected:
                                                     highlight.blue(), 28)
                                            : Qt::NoBrush);
                 painter.drawPolygon(poly);
-                if (selected && slice.input.mode == RegionMode::Rect) {
-                    const RectF& r = slice.input.region;
-                    const std::array<Point2f, 4> corners{{{r.x, r.y},
-                                                          {r.x + r.w, r.y},
-                                                          {r.x + r.w, r.y + r.h},
-                                                          {r.x, r.y + r.h}}};
+                if (selected) {
                     painter.setBrush(highlight);
-                    for (const Point2f& c : corners) {
-                        const QPointF p = uvToWidget(c, area);
-                        painter.drawRect(QRectF(p.x() - 4, p.y() - 4, 8, 8));
+                    if (polygonMode) {
+                        for (const Point2f& c : slice.input.polygon) {
+                            const QPointF p = uvToWidget(c, area);
+                            painter.drawEllipse(QPointF(p.x(), p.y()), 4, 4);
+                        }
+                    } else {
+                        for (const Point2f& c : inputRectCorners(slice.input)) {
+                            const QPointF p = uvToWidget(c, area);
+                            painter.drawRect(QRectF(p.x() - 4, p.y() - 4, 8, 8));
+                        }
                     }
                 }
             }
@@ -414,11 +445,14 @@ protected:
                 const SliceDef& s = *it;
                 if (!s.enabled) continue;
                 bool hit = false;
-                if (s.input.mode == RegionMode::Polygon && s.input.polygon.size() >= 3)
+                const bool polygonMode =
+                    s.input.mode == RegionMode::Polygon && s.input.polygon.size() >= 3;
+                if (polygonMode) {
                     hit = pointInPoints(s.input.polygon, uv.x, uv.y);
-                else {
-                    const RectF& r = s.input.region;
-                    hit = uv.x >= r.x && uv.x <= r.x + r.w && uv.y >= r.y && uv.y <= r.y + r.h;
+                } else {
+                    const auto corners = inputRectCorners(s.input);
+                    hit = pointInPoints(
+                        std::vector<Point2f>(corners.begin(), corners.end()), uv.x, uv.y);
                 }
                 if (hit) {
                     found = &s;
@@ -432,12 +466,17 @@ protected:
                 dragStartUv_ = uv;
                 dragStartRegion_ = s.input.region;
                 dragStartPolygon_ = s.input.polygon;
-                if (s.input.mode == RegionMode::Rect) {
-                    const RectF& r = s.input.region;
-                    const std::array<Point2f, 4> corners{{{r.x, r.y},
-                                                          {r.x + r.w, r.y},
-                                                          {r.x + r.w, r.y + r.h},
-                                                          {r.x, r.y + r.h}}};
+                if (s.input.mode == RegionMode::Polygon && s.input.polygon.size() >= 3) {
+                    for (size_t i = 0; i < s.input.polygon.size(); ++i) {
+                        const QPointF c = uvToWidget(s.input.polygon[i], area);
+                        if (QLineF(c, event->position()).length() < 11.0) {
+                            dragKind_ = 3;
+                            dragCorner_ = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                } else {
+                    const auto corners = inputRectCorners(s.input);
                     for (int i = 0; i < 4; ++i) {
                         const QPointF c = uvToWidget(corners[static_cast<size_t>(i)], area);
                         if (QLineF(c, event->position()).length() < 12.0) {
@@ -517,7 +556,7 @@ protected:
                     const float delta = nx - r0x0;
                     crop.left = std::clamp(dragStartCrop_.left +
                                                visibleW0 * (delta / std::max(0.001f, start.w)),
-                                           0.0f, 0.94f);
+                                           0.0f, d::kMaxCropDrag);
                     r.x = nx;
                     r.w = r0x1 - nx;
                 } else if (affectsRight) {
@@ -525,7 +564,7 @@ protected:
                     const float delta = r0x1 - nx;
                     crop.right = std::clamp(dragStartCrop_.right +
                                                 visibleW0 * (delta / std::max(0.001f, start.w)),
-                                            0.0f, 0.94f);
+                                            0.0f, d::kMaxCropDrag);
                     r.w = nx - r0x0;
                 }
                 if (affectsTop) {
@@ -533,7 +572,7 @@ protected:
                     const float delta = ny - r0y0;
                     crop.top = std::clamp(dragStartCrop_.top +
                                               visibleH0 * (delta / std::max(0.001f, start.h)),
-                                          0.0f, 0.94f);
+                                          0.0f, d::kMaxCropDrag);
                     r.y = ny;
                     r.h = r0y1 - ny;
                 } else if (affectsBottom) {
@@ -541,7 +580,7 @@ protected:
                     const float delta = r0y1 - ny;
                     crop.bottom = std::clamp(dragStartCrop_.bottom +
                                                  visibleH0 * (delta / std::max(0.001f, start.h)),
-                                             0.0f, 0.94f);
+                                             0.0f, d::kMaxCropDrag);
                     r.h = ny - r0y0;
                 }
                 layer->dest = r;
@@ -603,19 +642,31 @@ protected:
         if (mode_ == Mode::Input && slice->input.mode == RegionMode::Rect) {
             RectF r = dragStartRegion_;
             if (dragKind_ == 2) {
-                float x0 = r.x, y0 = r.y, x1 = r.x + r.w, y1 = r.y + r.h;
-                if (dragCorner_ == 0) { x0 = uv.x; y0 = uv.y; }
-                else if (dragCorner_ == 1) { x1 = uv.x; y0 = uv.y; }
-                else if (dragCorner_ == 2) { x1 = uv.x; y1 = uv.y; }
-                else { x0 = uv.x; y1 = uv.y; }
-                x0 = std::clamp(x0, -1.0f, 2.0f);
-                y0 = std::clamp(y0, -1.0f, 2.0f);
-                x1 = std::clamp(x1, -1.0f, 2.0f);
-                y1 = std::clamp(y1, -1.0f, 2.0f);
-                r.x = std::min(x0, x1);
-                r.y = std::min(y0, y1);
-                r.w = std::max(0.01f, std::abs(x1 - x0));
-                r.h = std::max(0.01f, std::abs(y1 - y0));
+                // Resize in the rectangle's local (unrotated) frame, then rotate the new
+                // center back into Stage space so rotated selections keep their anchor.
+                const float cx = dragStartRegion_.x + dragStartRegion_.w * 0.5f;
+                const float cy = dragStartRegion_.y + dragStartRegion_.h * 0.5f;
+                const float rad = slice->input.rotationDeg * kPi / 180.0f;
+                const float c = std::cos(rad), s = std::sin(rad);
+                const float dx = uv.x - cx, dy = uv.y - cy;
+                const float lx = dx * c + dy * s;
+                const float ly = -dx * s + dy * c;
+                float lx0 = -dragStartRegion_.w * 0.5f, lx1 = dragStartRegion_.w * 0.5f;
+                float ly0 = -dragStartRegion_.h * 0.5f, ly1 = dragStartRegion_.h * 0.5f;
+                const float px = std::clamp(lx, -2.0f, 2.0f);
+                const float py = std::clamp(ly, -2.0f, 2.0f);
+                if (dragCorner_ == 0) { lx0 = std::min(px, lx1 - 0.01f); ly0 = std::min(py, ly1 - 0.01f); }
+                else if (dragCorner_ == 1) { lx1 = std::max(px, lx0 + 0.01f); ly0 = std::min(py, ly1 - 0.01f); }
+                else if (dragCorner_ == 2) { lx1 = std::max(px, lx0 + 0.01f); ly1 = std::max(py, ly0 + 0.01f); }
+                else { lx0 = std::min(px, lx1 - 0.01f); ly1 = std::max(py, ly0 + 0.01f); }
+                const float lcx = (lx0 + lx1) * 0.5f;
+                const float lcy = (ly0 + ly1) * 0.5f;
+                const float ncx = cx + lcx * c - lcy * s;
+                const float ncy = cy + lcx * s + lcy * c;
+                r.w = lx1 - lx0;
+                r.h = ly1 - ly0;
+                r.x = ncx - r.w * 0.5f;
+                r.y = ncy - r.h * 0.5f;
             } else {
                 r.x = std::clamp(dragStartRegion_.x + (uv.x - dragStartUv_.x), 0.0f,
                                  1.0f - dragStartRegion_.w);
@@ -623,6 +674,13 @@ protected:
                                  1.0f - dragStartRegion_.h);
             }
             slice->input.region = r;
+        } else if (mode_ == Mode::Input && dragKind_ == 3 &&
+                   slice->input.mode == RegionMode::Polygon) {
+            if (dragCorner_ >= 0 &&
+                static_cast<size_t>(dragCorner_) < slice->input.polygon.size()) {
+                slice->input.polygon[static_cast<size_t>(dragCorner_)] =
+                    Point2f{std::clamp(uv.x, -2.0f, 3.0f), std::clamp(uv.y, -2.0f, 3.0f)};
+            }
         } else if (mode_ == Mode::Input && dragKind_ == 1) {
             const float dx = uv.x - dragStartUv_.x;
             const float dy = uv.y - dragStartUv_.y;
@@ -783,7 +841,7 @@ void StageEditorWidget::buildUi() {
 
     timer_ = new QTimer(this);
     timer_->setTimerType(Qt::PreciseTimer);
-    timer_->setInterval(33);
+    timer_->setInterval(d::kUiTickMs);
     connect(timer_, &QTimer::timeout, this, [this] { tick(); });
     connect(openButton, &QPushButton::clicked, this, [this] { onOpenFile(); });
     connect(saveButton, &QPushButton::clicked, this, [this] { onSaveFile(false); });
@@ -864,17 +922,17 @@ QWidget* StageEditorWidget::buildStageTab() {
         "dimensi lainnya terisi otomatis sesuai aspect ratio."));
     aspectCombo_->setMinimumWidth(82);
     const StageDef* initialStage = activeStage(project_);
-    const int initialW = initialStage ? initialStage->canvasWidth : 1920;
-    const int initialH = initialStage ? initialStage->canvasHeight : 1080;
+    const int initialW = initialStage ? initialStage->canvasWidth : d::kCanvasWidth;
+    const int initialH = initialStage ? initialStage->canvasHeight : d::kCanvasHeight;
     canvasAspect_ = static_cast<double>(initialW) / static_cast<double>(std::max(1, initialH));
     aspectCombo_->setEditText(aspectLabel(canvasAspect_));
     canvasWidthSpin_ = new QSpinBox(page);
-    canvasWidthSpin_->setRange(16, 16384);
+    canvasWidthSpin_->setRange(d::kMinCanvasSize, d::kMaxCanvasSize);
     canvasWidthSpin_->setKeyboardTracking(false);
     canvasWidthSpin_->setValue(initialW);
     canvasWidthSpin_->setToolTip(QStringLiteral("Stage width — height mengikuti aspect ratio"));
     canvasHeightSpin_ = new QSpinBox(page);
-    canvasHeightSpin_->setRange(16, 16384);
+    canvasHeightSpin_->setRange(d::kMinCanvasSize, d::kMaxCanvasSize);
     canvasHeightSpin_->setKeyboardTracking(false);
     canvasHeightSpin_->setValue(initialH);
     canvasHeightSpin_->setToolTip(QStringLiteral("Stage height — width mengikuti aspect ratio"));
@@ -953,10 +1011,10 @@ QWidget* StageEditorWidget::buildStageTab() {
     layerLabel_->setWordWrap(true);
     form->addRow(layerLabel_);
     // OBS Transform uses canvas pixels for Position/Size.
-    layerX_ = makeSpin(layerProps, -16384.0, 32768.0, 1.0, 0);
-    layerY_ = makeSpin(layerProps, -16384.0, 32768.0, 1.0, 0);
-    layerW_ = makeSpin(layerProps, 1.0, 32768.0, 1.0, 0);
-    layerH_ = makeSpin(layerProps, 1.0, 32768.0, 1.0, 0);
+    layerX_ = makeSpin(layerProps, d::kPositionMinPx, d::kPositionMaxPx, 1.0, 0);
+    layerY_ = makeSpin(layerProps, d::kPositionMinPx, d::kPositionMaxPx, 1.0, 0);
+    layerW_ = makeSpin(layerProps, d::kSizeMinPx, d::kSizeMaxPx, 1.0, 0);
+    layerH_ = makeSpin(layerProps, d::kSizeMinPx, d::kSizeMaxPx, 1.0, 0);
     layerOpacity_ = makeSpin(layerProps, 0.0, 1.0, 0.05);
     layerRotation_ = makeSpin(layerProps, -360.0, 360.0, 1.0, 1);
     layerBlend_ = new QComboBox(layerProps);
@@ -974,10 +1032,10 @@ QWidget* StageEditorWidget::buildStageTab() {
     form->addRow(QStringLiteral("Blend"), layerBlend_);
     form->addRow(layerVisible_);
     // OBS-style Crop section (percent of source frame).
-    layerCropL_ = makeSpin(layerProps, 0.0, 95.0, 1.0, 1);
-    layerCropR_ = makeSpin(layerProps, 0.0, 95.0, 1.0, 1);
-    layerCropT_ = makeSpin(layerProps, 0.0, 95.0, 1.0, 1);
-    layerCropB_ = makeSpin(layerProps, 0.0, 95.0, 1.0, 1);
+    layerCropL_ = makeSpin(layerProps, d::kMinCropPercent, d::kMaxCropPercent, 1.0, 1);
+    layerCropR_ = makeSpin(layerProps, d::kMinCropPercent, d::kMaxCropPercent, 1.0, 1);
+    layerCropT_ = makeSpin(layerProps, d::kMinCropPercent, d::kMaxCropPercent, 1.0, 1);
+    layerCropB_ = makeSpin(layerProps, d::kMinCropPercent, d::kMaxCropPercent, 1.0, 1);
     for (QDoubleSpinBox* spin : {layerCropL_, layerCropR_, layerCropT_, layerCropB_})
         spin->setSuffix(QStringLiteral(" %"));
     form->addRow(QStringLiteral("Crop Left"), layerCropL_);
@@ -1025,12 +1083,13 @@ QWidget* StageEditorWidget::buildStageTab() {
     connect(canvasWidthSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
         StageDef* stage = activeStagePtr();
         if (!stage) return;
-        const int width = std::clamp(v, 16, 16384);
+        const int width = std::clamp(v, d::kMinCanvasSize, d::kMaxCanvasSize);
         stage->canvasWidth = width;
         if (updatingCanvasSize_) return;
         updatingCanvasSize_ = true;
         const int height = std::clamp(
-            static_cast<int>(std::lround(static_cast<double>(width) / canvasAspect_)), 16, 16384);
+            static_cast<int>(std::lround(static_cast<double>(width) / canvasAspect_)),
+            d::kMinCanvasSize, d::kMaxCanvasSize);
         stage->canvasHeight = height;
         setSilently(canvasHeightSpin_, height);
         updatingCanvasSize_ = false;
@@ -1038,12 +1097,13 @@ QWidget* StageEditorWidget::buildStageTab() {
     connect(canvasHeightSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
         StageDef* stage = activeStagePtr();
         if (!stage) return;
-        const int height = std::clamp(v, 16, 16384);
+        const int height = std::clamp(v, d::kMinCanvasSize, d::kMaxCanvasSize);
         stage->canvasHeight = height;
         if (updatingCanvasSize_) return;
         updatingCanvasSize_ = true;
         const int width = std::clamp(
-            static_cast<int>(std::lround(static_cast<double>(height) * canvasAspect_)), 16, 16384);
+            static_cast<int>(std::lround(static_cast<double>(height) * canvasAspect_)),
+            d::kMinCanvasSize, d::kMaxCanvasSize);
         stage->canvasWidth = width;
         setSilently(canvasWidthSpin_, width);
         updatingCanvasSize_ = false;
@@ -1057,9 +1117,10 @@ QWidget* StageEditorWidget::buildStageTab() {
         canvasAspect_ = ratio;
         if (StageDef* stage = activeStagePtr()) {
             updatingCanvasSize_ = true;
-            const int height = std::clamp(stage->canvasHeight, 16, 16384);
+            const int height = std::clamp(stage->canvasHeight, d::kMinCanvasSize, d::kMaxCanvasSize);
             const int width = std::clamp(
-                static_cast<int>(std::lround(static_cast<double>(height) * canvasAspect_)), 16, 16384);
+                static_cast<int>(std::lround(static_cast<double>(height) * canvasAspect_)),
+                d::kMinCanvasSize, d::kMaxCanvasSize);
             stage->canvasWidth = width;
             setSilently(canvasWidthSpin_, width);
             setSilently(canvasHeightSpin_, height);
@@ -1231,8 +1292,8 @@ QWidget* StageEditorWidget::buildStageTab() {
             copy.zOrder = 0;
             for (const LayerDef& existing : stage->layers)
                 copy.zOrder = std::max(copy.zOrder, existing.zOrder + 1);
-            copy.dest.x += 0.04f;
-            copy.dest.y += 0.04f;
+            copy.dest.x += d::kDuplicateLayerOffset;
+            copy.dest.y += d::kDuplicateLayerOffset;
             stage->layers.push_back(copy);
             normalizeProject(project_);
             selectedLayerId_ = copy.id;
@@ -1292,7 +1353,7 @@ QWidget* StageEditorWidget::buildStageTab() {
                 [this, field, other](double v) {
                     if (LayerDef* layer = selectedLayer()) {
                         const float maxValue =
-                            std::max(0.0f, 0.95f - layer->crop.*other);
+                            std::max(0.0f, d::kMaxCrop - layer->crop.*other);
                         layer->crop.*field =
                             std::clamp(static_cast<float>(v) / 100.0f, 0.0f, maxValue);
                         if (stageCanvas_) {
@@ -1392,6 +1453,10 @@ QWidget* StageEditorWidget::buildInputTab() {
     auto* form = new QFormLayout(props);
     inputSliceLabel_ = new QLabel(QStringLiteral("No slice selected"), props);
     form->addRow(inputSliceLabel_);
+    inMode_ = new QComboBox(props);
+    inMode_->addItem(QStringLiteral("Rect"), static_cast<int>(RegionMode::Rect));
+    inMode_->addItem(QStringLiteral("Polygon"), static_cast<int>(RegionMode::Polygon));
+    form->addRow(QStringLiteral("Region Mode"), inMode_);
     inX_ = makeSpin(props, -2.0, 3.0, 0.01);
     inY_ = makeSpin(props, -2.0, 3.0, 0.01);
     inW_ = makeSpin(props, 0.01, 4.0, 0.01);
@@ -1405,6 +1470,12 @@ QWidget* StageEditorWidget::buildInputTab() {
     inBypass_ = new QCheckBox(QStringLiteral("Bypass"), props);
     inSolo_ = new QCheckBox(QStringLiteral("Solo"), props);
     form->addRow(inBypass_, inSolo_);
+    inUseStageLayer_ = new QCheckBox(QStringLiteral("Take directly from Stage layer"), props);
+    inUseStageLayer_->setToolTip(QStringLiteral(
+        "Bypass Stage composition: sample this slice from one isolated Stage layer."));
+    inStageLayer_ = new QComboBox(props);
+    form->addRow(inUseStageLayer_);
+    form->addRow(QStringLiteral("Stage Layer"), inStageLayer_);
     inMaskPreset_ = new QComboBox(props);
     inMaskPreset_->addItem(QStringLiteral("Mask: None"), QStringLiteral("none"));
     inMaskPreset_->addItem(QStringLiteral("Full"), QStringLiteral("full"));
@@ -1443,6 +1514,35 @@ QWidget* StageEditorWidget::buildInputTab() {
                     }
                 });
     };
+    connect(inMode_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
+        SliceDef* s = selectedSlice();
+        if (!s || !inMode_) return;
+        const auto mode = static_cast<RegionMode>(inMode_->currentData().toInt());
+        if (mode == RegionMode::Polygon && s->input.polygon.size() < 3)
+            s->input.polygon = polygonFromRegion(s->input.region);
+        s->input.mode = mode;
+        refreshProperties();
+        if (inputCanvas_) inputCanvas_->update();
+    });
+    connect(inUseStageLayer_, &QCheckBox::toggled, this, [this](bool on) {
+        SliceDef* s = selectedSlice();
+        if (!s) return;
+        s->input.useStageLayer = on;
+        if (on && s->input.stageLayerId == 0) {
+            if (const StageDef* stage = activeStage(project_)) {
+                if (!stage->layers.empty()) s->input.stageLayerId = stage->layers.front().id;
+            }
+        }
+        refreshProperties();
+        if (inputCanvas_) inputCanvas_->update();
+    });
+    connect(inStageLayer_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
+        SliceDef* s = selectedSlice();
+        if (!s || !inStageLayer_) return;
+        s->input.stageLayerId = inStageLayer_->currentData().toULongLong();
+        refreshProperties();
+        if (inputCanvas_) inputCanvas_->update();
+    });
     bindInputSpin(inX_, [](InputSelection& in, float v) { in.region.x = v; });
     bindInputSpin(inY_, [](InputSelection& in, float v) { in.region.y = v; });
     bindInputSpin(inW_, [](InputSelection& in, float v) { in.region.w = std::max(0.01f, v); });
@@ -1526,9 +1626,9 @@ QWidget* StageEditorWidget::buildOutputTab() {
     screenOutputName_ = new QLineEdit(screenGroup);
     screenForm->addRow(QStringLiteral("Device / Sender"), screenOutputName_);
     screenWidth_ = new QSpinBox(screenGroup);
-    screenWidth_->setRange(16, 16384);
+    screenWidth_->setRange(d::kMinCanvasSize, d::kMaxScreenDim);
     screenHeight_ = new QSpinBox(screenGroup);
-    screenHeight_->setRange(16, 16384);
+    screenHeight_->setRange(d::kMinCanvasSize, d::kMaxScreenDim);
     screenForm->addRow(QStringLiteral("Width"), screenWidth_);
     screenForm->addRow(QStringLiteral("Height"), screenHeight_);
     screenEnabled_ = new QCheckBox(QStringLiteral("Enabled"), screenGroup);
@@ -1540,7 +1640,7 @@ QWidget* StageEditorWidget::buildOutputTab() {
     screenG_ = makeSpin(screenGroup, 0.0, 4.0, 0.05);
     screenB_ = makeSpin(screenGroup, 0.0, 4.0, 0.05);
     screenDelay_ = new QSpinBox(screenGroup);
-    screenDelay_->setRange(0, 1000);
+    screenDelay_->setRange(d::kMinDelayMs, d::kMaxDelayMs);
     screenDelay_->setSuffix(QStringLiteral(" ms"));
     screenForm->addRow(QStringLiteral("Opacity"), screenOpacity_);
     screenForm->addRow(QStringLiteral("Brightness"), screenBrightness_);
@@ -1595,12 +1695,21 @@ QWidget* StageEditorWidget::buildOutputTab() {
     sliceForm->addRow(QStringLiteral("Blend Gamma"), blendGamma_);
     sliceForm->addRow(QStringLiteral("Blend Power"), blendPower_);
     sliceForm->addRow(QStringLiteral("Blend Luminance"), blendLuminance_);
+    blendAuto_ = new QCheckBox(QStringLiteral("Soft Edge (Auto Overlap)"), sliceGroup);
+    blendAuto_->setToolTip(QStringLiteral(
+        "Seperti Resolume/openVJ Soft Edge: lebar fade dihitung otomatis dari overlap "
+        "region Input slice ini dengan slice lain (abaikan lebar manual)."));
+    sliceForm->addRow(blendAuto_);
     meshCols_ = new QSpinBox(sliceGroup);
     meshCols_->setRange(0, 32);
     meshRows_ = new QSpinBox(sliceGroup);
     meshRows_->setRange(0, 32);
+    meshBezier_ = new QCheckBox(QStringLiteral("Bezier Mesh"), sliceGroup);
+    meshBezier_->setToolTip(QStringLiteral(
+        "Grid warp cubic Bezier (4/7/10... node) atau Catmull-Rom; port dari openVJ PointMode."));
     sliceForm->addRow(QStringLiteral("Mesh Cols"), meshCols_);
     sliceForm->addRow(QStringLiteral("Mesh Rows"), meshRows_);
+    sliceForm->addRow(meshBezier_);
     auto* meshReset = new QPushButton(QStringLiteral("Apply/Reset Mesh"), sliceGroup);
     sliceForm->addRow(meshReset);
     auto* perspReset = new QPushButton(QStringLiteral("Reset Perspective (Full Screen)"), sliceGroup);
@@ -1658,6 +1767,8 @@ QWidget* StageEditorWidget::buildOutputTab() {
     connect(screenOutputType_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
         if (ScreenDef* s = selectedScreen())
             s->outputType = static_cast<ScreenOutputType>(screenOutputType_->currentData().toInt());
+        refreshSliceLists();
+        refreshProperties();
     });
     connect(screenOutputName_, &QLineEdit::editingFinished, this, [this] {
         if (ScreenDef* s = selectedScreen())
@@ -1711,6 +1822,19 @@ QWidget* StageEditorWidget::buildOutputTab() {
     bindOutSpin(blendGamma_, [](OutputTransform& o, float v) { o.blend.gamma = v; });
     bindOutSpin(blendPower_, [](OutputTransform& o, float v) { o.blend.power = v; });
     bindOutSpin(blendLuminance_, [](OutputTransform& o, float v) { o.blend.luminance = v; });
+    connect(blendAuto_, &QCheckBox::toggled, this, [this](bool on) {
+        if (SliceDef* s = selectedSlice()) {
+            s->output.blend.autoOverlap = on;
+            refreshProperties();
+            if (outputCanvas_) outputCanvas_->update();
+        }
+    });
+    connect(meshBezier_, &QCheckBox::toggled, this, [this](bool on) {
+        if (SliceDef* s = selectedSlice()) {
+            s->output.mesh.bezier = on;
+            if (outputCanvas_) outputCanvas_->update();
+        }
+    });
     connect(meshReset, &QPushButton::clicked, this, [this] {
         SliceDef* s = selectedSlice();
         if (!s) return;
@@ -1756,6 +1880,9 @@ void StageEditorWidget::setEmbeddedMode(bool embedded) {
 
 void StageEditorWidget::setProject(StageProject project) {
     normalizeProject(project);
+    // Close output windows belonging to the previous project; screen ids may collide but
+    // point at different displays/settings after loading a new .rsm.
+    shutdownOutputs();
     project_ = std::move(project);
     selectedScreenId_ = project_.displays.empty() ? 0 : project_.displays.front().id;
     selectedSliceId_ = 0;
@@ -1839,14 +1966,15 @@ void StageEditorWidget::shutdownOutputs() {
         }
     }
     outputs_.clear();
+    delayedOutputs_.clear();
 }
 
 void StageEditorWidget::setPublishRonaOutput(bool enabled) {
     publishRonaOutput_ = enabled;
     const StageDef* stage = activeStage(project_);
     RonaOutputPublisher::instance().configure(enabled, defaultRonaOutputChannel(),
-                                              stage ? stage->canvasWidth : 1920,
-                                              stage ? stage->canvasHeight : 1080);
+                                              stage ? stage->canvasWidth : d::kCanvasWidth,
+                                              stage ? stage->canvasHeight : d::kCanvasHeight);
     if (publishCheck_ && publishCheck_->isChecked() != enabled) {
         const QSignalBlocker block(publishCheck_);
         publishCheck_->setChecked(enabled);
@@ -1867,7 +1995,7 @@ void StageEditorWidget::syncRuntime() {
     for (const SourceDef& source : project_.sources) {
         if (!source.enabled) continue;
         // Explicit shared-memory bridge channel bypasses native receivers.
-        if (source.locator.rfind("shm:", 0) == 0) continue;
+        if (source.locator.rfind(d::kSharedMemoryPrefix, 0) == 0) continue;
         switch (source.kind) {
         case SourceKind::Spout:
             spoutReceivers_[source.id] = std::make_unique<SpoutReceiver>(source.locator);
@@ -1946,8 +2074,10 @@ void StageEditorWidget::refreshLayerProperties() {
     LayerDef* layer = selectedLayer();
     if (!layerLabel_) return;
     const StageDef* stage = activeStage(project_);
-    const float stageW = static_cast<float>(stage ? std::max(1, stage->canvasWidth) : 1920);
-    const float stageH = static_cast<float>(stage ? std::max(1, stage->canvasHeight) : 1080);
+    const float stageW =
+        static_cast<float>(stage ? std::max(1, stage->canvasWidth) : d::kCanvasWidth);
+    const float stageH =
+        static_cast<float>(stage ? std::max(1, stage->canvasHeight) : d::kCanvasHeight);
     const std::initializer_list<QWidget*> widgets = {
         static_cast<QWidget*>(layerX_),          static_cast<QWidget*>(layerY_),
         static_cast<QWidget*>(layerW_),          static_cast<QWidget*>(layerH_),
@@ -2004,6 +2134,7 @@ void StageEditorWidget::switchStage(uint64_t stageId) {
     refreshStageCombo();
     refreshStageList();
     refreshLayerProperties();
+    refreshProperties();
     refreshSummary();
 }
 
@@ -2121,6 +2252,34 @@ void StageEditorWidget::selectScreen(uint64_t screenId) {
     refreshProperties();
 }
 
+void StageEditorWidget::refreshInputLayerCombo() {
+    if (!inStageLayer_) return;
+    const QSignalBlocker block(inStageLayer_);
+    inStageLayer_->clear();
+    const SliceDef* slice = selectedSlice();
+    const uint64_t wanted = slice ? slice->input.stageLayerId : 0;
+    if (const StageDef* stage = activeStage(project_)) {
+        for (const LayerDef& layer : stage->layers) {
+            inStageLayer_->addItem(
+                QStringLiteral("%1  [#%2]").arg(QString::fromStdString(layer.name)).arg(layer.id),
+                static_cast<qulonglong>(layer.id));
+        }
+    }
+    int idx = inStageLayer_->findData(static_cast<qulonglong>(wanted));
+    if (idx < 0 && wanted != 0) {
+        // Reference may point to a layer of another Stage; keep it visible instead of
+        // silently switching to a different layer when the combo is refreshed.
+        inStageLayer_->addItem(QStringLiteral("Layer #%1 (other/missing Stage)").arg(wanted),
+                               static_cast<qulonglong>(wanted));
+        idx = inStageLayer_->count() - 1;
+    }
+    if (idx >= 0) inStageLayer_->setCurrentIndex(idx);
+    const bool enabled = slice && slice->input.useStageLayer;
+    inStageLayer_->setEnabled(enabled);
+    if (slice && slice->input.useStageLayer && wanted == 0 && inStageLayer_->count() > 0)
+        inStageLayer_->setEnabled(true);
+}
+
 void StageEditorWidget::refreshProperties() {
     SliceDef* slice = selectedSlice();
     ScreenDef* screen = selectedScreen();
@@ -2131,6 +2290,11 @@ void StageEditorWidget::refreshProperties() {
                                               .arg(QString::fromStdString(slice->name))
                                         : QStringLiteral("No slice selected"));
         const InputSelection in = slice ? slice->input : InputSelection{};
+        if (inMode_) {
+            const QSignalBlocker blockMode(inMode_);
+            const int modeIdx = inMode_->findData(static_cast<int>(in.mode));
+            if (modeIdx >= 0) inMode_->setCurrentIndex(modeIdx);
+        }
         setSilently(inX_, static_cast<double>(in.region.x));
         setSilently(inY_, static_cast<double>(in.region.y));
         setSilently(inW_, static_cast<double>(in.region.w));
@@ -2138,14 +2302,25 @@ void StageEditorWidget::refreshProperties() {
         setSilently(inRotation_, static_cast<double>(in.rotationDeg));
         setCheckedSilently(inBypass_, in.bypass);
         setCheckedSilently(inSolo_, in.solo);
+        setCheckedSilently(inUseStageLayer_, in.useStageLayer);
         setCheckedSilently(inMaskBezier_, in.mask.bezier);
         setCheckedSilently(inMaskInvert_, in.mask.invert);
+        refreshInputLayerCombo();
         const bool enabled = slice != nullptr;
+        for (QWidget* w : {static_cast<QWidget*>(inMode_), static_cast<QWidget*>(inX_),
+                           static_cast<QWidget*>(inY_), static_cast<QWidget*>(inW_),
+                           static_cast<QWidget*>(inH_), static_cast<QWidget*>(inRotation_),
+                           static_cast<QWidget*>(inBypass_), static_cast<QWidget*>(inSolo_),
+                           static_cast<QWidget*>(inUseStageLayer_)})
+            if (w) w->setEnabled(enabled);
+        if (inStageLayer_) inStageLayer_->setEnabled(enabled && in.useStageLayer);
+        // Polygon vertices are edited directly on the canvas; the rect X/Y/W/H and
+        // rotation controls only apply in Rect mode.
+        const bool rectControls = enabled && in.mode == RegionMode::Rect;
         for (QWidget* w : {static_cast<QWidget*>(inX_), static_cast<QWidget*>(inY_),
                            static_cast<QWidget*>(inW_), static_cast<QWidget*>(inH_),
-                           static_cast<QWidget*>(inRotation_), static_cast<QWidget*>(inBypass_),
-                           static_cast<QWidget*>(inSolo_)})
-            if (w) w->setEnabled(enabled);
+                           static_cast<QWidget*>(inRotation_)})
+            if (w) w->setEnabled(rectControls);
     }
 
     // Output tab screen properties
@@ -2201,12 +2376,15 @@ void StageEditorWidget::refreshProperties() {
         setSilently(blendGamma_, static_cast<double>(out.blend.gamma));
         setSilently(blendPower_, static_cast<double>(out.blend.power));
         setSilently(blendLuminance_, static_cast<double>(out.blend.luminance));
+        setCheckedSilently(blendAuto_, out.blend.autoOverlap);
         setSilently(meshCols_, out.mesh.cols);
         setSilently(meshRows_, out.mesh.rows);
+        setCheckedSilently(meshBezier_, out.mesh.bezier);
         const MaskDef lastMask = out.masks.empty() ? MaskDef{} : out.masks.back();
         setCheckedSilently(outMaskBezier_, lastMask.bezier);
         setCheckedSilently(outMaskInvert_, lastMask.invert);
         const bool enabled = slice != nullptr;
+        const bool manualBlendWidths = enabled && !out.blend.autoOverlap;
         for (QWidget* w : {static_cast<QWidget*>(outX_), static_cast<QWidget*>(outY_),
                            static_cast<QWidget*>(outScaleX_), static_cast<QWidget*>(outScaleY_),
                            static_cast<QWidget*>(outRotation_), static_cast<QWidget*>(outFlipH_),
@@ -2215,13 +2393,16 @@ void StageEditorWidget::refreshProperties() {
                            static_cast<QWidget*>(outColorBrightness_),
                            static_cast<QWidget*>(outColorContrast_),
                            static_cast<QWidget*>(outColorR_), static_cast<QWidget*>(outColorG_),
-                           static_cast<QWidget*>(outColorB_), static_cast<QWidget*>(blendLeft_),
-                           static_cast<QWidget*>(blendRight_), static_cast<QWidget*>(blendTop_),
-                           static_cast<QWidget*>(blendBottom_),
+                           static_cast<QWidget*>(outColorB_),
                            static_cast<QWidget*>(blendGamma_), static_cast<QWidget*>(blendPower_),
                            static_cast<QWidget*>(blendLuminance_),
-                           static_cast<QWidget*>(meshCols_), static_cast<QWidget*>(meshRows_)})
+                           static_cast<QWidget*>(blendAuto_),
+                           static_cast<QWidget*>(meshCols_), static_cast<QWidget*>(meshRows_),
+                           static_cast<QWidget*>(meshBezier_)})
             if (w) w->setEnabled(enabled);
+        for (QWidget* w : {static_cast<QWidget*>(blendLeft_), static_cast<QWidget*>(blendRight_),
+                           static_cast<QWidget*>(blendTop_), static_cast<QWidget*>(blendBottom_)})
+            if (w) w->setEnabled(manualBlendWidths);
     }
 }
 
@@ -2338,13 +2519,14 @@ void StageEditorWidget::tick() {
 
     // Tab 1 preview (downscaled for responsive CPU editing; normalized layers unaffected).
     StageProject previewProject = project_;
-    scaleStageProject(previewProject, 640);
+    scaleStageProject(previewProject, d::kPreviewStageMaxDim);
     const StageDef* previewStage = activeStage(previewProject);
     Image previewTestCard;
     const Image* previewBase = nullptr;
     if (project_.useTestCard) {
-        previewTestCard = makeTestCard(previewStage ? previewStage->canvasWidth : 640,
-                                       previewStage ? previewStage->canvasHeight : 360);
+        previewTestCard =
+            makeTestCard(previewStage ? previewStage->canvasWidth : d::kPreviewStageMaxDim,
+                         previewStage ? previewStage->canvasHeight : d::kPreviewStageMaxDim * 9 / 16);
         previewBase = &previewTestCard;
     } else if (project_.useRonaDefault && ronaDefaultFrame_.valid()) {
         // Rona default is stretched by renderStage to the Stage canvas dimensions.
@@ -2362,12 +2544,23 @@ void StageEditorWidget::tick() {
         stageCanvas_->setSelectedLayer(selectedLayerId_);
     }
 
+    // Input routing: slices that take directly from one Stage layer need isolated layer
+    // rasters; render each referenced layer once per tick.
+    std::map<uint64_t, Image> previewLayerRasters;
+    for (const SliceDef& slice : project_.slices) {
+        if (!slice.input.useStageLayer || slice.input.stageLayerId == 0) continue;
+        if (previewLayerRasters.count(slice.input.stageLayerId)) continue;
+        previewLayerRasters[slice.input.stageLayerId] =
+            compositor_.renderStageLayer(previewProject, runtime_, slice.input.stageLayerId);
+    }
+
     // Tab 3 preview shows the selected Screen raster (downscaled preview).
     ScreenDef* screen = selectedScreen();
     if (screen) {
-        const ScreenDef previewScreen = scaledScreen(*screen, 480);
-        screenPreview_ = compositor_.renderScreen(previewProject, stagePreview_, previewScreen,
-                                                  project_.showCalibration);
+        const ScreenDef previewScreen = scaledScreen(*screen, d::kPreviewScreenMaxDim);
+        screenPreview_ = compositor_.renderScreen(
+            previewProject, stagePreview_, previewScreen, project_.showCalibration,
+            previewLayerRasters.empty() ? nullptr : &previewLayerRasters);
         if (outputCanvas_) {
             outputCanvas_->setImages(nullptr, &screenPreview_);
             outputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
@@ -2375,9 +2568,11 @@ void StageEditorWidget::tick() {
     }
 
     // Clean output windows (actual raster, throttled to keep the CPU renderer usable).
-    if (!outputs_.empty() && (tickCount_ % 3 == 0)) updateOutputWindows();
+    if (!outputs_.empty() &&
+        (tickCount_ % static_cast<uint64_t>(d::kOutputThrottleTicks) == 0))
+        updateOutputWindows();
 
-    if (nowMs - lastListUpdateMs_ >= 300) {
+    if (nowMs - lastListUpdateMs_ >= static_cast<uint64_t>(d::kStatusRefreshMs)) {
         lastListUpdateMs_ = nowMs;
         refreshStageList();
         refreshSummary();
@@ -2393,20 +2588,53 @@ void StageEditorWidget::updateOutputWindows() {
     Image actualTestCard;
     const Image* actualBase = nullptr;
     if (project_.useTestCard) {
-        actualTestCard = makeTestCard(stageDef ? stageDef->canvasWidth : 1920,
-                                      stageDef ? stageDef->canvasHeight : 1080);
+        actualTestCard =
+            makeTestCard(stageDef ? stageDef->canvasWidth : d::kCanvasWidth,
+                         stageDef ? stageDef->canvasHeight : d::kCanvasHeight);
         actualBase = &actualTestCard;
     } else if (project_.useRonaDefault && ronaDefaultFrame_.valid()) {
         actualBase = &ronaDefaultFrame_;
     }
     Image actualStage = compositor_.renderStage(project_, runtime_, actualBase);
+    std::map<uint64_t, Image> actualLayerRasters;
+    for (const SliceDef& slice : project_.slices) {
+        if (!slice.input.useStageLayer || slice.input.stageLayerId == 0) continue;
+        if (actualLayerRasters.count(slice.input.stageLayerId)) continue;
+        actualLayerRasters[slice.input.stageLayerId] =
+            compositor_.renderStageLayer(project_, runtime_, slice.input.stageLayerId);
+    }
+    const uint64_t nowMs = SourceRuntime::epochNowMs();
     for (auto& [displayId, window] : outputs_) {
         if (!window || !window->isVisible()) continue;
         const ScreenDef* screen = nullptr;
         for (const ScreenDef& def : project_.displays)
             if (def.id == displayId) screen = &def;
-        if (!screen || !screen->enabled) continue;
-        window->setStageFrame(compositor_.renderScreen(project_, actualStage, *screen, false));
+        if (!screen || !screen->enabled) {
+            // Disabled/deleted screens must not keep showing a stale last frame.
+            window->clearFrame();
+            delayedOutputs_.erase(displayId);
+            continue;
+        }
+        Image frame = compositor_.renderScreen(
+            project_, actualStage, *screen, false,
+            actualLayerRasters.empty() ? nullptr : &actualLayerRasters);
+        if (screen->delayMs > 0) {
+            // Delay in ScreenDef is a real output delay: keep recent frames and present
+            // the newest one that is at least delayMs old (bounded history).
+            auto& queue = delayedOutputs_[displayId];
+            queue.push_back(DelayedOutputFrame{nowMs, std::move(frame)});
+            const uint64_t delay = static_cast<uint64_t>(std::max(0, screen->delayMs));
+            const uint64_t cutoff = nowMs > delay ? nowMs - delay : 0;
+            while (queue.size() >= 2 && queue[1].timestampMs <= cutoff) queue.pop_front();
+            while (queue.size() > 24) queue.pop_front();
+            if (!queue.empty() && queue.front().timestampMs <= cutoff)
+                window->setStageFrame(queue.front().frame);
+            else
+                window->clearFrame();
+        } else {
+            delayedOutputs_.erase(displayId);
+            window->setStageFrame(std::move(frame));
+        }
     }
 }
 
@@ -2422,9 +2650,9 @@ void StageEditorWidget::addSourceToActiveStage(SourceDef source) {
     layer.zOrder = 0;
     for (const LayerDef& existing : stage.layers)
         layer.zOrder = std::max(layer.zOrder, existing.zOrder + 1);
-    // OBS-like default: new source appears centered at 80% of the Stage; then the user
-    // moves/resizes/crops it on canvas or via Transform actions.
-    layer.dest = RectF{0.1f, 0.1f, 0.8f, 0.8f};
+    // OBS-like default: new source appears centered (default 80% of the Stage); then the
+    // user moves/resizes/crops it on canvas or via Transform actions.
+    layer.dest = RectF{d::kNewLayerInset, d::kNewLayerInset, d::kNewLayerSize, d::kNewLayerSize};
     layer.opacity = 1.0f;
     stage.layers.push_back(layer);
     normalizeProject(project_);
@@ -2583,9 +2811,11 @@ void StageEditorWidget::onAddInstance() {
     layer.zOrder = 0;
     for (const LayerDef& existing : stage->layers)
         layer.zOrder = std::max(layer.zOrder, existing.zOrder + 1);
-    layer.dest = selected ? selected->dest : RectF{0.1f, 0.1f, 0.8f, 0.8f};
-    layer.dest.x += 0.04f;
-    layer.dest.y += 0.04f;
+    layer.dest = selected ? selected->dest
+                          : RectF{d::kNewLayerInset, d::kNewLayerInset,
+                                  d::kNewLayerSize, d::kNewLayerSize};
+    layer.dest.x += d::kDuplicateLayerOffset;
+    layer.dest.y += d::kDuplicateLayerOffset;
     layer.opacity = 0.75f;
     stage->layers.push_back(layer);
     normalizeProject(project_);
@@ -2599,8 +2829,8 @@ void StageEditorWidget::onAddStage() {
     StageDef stage;
     stage.id = project_.nextId++;
     stage.name = QStringLiteral("Stage %1").arg(project_.stages.size() + 1).toStdString();
-    stage.canvasWidth = current ? current->canvasWidth : 1920;
-    stage.canvasHeight = current ? current->canvasHeight : 1080;
+    stage.canvasWidth = current ? current->canvasWidth : d::kCanvasWidth;
+    stage.canvasHeight = current ? current->canvasHeight : d::kCanvasHeight;
     stage.background = current ? current->background : Rgba{0, 0, 0, 255};
     project_.stages.push_back(stage);
     normalizeProject(project_);
@@ -2645,8 +2875,10 @@ void StageEditorWidget::onDeleteLayer() {
                        [id](const LayerDef& l) { return l.id == id; }),
         stage->layers.end());
     selectedLayerId_ = stage->layers.empty() ? 0 : stage->layers.front().id;
+    normalizeProject(project_);
     refreshStageList();
     refreshLayerProperties();
+    refreshProperties();
     refreshSummary();
 }
 
@@ -2656,8 +2888,8 @@ void StageEditorWidget::onAddScreen() {
     screen.id = project_.nextId++;
     screen.name = QStringLiteral("Screen %1").arg(project_.displays.size() + 1).toStdString();
     screen.outputType = ScreenOutputType::Virtual;
-    screen.width = stage ? stage->canvasWidth : 1920;
-    screen.height = stage ? stage->canvasHeight : 1080;
+    screen.width = stage ? stage->canvasWidth : d::kCanvasWidth;
+    screen.height = stage ? stage->canvasHeight : d::kCanvasHeight;
     screen.index = static_cast<int>(project_.displays.size());
     project_.displays.push_back(screen);
     normalizeProject(project_);
@@ -2665,6 +2897,7 @@ void StageEditorWidget::onAddScreen() {
     selectedSliceId_ = 0;
     refreshSliceLists();
     refreshProperties();
+    refreshSummary();
 }
 
 void StageEditorWidget::onAddSlice() {
@@ -2697,6 +2930,7 @@ void StageEditorWidget::onDeleteSlice() {
     selectedSliceId_ = 0;
     refreshSliceLists();
     refreshProperties();
+    refreshSummary();
 }
 
 void StageEditorWidget::onOpenOutput() {

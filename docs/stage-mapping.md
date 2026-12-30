@@ -105,20 +105,31 @@ Tes:
 
 ### Tab **Input** — Input Selection (dari Stage)
 - Kanvas menampilkan raster **Stage**; slice digambar di atasnya.
-- Slice memilih region Stage: rectangle/polygon, posisi/ukuran/rotasi, input mask
-  (preset/freeform polygon/bezier + invert), bypass/solo.
+- Slice memilih region Stage: **Region Mode** Rect (`X/Y/Width/Height/Rotation`, kotak
+  berputar digambar sesuai rotasi) atau Polygon (konversi dari rect lalu drag vertex di
+  kanvas), input mask (preset/freeform polygon/bezier + invert), bypass/solo.
+- **Take directly from Stage layer** + combo **Stage Layer**: routing langsung dari satu
+  layer Stage yang dirender terisolasi (melewati komposisi/blend Stage), atau fallback ke
+  raster Stage penuh bila layer tidak tersedia.
 - Panel kiri: tree `Screens → Slices`, add screen/slice/delete.
-- Interaksi kanvas: drag region, drag corner handle, numeric fields.
+- Interaksi kanvas: drag region/polygon, drag corner handle (termasuk rect berotasi),
+  drag vertex polygon, numeric fields.
 
 ### Tab **Output** — Output Transformation + Screen
 - Kanvas menampilkan raster **Screen** terpilih; overlay kalibrasi dipisah dari clean live
   output (`StageOutputWindow`).
 - Slice output: placement X/Y/scale/rotation, perspective 4-corner (drag handle), warp mesh
-  grid (linear, offset per node), output masks (polygon/bezier + invert), flip H/V,
-  color correction RGB/brightness/contrast, edge blend (kiri/kanan/atas/bawah, gamma, power,
-  luminance), black BG, is key.
+  grid (linear / **Bezier** cubic patch atau Catmull-Rom, offset per node), output masks
+  (polygon/bezier + invert), flip H/V, color correction RGB/brightness/contrast,
+  **Soft Edge** (edge blend kiri/kanan/atas/bawah manual, atau **Auto Overlap** yang
+  menghitung lebar fade dari overlap region Input antar-slice memakai kurva Paul Bourke
+  dengan Power/Luminance/Gamma), black BG, is key.
+  > Soft Edge auto-overlap & warp Bezier diadaptasi dari **openVJ** (GPL-3.0-or-later,
+  > `openvj-core/src/output.rs`), lihat `THIRD_PARTY_NOTICES.md`.
 - Screen: output type Display/Spout/NDI/Virtual Output, device/sender name, resolusi,
-  enabled, opacity/brightness/contrast/RGB, delay 0–1000 ms.
+  enabled, opacity/brightness/contrast/RGB, delay 0–1000 ms (benar-benar menunda frame
+  output window; screen disabled langsung dikosongkan/black), opacity diterapkan terakhir
+  sehingga opacity 0 selalu hitam.
 - Global toolbar: **Calibration Overlay** dan **Test Card** (pola uji grid/diagonal/warna).
 
 ## 3. Arsitektur Core
@@ -197,11 +208,12 @@ oleh Stage Mapping tanpa perlu membuka Advanced Display.
    Window menampilkan clean output.
 2. **Stage layout**: ubah canvas size, Add Source Spout (isi sender) / Add Instance;
    cek summary `instances > unique sources` dan `frameCopies == 0`.
-3. **Input Selection**: pilih slice di list/k anvas, drag region/corner, ubah X/Y/W/H/rotasi,
-   terapkan Input Mask Circle + Invert, cek preview Stage/Output.
-4. **Output Transformation**: drag corner perspektif di kanvas Output, ubah edge blend,
-   flip, color correction, output mask; toggle Calibration Overlay vs clean window;
-   toggle Test Card untuk alignment.
+3. **Input Selection**: pilih slice di list/kanvas, drag region/corner atau ubah X/Y/W/H/
+   rotasi, coba Region Mode Polygon + drag vertex, aktifkan Take directly from Stage layer
+   pilih layer, terapkan Input Mask Circle + Invert, cek preview Stage/Output.
+4. **Output Transformation**: drag corner perspektif di kanvas Output, ubah edge blend /
+   auto overlap, warp mesh/Bezier, flip, color correction, output mask, screen delay dan
+   enabled; toggle Calibration Overlay vs clean window; toggle Test Card untuk alignment.
 5. **Multi-screen**: Add Screen, set type Virtual/Spout/NDI/Display, Add Slice, pilih region
    Stage berbeda; Save `.rsm`, tutup, buka lagi → semua field round-trip.
 6. **Migrasi**: buka `.rsm` v1 lama → tampil di 3 tab dan tersimpan sebagai v2.

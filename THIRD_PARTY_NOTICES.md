@@ -53,6 +53,15 @@ texts are bundled in `licenses/` and are also copied into every release package.
 - Inter — SIL Open Font License 1.1 (`licenses/fonts/Inter-OFL.txt`)
 - Zen Dots — SIL Open Font License 1.1 (`licenses/fonts/ZenDots-OFL.txt`)
 
+### openVJ (projection mapping algorithms adapted)
+- Project: https://github.com/openwave-studio/openvj (GPL-3.0-or-later, via the
+  `syntetika-engine` fork under `src/openvj`)
+- RONA Stage Mapping adapts the output-mapping soft-edge model (`soft_edge_ramp` and
+  overlap-driven `soft_edges()` width calculation) and warp-grid point interpolation
+  (linear, Bezier bicubic/Catmull-Rom fallback) from `crates/openvj-core/src/output.rs`
+  and `crates/openvj-render/src/mapping.wgsl`.
+- License: GPL-3.0-or-later, compatible with RONA's GPL-3.0 license.
+
 ## Statically compiled open-source components
 
 These are compiled into RONA or its build; their license texts are included for attribution:

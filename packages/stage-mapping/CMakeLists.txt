@@ -8,6 +8,7 @@ add_library(rona-stage-core STATIC
     core/src/project.cpp
     core/src/source.cpp
     core/src/compositor.cpp
+    core/src/soft_edge.cpp
     core/src/projector_stacking.cpp
 )
 target_include_directories(rona-stage-core PUBLIC
