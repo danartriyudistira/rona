@@ -475,6 +475,29 @@ sistem, tanpa `.pkg`/MSI, tanpa izin admin):
   gagal, pesan kesalahan tampil di kartu dan tidak ada file setengah terpasang yang
   tertinggal.
 
+### Install from ZIP (add-on lokal) & visual source node
+
+- Tombol **Install from ZIP...** di bagian atas tab **Add-ons** memasang add-on dari file
+  `.zip` lokal (seperti add-on Blender). ZIP harus berisi `rona-addon.json` di root atau
+  di dalam satu folder teratas. RONA menghitung SHA-256 sendiri, memvalidasi path arsip,
+  mengekstrak atomik ke `<settingsDir>/addons/<id>/<version>/`, lalu mencatatnya di
+  `addons.json` dengan flag `local`.
+- Setiap kartu add-on terpasang punya tombol **Disable** / **Enable**. Status disabled
+  tampil di kartu, dan semua kontribusi runtime add-on dilepas tanpa menghapus file.
+- Add-on dapat mendeklarasikan node **visual source** baru lewat
+  `provides.visualSources[]` (field `id`, `type` wajib diawali `addon.`, `label`,
+  `renderer`, `params`). Node terdaftar dinamis di `NodeRegistry` dengan kategori
+  **Visual Source** dan langsung muncul di search palette Node Editor saat add-on
+  enabled.
+- Contoh siap pakai: `examples/addons/source-grid/` menambahkan node **Source Grid**
+  (`addon.source_grid`) dengan renderer grid prosedural (cells, line width, background,
+  line color, accent, scroll speed, offset). Buat ZIP dengan
+  `powershell -ExecutionPolicy Bypass -File scripts\pack-addon.ps1 examples\addons\source-grid`,
+  lalu pasang lewat **Install from ZIP...**. Detail format ada di
+  `examples/addons/source-grid/README.md` dan `docs/architecture/addon-platform.md`.
+- Disable/uninstall menghapus node dari palette; graph yang pernah memakai node tersebut
+  tetap bisa dibuka dan tersimpan karena spec lama tetap bisa di-lookup dari project.
+
 ## Layout: Save Layout & Reset
 
 - **View > Save Layout** (`Ctrl+Alt+L`) menyimpan posisi panel/dock, susunan tab, ukuran

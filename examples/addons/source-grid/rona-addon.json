@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "source-grid",
+  "name": "Source Grid",
+  "version": "0.1.0",
+  "kind": "addon-content",
+  "apiVersion": 1,
+  "author": "RONA",
+  "description": "Procedural Grid visual source node. Install this ZIP from Preferences > Add-ons > Install from ZIP..., then pick 'Source Grid' in the Node Editor Visual Source palette.",
+  "license": "MIT",
+  "provides": {
+    "visualSources": [
+      {
+        "id": "source_grid",
+        "type": "addon.source_grid",
+        "label": "Source Grid",
+        "renderer": "grid",
+        "description": "Procedural grid visual source with animated scroll and accent lines.",
+        "params": [
+          { "key": "cells", "label": "Cells", "type": "float", "min": 2, "max": 64, "default": 8 },
+          { "key": "line_width", "label": "Line Width", "type": "float", "min": 0.5, "max": 32, "default": 2 },
+          { "key": "background", "label": "Background", "type": "color", "default": "#080B0F" },
+          { "key": "line_color", "label": "Line Color", "type": "color", "default": "#80FFD2" },
+          { "key": "accent", "label": "Accent", "type": "color", "default": "#FF9F0A" },
+          { "key": "speed", "label": "Scroll Speed", "type": "float", "min": 0, "max": 4, "default": 0.25 },
+          { "key": "offset", "label": "Offset", "type": "float", "min": 0, "max": 1, "default": 0 }
+        ]
+      }
+    ]
+  }
+}

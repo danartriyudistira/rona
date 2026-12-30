@@ -331,3 +331,87 @@ dependency.
       bertambah karena add-on (kecuali Manager UI).
 - [ ] Dokumentasi penulis add-on + template repo + minimal 2 add-on contoh (content &
       service/Three.js) berfungsi.
+
+---
+
+## 12. Implementasi saat ini: Install from ZIP lokal + declarative visual source (di atas 0.2.10)
+
+Vertical slice pertama dari bagian 11 sudah berjalan di core RONA:
+
+### 12.1 Format manifest lokal (`rona-addon.json`)
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "source-grid",
+  "name": "Source Grid",
+  "version": "0.1.0",
+  "kind": "addon-content",
+  "apiVersion": 1,
+  "author": "RONA",
+  "description": "...",
+  "license": "MIT",
+  "provides": {
+    "visualSources": [
+      {
+        "id": "source_grid",
+        "type": "addon.source_grid",
+        "label": "Source Grid",
+        "renderer": "grid",
+        "params": [
+          { "key": "cells", "label": "Cells", "type": "float", "min": 2, "max": 64, "default": 8 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Aturan validasi (`AddonManager`):
+- `schemaVersion` dan `apiVersion` harus `1`.
+- `id` add-on: huruf kecil/angka/`.`/`_`/`-`, diawali alfanumerik, maks 64, tanpa `..`.
+- `version` wajib; `kind` default `addon-content`.
+- `provides.visualSources[]`: `type` wajib diawali `addon.` (maks 96, karakter valid),
+  `renderer` yang didukung saat ini hanya `grid`, `params[]` bertipe `float`, `color`,
+  `choice`, `bool`, `text`. Jika `params` kosong pada renderer `grid`, dipakai parameter
+  grid default.
+
+### 12.2 Pemasangan & state
+
+- `AddonManager::installLocalZip(zipPath, &error)` membaca manifest langsung dari arsip
+  (miniz), menghitung SHA-256, memvalidasi seluruh entri lewat `validateArchive`
+  (zip-slip guard), mengekstrak ke folder staging, memverifikasi manifest hasil ekstrak,
+  lalu memindahkan atomik ke `<settingsDir>/addons/<id>/<version>/` dan menghapus versi
+  lama. State disimpan di `addons.json` (`name`, `description`, `author`, `license`,
+  `homepage`, `kind`, `local`, `enabled`).
+- `setEnabled(id, bool)` menyimpan state dan memanggil `syncAddonVisualSources()`.
+- `syncAddonVisualSources()` mengumpulkan `visualSources` dari semua add-on terpasang
+  yang enabled, dedup berdasarkan `type`, lalu memanggil
+  `core::setAddonVisualSources()`. Dipanggil saat load catalog, load state, install
+  katalog, install lokal, enable/disable, dan uninstall.
+
+### 12.3 Node dinamis
+
+- `core::NodeRegistry` menyimpan `dynamicModules_` dan daftar `AddonVisualSourceDesc`.
+  `registerAddonVisualSourceSpecs()` membuat `NodeTypeSpec` kategori `VisualSource`
+  untuk tiap source dan mengisi `NodeTypeSpec::renderer`.
+- `src/nodes/runtime/node_graph_source.cpp` memiliki cabang generik `spec->renderer == "grid"`
+  yang menggambar grid prosedural (cells, line_width, background, line_color, accent,
+  speed, offset). Node add-on mendapat input float otomatis dari params float plus `alpha`.
+- Node masuk ke palette search Node Editor (`nodeTypeSpecs()` dibaca dinamis) dan aman
+  di-disable/uninstall; graph lama tetap dapat di-load.
+
+### 12.4 Contoh & packaging
+
+- `examples/addons/source-grid/` (`rona-addon.json`, `README.md`).
+- `scripts/pack-addon.ps1 <addonDir> [-OutDir dist\addons]` membuat
+  `<id>-<version>.zip` dengan manifest di root dan mencetak SHA-256.
+- Contoh tidak dibundel ke installer rona; hanya ada di repo.
+
+### 12.5 Belum termasuk (lanjutan)
+
+- Panel parameter custom & node editor manual di manifest.
+- Tanda tangan kriptografis & dependency/SemVer (bagian 3–6).
+- Refresh langsung dropdown `typeCombo_` pada window Node Editor yang sedang terbuka
+  (search palette sudah dinamis saat dibuka).
+- Repositori distribusi terpisah (`rona-addon-*`, `rona-addons-index`).

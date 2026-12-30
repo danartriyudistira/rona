@@ -34,6 +34,7 @@ public:
         QString assetFile;
         QString platform;
         QString archiveKind;
+        QString kind;
         QString statusText;
         QString installedVersion;
         QString installedPath;
@@ -42,6 +43,8 @@ public:
         qint64 assetSize = 0;
         bool assetAvailable = false;
         bool installed = false;
+        bool enabled = true;
+        bool local = false;
         bool executableFound = false;
         bool busy = false;
         bool downloading = false;
@@ -64,6 +67,15 @@ public:
 
     /// Starts async download + verify + extract + install. Only one job runs at a time.
     void install(const QString& id);
+    /// Installs a local .zip add-on (Blender-style "Install from ZIP"); parses the
+    /// rona-addon.json manifest inside the archive, validates paths/size, extracts into
+    /// <settingsDir>/addons/<id>/<version>/ and registers its declarative visual source
+    /// nodes when enabled. Synchronous; returns false and fills error on failure.
+    bool installLocalZip(const QString& zipPath, QString* error = nullptr);
+    /// Enable/disable an installed add-on (runtime-only for declarative contributions;
+    /// state persisted in addons.json).
+    bool setEnabled(const QString& id, bool enabled);
+    bool isEnabled(const QString& id) const;
     void cancel(const QString& id);
     /// Removes the RONA-managed add-on folder and state entry.
     void uninstall(const QString& id);
@@ -85,11 +97,20 @@ private:
         std::string installedAt;
         std::string source;
         std::string hash;
+        std::string name;
+        std::string description;
+        std::string author;
+        std::string license;
+        std::string homepage;
+        std::string kind;
+        bool local = false;
         bool enabled = true;
     };
 
     const core::AddonEntry* findEntry(const std::string& id) const;
     ViewState buildView(const core::AddonEntry& entry) const;
+    ViewState buildLocalView(const std::string& id, const StateEntry& state) const;
+    void syncAddonVisualSources();
     void loadState();
     bool saveState() const;
     void setFailure(const QString& id, const QString& message);

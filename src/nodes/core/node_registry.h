@@ -25,6 +25,9 @@ public:
 
     /// Direct registration for future modules/tests. Invalidates the cached catalog.
     void registerSpecModule(const char* moduleId, NodeSpecRegistrar registrar);
+    /// Replaces all dynamic specs for `moduleId` (used by add-ons/templates). An empty
+    /// vector removes the module's specs. Invalidates the cached catalog.
+    void setDynamicSpecs(const std::string& moduleId, std::vector<NodeTypeSpec> specs);
 
 private:
     NodeRegistry() = default;
@@ -34,11 +37,34 @@ private:
         std::string id;
         NodeSpecRegistrar registrar = nullptr;
     };
+    struct DynamicModule {
+        std::string id;
+        std::vector<NodeTypeSpec> specs;
+    };
     std::vector<ModuleEntry> modules_;
+    std::vector<DynamicModule> dynamicModules_;
     std::vector<NodeTypeSpec> specs_;
     std::unordered_map<std::string, const NodeTypeSpec*> byType_;
     bool built_ = false;
 };
+
+/// Declarative visual source contributed by an installed add-on manifest. The renderer key
+/// selects a built-in generic renderer (currently "grid") and `params` controls the node
+/// parameter panel/pins; the node type is registered dynamically in NodeRegistry.
+struct AddonVisualSourceDesc {
+    std::string addonId;
+    std::string type;
+    std::string label;
+    std::string renderer;
+    std::string description;
+    std::vector<NodeParamSpec> params;
+};
+
+/// Replaces the active add-on visual source node set and rebuilds NodeRegistry dynamic
+/// specs. Called by AddonManager after install/enable/disable/uninstall/load.
+void setAddonVisualSources(std::vector<AddonVisualSourceDesc> sources);
+const std::vector<AddonVisualSourceDesc>& addonVisualSources();
+const AddonVisualSourceDesc* findAddonVisualSource(const std::string& type);
 
 // Built-in node spec module registrars (implemented in nodes/modules/...).
 void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out);

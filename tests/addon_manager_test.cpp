@@ -23,6 +23,7 @@
 
 #include "rona/domain/addon_catalog.h"
 #include "rona/platform/addon_manager.h"
+#include "nodes/core/node_registry.h"
 
 namespace {
 
@@ -382,4 +383,76 @@ TEST_CASE("Add-on manager cancels a pending local install without leaving partia
     CHECK(view.error.isEmpty());
     CHECK_FALSE(QFileInfo::exists(root + "/cache/Addons/cancel.zip.part"));
     CHECK_FALSE(QDir(root + "/appdata/Rona/addons/canceladdon").exists());
+}
+
+TEST_CASE("Local ZIP add-on registers and unregisters a declarative visual source node") {
+    qtApp();
+    QTemporaryDir tmp;
+    REQUIRE(tmp.isValid());
+    const QString root = tmp.path();
+    EnvGuard appData("APPDATA", (root + "/appdata").toUtf8());
+    EnvGuard cacheDir("RONA_CACHE_DIR", (root + "/cache").toUtf8());
+
+    const QString manifest = QStringLiteral(R"JSON({
+      "schemaVersion": 1,
+      "id": "test-source-grid",
+      "name": "Test Source Grid",
+      "version": "0.1.0",
+      "kind": "addon-content",
+      "apiVersion": 1,
+      "author": "Rona Tests",
+      "description": "Grid visual source test add-on",
+      "license": "MIT",
+      "provides": {
+        "visualSources": [{
+          "id": "grid",
+          "type": "addon.test_source_grid",
+          "label": "Test Grid",
+          "renderer": "grid",
+          "params": [
+            {"key": "cells", "label": "Cells", "type": "float", "min": 2, "max": 64, "default": 8},
+            {"key": "line_color", "label": "Line", "type": "color", "default": "#80FFD2"}
+          ]
+        }]
+      }
+    })JSON");
+    const QString archive = root + "/archives/test-source-grid.zip";
+    REQUIRE(writeZip(archive, {{"test-source-grid/rona-addon.json", manifest.toUtf8()},
+                               {"test-source-grid/README.txt", "grid addon"}}));
+
+    rona::platform::AddonManager manager;
+    manager.loadCatalog();
+    QString error;
+    REQUIRE(manager.installLocalZip(archive, &error));
+    CHECK(error.isEmpty());
+    const auto installed = manager.entry(QStringLiteral("test-source-grid"));
+    REQUIRE(installed.installed);
+    REQUIRE(installed.enabled);
+    CHECK(installed.local);
+    CHECK(installed.version == QStringLiteral("0.1.0"));
+    CHECK(installed.installedPath.startsWith(QDir(root + "/appdata/Rona/addons").absolutePath()));
+
+    const auto* spec = rona::core::findNodeType("addon.test_source_grid");
+    REQUIRE(spec != nullptr);
+    CHECK(spec->label == "Test Grid");
+    CHECK(spec->renderer == "grid");
+    CHECK(spec->category == rona::core::NodeCategory::VisualSource);
+    const auto defaults = rona::core::defaultParams(*spec);
+    CHECK(defaults.value("cells", 0.0f) == Catch::Approx(8.0f));
+
+    REQUIRE(manager.setEnabled(QStringLiteral("test-source-grid"), false));
+    CHECK_FALSE(manager.entry(QStringLiteral("test-source-grid")).enabled);
+    CHECK(rona::core::findNodeType("addon.test_source_grid") == nullptr);
+    REQUIRE(manager.setEnabled(QStringLiteral("test-source-grid"), true));
+    CHECK(rona::core::findNodeType("addon.test_source_grid") != nullptr);
+
+    manager.uninstall(QStringLiteral("test-source-grid"));
+    CHECK(rona::core::findNodeType("addon.test_source_grid") == nullptr);
+    CHECK_FALSE(QDir(root + "/appdata/Rona/addons/test-source-grid").exists());
+
+    const QString bad = root + "/archives/no-manifest.zip";
+    REQUIRE(writeZip(bad, {{"README.txt", "no manifest"}}));
+    error.clear();
+    CHECK_FALSE(manager.installLocalZip(bad, &error));
+    CHECK(error.contains(QStringLiteral("rona-addon.json")));
 }

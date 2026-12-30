@@ -21,11 +21,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <set>
 
 #include <nlohmann/json.hpp>
 
 #include <miniz.h>
 
+#include "nodes/core/node_registry.h"
 #include "rona/platform/paths.h"
 
 namespace rona::platform {
@@ -73,6 +75,262 @@ bool safeArchiveEntryPath(const QString& raw, QString* relativeOut) {
     return true;
 }
 
+struct ParsedAddonManifest {
+    std::string id;
+    std::string name;
+    std::string version;
+    std::string kind = "addon-content";
+    std::string author;
+    std::string description;
+    std::string license;
+    std::string homepage;
+    int schemaVersion = 1;
+    int apiVersion = 1;
+    std::vector<core::AddonVisualSourceDesc> visualSources;
+};
+
+bool validAddonId(const std::string& id) {
+    if (id.empty() || id.size() > 64) return false;
+    auto alnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    };
+    if (!alnum(id.front())) return false;
+    for (char c : id) {
+        if (!alnum(c) && c != '.' && c != '_' && c != '-') return false;
+    }
+    return id.find("..") == std::string::npos;
+}
+
+bool validAddonNodeType(const std::string& type) {
+    if (type.empty() || type.size() > 96) return false;
+    for (char c : type) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '_' && c != '-')
+            return false;
+    }
+    return true;
+}
+
+std::string sanitizedNodePart(const std::string& value) {
+    std::string out;
+    for (char c : value) {
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        else
+            out.push_back('_');
+    }
+    if (out.empty()) out = "source";
+    return out;
+}
+
+std::vector<core::NodeParamSpec> defaultGridParams() {
+    std::vector<core::NodeParamSpec> params;
+    auto addFloat = [&](const char* key, const char* label, float lo, float hi, float value) {
+        core::NodeParamSpec p;
+        p.key = key;
+        p.label = label;
+        p.type = core::NodeParamSpec::Type::Float;
+        p.minimum = lo;
+        p.maximum = hi;
+        p.default_value = value;
+        params.push_back(std::move(p));
+    };
+    auto addColor = [&](const char* key, const char* label, const char* value) {
+        core::NodeParamSpec p;
+        p.key = key;
+        p.label = label;
+        p.type = core::NodeParamSpec::Type::Color;
+        p.default_text = value;
+        params.push_back(std::move(p));
+    };
+    addFloat("cells", "Cells", 2.0f, 64.0f, 8.0f);
+    addFloat("line_width", "Line Width", 0.5f, 32.0f, 2.0f);
+    addColor("background", "Background", "#080B0F");
+    addColor("line_color", "Line Color", "#80FFD2");
+    addColor("accent", "Accent", "#FF9F0A");
+    addFloat("speed", "Scroll Speed", 0.0f, 4.0f, 0.25f);
+    addFloat("offset", "Offset", 0.0f, 1.0f, 0.0f);
+    return params;
+}
+
+bool parseManifestJson(const json& root, ParsedAddonManifest& out, QString* error) {
+    auto fail = [&](const QString& message) {
+        if (error) *error = message;
+        return false;
+    };
+    if (!root.is_object()) return fail(QStringLiteral("Manifest add-on harus berupa objek JSON."));
+    out = ParsedAddonManifest{};
+    out.schemaVersion = root.value("schemaVersion", 1);
+    if (out.schemaVersion != 1)
+        return fail(QStringLiteral("schemaVersion manifest tidak didukung: %1")
+                        .arg(out.schemaVersion));
+    out.id = root.value("id", std::string());
+    if (!validAddonId(out.id))
+        return fail(QStringLiteral("Manifest id add-on tidak valid (huruf kecil/angka/._-, maks 64)."));
+    out.name = root.value("name", out.id);
+    if (out.name.empty()) out.name = out.id;
+    out.version = root.value("version", std::string());
+    if (out.version.empty() || out.version.size() > 48)
+        return fail(QStringLiteral("Manifest add-on membutuhkan field version."));
+    out.kind = root.value("kind", std::string("addon-content"));
+    if (out.kind.empty()) out.kind = "addon-content";
+    out.author = root.value("author", std::string());
+    out.description = root.value("description", std::string());
+    out.license = root.value("license", std::string());
+    out.homepage = root.value("homepage", std::string());
+    out.apiVersion = root.value("apiVersion", 1);
+    if (out.apiVersion != 1)
+        return fail(QStringLiteral("apiVersion add-on tidak didukung: %1").arg(out.apiVersion));
+
+    const auto providesIt = root.find("provides");
+    if (providesIt != root.end() && providesIt->is_object()) {
+        const auto sourcesIt = providesIt->find("visualSources");
+        if (sourcesIt != providesIt->end()) {
+            if (!sourcesIt->is_array())
+                return fail(QStringLiteral("provides.visualSources harus berupa array."));
+            for (const json& item : *sourcesIt) {
+                if (!item.is_object()) return fail(QStringLiteral("Entri visualSources tidak valid."));
+                core::AddonVisualSourceDesc desc;
+                desc.addonId = out.id;
+                const std::string sourceId = item.value("id", std::string());
+                desc.type = item.value("type", std::string());
+                if (desc.type.empty()) {
+                    if (sourceId.empty())
+                        return fail(QStringLiteral("Visual source add-on membutuhkan id atau type."));
+                    desc.type = "addon." + sanitizedNodePart(out.id) + "." +
+                                sanitizedNodePart(sourceId);
+                }
+                if (!validAddonNodeType(desc.type) || desc.type.rfind("addon.", 0) != 0)
+                    return fail(QStringLiteral("visualSource type harus diawali 'addon.' dan valid."));
+                desc.label = item.value("label", item.value("name", sourceId.empty() ? out.name : sourceId));
+                desc.renderer = item.value("renderer", std::string("grid"));
+                if (desc.renderer != "grid")
+                    return fail(QStringLiteral("Renderer visual source tidak didukung: %1")
+                                    .arg(QString::fromStdString(desc.renderer)));
+                desc.description = item.value("description", std::string());
+                const auto paramsIt = item.find("params");
+                if (paramsIt != item.end() && paramsIt->is_array()) {
+                    for (const json& pj : *paramsIt) {
+                        if (!pj.is_object()) continue;
+                        core::NodeParamSpec p;
+                        p.key = pj.value("key", std::string());
+                        if (p.key.empty()) continue;
+                        p.label = pj.value("label", p.key);
+                        const std::string type = pj.value("type", std::string("float"));
+                        if (type == "float") {
+                            p.type = core::NodeParamSpec::Type::Float;
+                            p.minimum = pj.value("min", 0.0f);
+                            p.maximum = pj.value("max", 1.0f);
+                            if (p.maximum < p.minimum) std::swap(p.minimum, p.maximum);
+                            p.default_value = pj.value("default", p.minimum);
+                        } else if (type == "color") {
+                            p.type = core::NodeParamSpec::Type::Color;
+                            p.default_text = pj.value("default", std::string("#80FFD2"));
+                        } else if (type == "choice") {
+                            p.type = core::NodeParamSpec::Type::Choice;
+                            if (pj.contains("choices") && pj["choices"].is_array())
+                                for (const json& c : pj["choices"])
+                                    if (c.is_string()) p.choices.push_back(c.get<std::string>());
+                            if (p.choices.empty()) continue;
+                            p.default_text = pj.value("default", p.choices.front());
+                        } else if (type == "bool") {
+                            p.type = core::NodeParamSpec::Type::Bool;
+                            p.default_bool = pj.value("default", false);
+                        } else if (type == "text") {
+                            p.type = core::NodeParamSpec::Type::Text;
+                            p.default_text = pj.value("default", std::string());
+                        } else {
+                            return fail(QStringLiteral("Tipe parameter visual source tidak didukung: %1")
+                                            .arg(QString::fromStdString(type)));
+                        }
+                        desc.params.push_back(std::move(p));
+                    }
+                }
+                if (desc.params.empty() && desc.renderer == "grid")
+                    desc.params = defaultGridParams();
+                out.visualSources.push_back(std::move(desc));
+            }
+        }
+    }
+    return true;
+}
+
+bool readManifestFile(const QString& path, ParsedAddonManifest& out, QString* error) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) *error = QStringLiteral("Manifest add-on tidak dapat dibaca.");
+        return false;
+    }
+    json parsed;
+    try {
+        parsed = json::parse(file.readAll().toStdString());
+    } catch (const std::exception&) {
+        if (error) *error = QStringLiteral("Manifest rona-addon.json bukan JSON valid.");
+        return false;
+    }
+    return parseManifestJson(parsed, out, error);
+}
+
+QString findManifestFile(const QString& directory) {
+    if (directory.isEmpty() || !QDir(directory).exists()) return {};
+    QString best;
+    QDirIterator it(directory, {QStringLiteral("rona-addon.json")}, QDir::Files,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        if (best.isEmpty() || path.size() < best.size()) best = path;
+    }
+    return best;
+}
+
+bool readZipManifest(const QString& zipPath, ParsedAddonManifest& out, QString* error) {
+    mz_zip_archive zip{};
+    const QByteArray native = QDir::toNativeSeparators(zipPath).toUtf8();
+    if (!mz_zip_reader_init_file(&zip, native.constData(), 0)) {
+        if (error) *error = QStringLiteral("Arsip ZIP add-on rusak atau tidak didukung.");
+        return false;
+    }
+    int chosen = -1;
+    size_t bestDepth = static_cast<size_t>(-1);
+    const mz_uint count = mz_zip_reader_get_num_files(&zip);
+    for (mz_uint i = 0; i < count; ++i) {
+        mz_zip_archive_file_stat stat{};
+        if (!mz_zip_reader_file_stat(&zip, i, &stat)) continue;
+        QString relative;
+        if (!safeArchiveEntryPath(QString::fromUtf8(stat.m_filename), &relative)) continue;
+        if (QFileInfo(relative).fileName().compare(QStringLiteral("rona-addon.json"),
+                                                   Qt::CaseInsensitive) != 0)
+            continue;
+        const size_t depth = static_cast<size_t>(relative.count(QLatin1Char('/')));
+        if (chosen < 0 || depth < bestDepth) {
+            chosen = static_cast<int>(i);
+            bestDepth = depth;
+        }
+    }
+    if (chosen < 0) {
+        mz_zip_reader_end(&zip);
+        if (error) *error = QStringLiteral("Arsip add-on tidak berisi rona-addon.json.");
+        return false;
+    }
+    size_t size = 0;
+    void* data = mz_zip_reader_extract_to_heap(&zip, static_cast<mz_uint>(chosen), &size, 0);
+    if (!data || size == 0 || size > 4 * 1024 * 1024) {
+        if (data) mz_free(data);
+        mz_zip_reader_end(&zip);
+        if (error) *error = QStringLiteral("Manifest rona-addon.json di arsip tidak valid.");
+        return false;
+    }
+    bool ok = false;
+    try {
+        const json parsed = json::parse(std::string(static_cast<const char*>(data), size));
+        ok = parseManifestJson(parsed, out, error);
+    } catch (const std::exception&) {
+        if (error) *error = QStringLiteral("Manifest rona-addon.json bukan JSON valid.");
+    }
+    mz_free(data);
+    mz_zip_reader_end(&zip);
+    return ok;
+}
+
 } // namespace
 
 AddonManager::AddonManager(QObject* parent) : QObject(parent) {
@@ -82,6 +340,7 @@ AddonManager::AddonManager(QObject* parent) : QObject(parent) {
                 progressMessages_[id.toStdString()] = message;
             });
     loadState();
+    syncAddonVisualSources();
 }
 
 AddonManager::~AddonManager() {
@@ -115,12 +374,16 @@ void AddonManager::loadCatalog() {
     catalog_ = core::loadAddonCatalogFile(path.toStdString(), &error);
     catalogError_ = QString::fromStdString(error);
     loadState();
+    syncAddonVisualSources();
     for (const core::AddonEntry& entry : catalog_.addons)
         emit changed(QString::fromStdString(entry.id));
 }
 
 void AddonManager::reloadState() {
     loadState();
+    syncAddonVisualSources();
+    for (const auto& [id, state] : states_)
+        emit changed(QString::fromStdString(id));
     for (const core::AddonEntry& entry : catalog_.addons)
         emit changed(QString::fromStdString(entry.id));
 }
@@ -143,6 +406,13 @@ void AddonManager::loadState() {
             state.installedAt = value.value("installedAt", std::string());
             state.source = value.value("source", std::string());
             state.hash = value.value("hash", std::string());
+            state.name = value.value("name", std::string());
+            state.description = value.value("description", std::string());
+            state.author = value.value("author", std::string());
+            state.license = value.value("license", std::string());
+            state.homepage = value.value("homepage", std::string());
+            state.kind = value.value("kind", std::string("addon-content"));
+            state.local = value.value("local", false);
             state.enabled = value.value("enabled", true);
             // State files live in the user profile; never trust a tampered directory path.
             QString safeDir;
@@ -171,6 +441,13 @@ bool AddonManager::saveState() const {
                               {"installedAt", state.installedAt},
                               {"source", state.source},
                               {"hash", state.hash},
+                              {"name", state.name},
+                              {"description", state.description},
+                              {"author", state.author},
+                              {"license", state.license},
+                              {"homepage", state.homepage},
+                              {"kind", state.kind},
+                              {"local", state.local},
                               {"enabled", state.enabled}};
         }
         root["addons"] = std::move(addons);
@@ -209,6 +486,7 @@ AddonManager::ViewState AddonManager::buildView(const core::AddonEntry& entry) c
     view.description = QString::fromStdString(entry.description);
     view.homepage = QString::fromStdString(entry.homepage);
     view.license = QString::fromStdString(entry.license);
+    view.kind = QString::fromStdString(entry.kind);
     view.platform = QString::fromStdString(core::currentAddonPlatform());
     const core::AddonAsset* asset =
         core::selectAddonAsset(entry, core::currentAddonPlatform());
@@ -225,6 +503,8 @@ AddonManager::ViewState AddonManager::buildView(const core::AddonEntry& entry) c
             view.installed = true;
             view.installedVersion = QString::fromStdString(state.version);
             view.installedPath = dir;
+            view.enabled = state.enabled;
+            view.local = state.local;
             const QString executable = absoluteExecutablePath(state);
             if (!executable.isEmpty() && QFileInfo::exists(executable)) {
                 view.executableFound = true;
@@ -250,18 +530,193 @@ AddonManager::ViewState AddonManager::buildView(const core::AddonEntry& entry) c
     return view;
 }
 
+AddonManager::ViewState AddonManager::buildLocalView(const std::string& id,
+                                                     const StateEntry& state) const {
+    ViewState view;
+    view.id = QString::fromStdString(id);
+    view.name = QString::fromStdString(state.name.empty() ? id : state.name);
+    view.version = QString::fromStdString(state.version);
+    view.author = QString::fromStdString(state.author);
+    view.description = QString::fromStdString(state.description);
+    view.homepage = QString::fromStdString(state.homepage);
+    view.license = QString::fromStdString(state.license);
+    view.kind = QString::fromStdString(state.kind);
+    view.platform = QString::fromStdString(core::currentAddonPlatform());
+    view.local = true;
+    view.enabled = state.enabled;
+    const QString dir = absoluteInstalledDir(state);
+    if (QFileInfo(dir).isDir()) {
+        view.installed = true;
+        view.installedVersion = QString::fromStdString(state.version);
+        view.installedPath = dir;
+        const QString executable = absoluteExecutablePath(state);
+        if (!executable.isEmpty() && QFileInfo::exists(executable)) {
+            view.executableFound = true;
+            view.executablePath = executable;
+        }
+    }
+    view.busy = activeId_ == view.id;
+    if (auto err = errors_.find(id); err != errors_.end()) view.error = err->second;
+    if (auto msg = progressMessages_.find(id); msg != progressMessages_.end())
+        view.statusText = msg->second;
+    return view;
+}
+
 std::vector<AddonManager::ViewState> AddonManager::entries() const {
     std::vector<ViewState> out;
-    out.reserve(catalog_.addons.size());
-    for (const core::AddonEntry& entry : catalog_.addons) out.push_back(buildView(entry));
+    out.reserve(catalog_.addons.size() + states_.size());
+    std::set<std::string> listed;
+    for (const core::AddonEntry& entry : catalog_.addons) {
+        out.push_back(buildView(entry));
+        listed.insert(entry.id);
+    }
+    for (const auto& [id, state] : states_) {
+        if (listed.count(id)) continue;
+        out.push_back(buildLocalView(id, state));
+    }
     return out;
 }
 
 AddonManager::ViewState AddonManager::entry(const QString& id) const {
-    if (const core::AddonEntry* found = findEntry(id.toStdString())) return buildView(*found);
+    const std::string idStd = id.toStdString();
+    if (const core::AddonEntry* found = findEntry(idStd)) return buildView(*found);
+    if (auto it = states_.find(idStd); it != states_.end())
+        return buildLocalView(idStd, it->second);
     ViewState empty;
     empty.id = id;
     return empty;
+}
+
+void AddonManager::syncAddonVisualSources() {
+    std::vector<core::AddonVisualSourceDesc> all;
+    std::set<std::string> seenTypes;
+    for (const auto& [id, state] : states_) {
+        if (!state.enabled) continue;
+        const QString manifestPath = findManifestFile(absoluteInstalledDir(state));
+        if (manifestPath.isEmpty()) continue;
+        ParsedAddonManifest manifest;
+        QString error;
+        if (!readManifestFile(manifestPath, manifest, &error)) continue;
+        for (core::AddonVisualSourceDesc& desc : manifest.visualSources) {
+            if (!seenTypes.insert(desc.type).second) continue;
+            if (desc.addonId.empty()) desc.addonId = id;
+            all.push_back(std::move(desc));
+        }
+    }
+    core::setAddonVisualSources(std::move(all));
+}
+
+bool AddonManager::installLocalZip(const QString& zipPath, QString* error) {
+    auto fail = [&](const QString& message) {
+        if (error) *error = message;
+        return false;
+    };
+    if (!activeId_.isEmpty())
+        return fail(QStringLiteral("Selesaikan install/cancel add-on yang sedang berjalan dulu."));
+    const QFileInfo info(zipPath);
+    if (!info.isFile()) return fail(QStringLiteral("File ZIP add-on tidak ditemukan."));
+    if (!info.fileName().endsWith(QStringLiteral(".zip"), Qt::CaseInsensitive))
+        return fail(QStringLiteral("Install from ZIP membutuhkan file arsip .zip."));
+
+    ParsedAddonManifest manifest;
+    if (!readZipManifest(zipPath, manifest, error)) return false;
+
+    core::AddonAsset asset;
+    asset.file = info.fileName().toStdString();
+    asset.size = info.size();
+    QFile input(zipPath);
+    if (!input.open(QIODevice::ReadOnly))
+        return fail(QStringLiteral("File ZIP add-on tidak dapat dibaca."));
+    QCryptographicHash hasher(QCryptographicHash::Sha256);
+    hasher.addData(&input);
+    asset.sha256 = hasher.result().toHex().toStdString();
+    input.close();
+
+    QString extractError;
+    if (!validateArchive(zipPath, asset, &extractError)) return fail(extractError);
+
+    QDir().mkpath(addonsRoot());
+    const QString staging = QDir(addonsRoot()).filePath(
+        QStringLiteral(".staging-local-%1-%2")
+            .arg(QString::fromStdString(manifest.id))
+            .arg(QCoreApplication::applicationPid()));
+    QDir(staging).removeRecursively();
+    if (!extractArchive(zipPath, staging, asset, &extractError)) {
+        QDir(staging).removeRecursively();
+        return fail(extractError);
+    }
+    const QString extractedManifest = findManifestFile(staging);
+    if (extractedManifest.isEmpty()) {
+        QDir(staging).removeRecursively();
+        return fail(QStringLiteral("rona-addon.json tidak ditemukan setelah ekstrak."));
+    }
+    ParsedAddonManifest verified;
+    QString verifyError;
+    if (!readManifestFile(extractedManifest, verified, &verifyError) ||
+        verified.id != manifest.id || verified.version != manifest.version) {
+        QDir(staging).removeRecursively();
+        return fail(verifyError.isEmpty()
+                        ? QStringLiteral("Manifest add-on berubah/tidak konsisten setelah ekstrak.")
+                        : verifyError);
+    }
+
+    const QString id = QString::fromStdString(manifest.id);
+    const QString finalDir =
+        QDir(addonsRoot()).filePath(QStringLiteral("%1/%2").arg(id, QString::fromStdString(manifest.version)));
+    QDir().mkpath(QFileInfo(finalDir).dir().absolutePath());
+    if (QDir(finalDir).exists()) QDir(finalDir).removeRecursively();
+    if (!QDir().rename(staging, finalDir)) {
+        QDir(staging).removeRecursively();
+        return fail(QStringLiteral("Gagal memindahkan add-on ke folder terpasang."));
+    }
+    const QString addonDir = QDir(addonsRoot()).filePath(id);
+    const QString currentName = QFileInfo(finalDir).fileName();
+    QDirIterator oldIt(addonDir, QDir::Dirs | QDir::NoDotAndDotDot);
+    while (oldIt.hasNext()) {
+        const QString old = oldIt.next();
+        if (QFileInfo(old).fileName() != currentName) QDir(old).removeRecursively();
+    }
+
+    StateEntry state;
+    state.version = manifest.version;
+    state.directory = QStringLiteral("%1/%2").arg(id, QString::fromStdString(manifest.version)).toStdString();
+    state.executable = findExecutable(finalDir).toStdString();
+    state.installedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString();
+    state.source = "local:" + QDir::toNativeSeparators(info.absoluteFilePath()).toStdString();
+    state.hash = asset.sha256;
+    state.name = manifest.name;
+    state.description = manifest.description;
+    state.author = manifest.author;
+    state.license = manifest.license;
+    state.homepage = manifest.homepage;
+    state.kind = manifest.kind;
+    state.local = true;
+    state.enabled = true;
+    states_[manifest.id] = state;
+    errors_.erase(manifest.id);
+    progressMessages_[manifest.id] = QStringLiteral("Terpasang");
+    saveState();
+    syncAddonVisualSources();
+    emit progress(id, 100, QStringLiteral("Terpasang"));
+    emit changed(id);
+    return true;
+}
+
+bool AddonManager::setEnabled(const QString& id, bool enabled) {
+    const std::string idStd = id.toStdString();
+    auto it = states_.find(idStd);
+    if (it == states_.end()) return false;
+    if (it->second.enabled == enabled) return true;
+    it->second.enabled = enabled;
+    saveState();
+    syncAddonVisualSources();
+    emit changed(id);
+    return true;
+}
+
+bool AddonManager::isEnabled(const QString& id) const {
+    const auto it = states_.find(id.toStdString());
+    return it != states_.end() && it->second.enabled;
 }
 
 void AddonManager::beginDownload() {
@@ -691,8 +1146,16 @@ void AddonManager::verifyAndInstall() {
     state.source = entry->homepage;
     state.hash = activeAsset_.sha256;
     state.enabled = true;
+    state.name = entry->name;
+    state.description = entry->description;
+    state.author = entry->author;
+    state.license = entry->license;
+    state.homepage = entry->homepage;
+    state.kind = entry->kind;
+    state.local = false;
     states_[idStd] = state;
     saveState();
+    syncAddonVisualSources();
     cleanupActive();
     activeId_.clear();
     emit progress(id, 100, QStringLiteral("Terpasang"));
@@ -753,6 +1216,7 @@ void AddonManager::uninstall(const QString& id) {
     errors_.erase(idStd);
     progressMessages_.erase(idStd);
     saveState();
+    syncAddonVisualSources();
     emit changed(id);
 }
 

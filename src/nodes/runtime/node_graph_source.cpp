@@ -2507,7 +2507,45 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             QPainter painter(&output);
             painter.setRenderHint(QPainter::Antialiasing, true);
 
-            if (node.type == "solid") {
+            if (spec && spec->renderer == "grid") {
+                // Declarative add-on visual source: procedural grid (Source Grid).
+                const double cells = clamp(evalParam("cells", 8.0f), 2.0f, 64.0f);
+                const double minDim = static_cast<double>(std::min(width, height));
+                const double cell = std::max(4.0, minDim / cells);
+                const double unit = std::max(1.0, minDim / 540.0);
+                const double lineW =
+                    std::max(1.0, clamp(evalParam("line_width", 2.0f), 0.5f, 32.0f) * unit);
+                const double speed = evalParam("speed", 0.25f);
+                const double offset = evalParam("offset", 0.0f);
+                const double scrollX =
+                    std::fmod((offset + time * speed) * cell, cell);
+                const double scrollY =
+                    std::fmod((offset + time * speed) * cell, cell);
+                const QColor background = paramColor(params, "background", "#080B0F");
+                const QColor lineColor = paramColor(params, "line_color", "#80FFD2");
+                const QColor accent = paramColor(params, "accent", "#FF9F0A");
+                painter.fillRect(output.rect(), background);
+                const int cols = static_cast<int>(std::ceil(width / cell)) + 3;
+                const int rows = static_cast<int>(std::ceil(height / cell)) + 3;
+                for (int c = -1; c < cols; ++c) {
+                    const double x = c * cell - scrollX;
+                    const bool major = ((c % 4) + 4) % 4 == 0;
+                    QColor penColor = major ? accent : lineColor;
+                    penColor.setAlphaF(major ? 0.85f : 0.55f);
+                    QPen pen(penColor, major ? lineW * 1.35 : lineW);
+                    painter.setPen(pen);
+                    painter.drawLine(QPointF(x, 0.0), QPointF(x, height));
+                }
+                for (int r = -1; r < rows; ++r) {
+                    const double y = r * cell - scrollY;
+                    const bool major = ((r % 4) + 4) % 4 == 0;
+                    QColor penColor = major ? accent : lineColor;
+                    penColor.setAlphaF(major ? 0.85f : 0.55f);
+                    QPen pen(penColor, major ? lineW * 1.35 : lineW);
+                    painter.setPen(pen);
+                    painter.drawLine(QPointF(0.0, y), QPointF(width, y));
+                }
+            } else if (node.type == "solid") {
                 painter.fillRect(output.rect(), paramColor(params, "color", "#80FFD2"));
             } else if (node.type == "color_field") {
                 const QString mode = paramString(params, "mode", "solid");

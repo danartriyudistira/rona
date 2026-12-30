@@ -1080,3 +1080,17 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   waveform Audio Clip, klik-tengah + drag kiri/kanan melakukan pan horizontal saat ter-zoom
   (konten mengikuti cursor, dibatasi 0..max scroll, sinkron dengan `hScroll_`/label zoom),
   cursor ClosedHand saat drag, dan state pan di-reset saat ganti clip/mode.
+
+- **Install from ZIP lokal + declarative visual source node (30 Des, di atas 0.2.10):**
+  Add-on Manager membaca `rona-addon.json` dari arsip ZIP lokal (miniz), menghitung
+  SHA-256, memvalidasi entri via zip-slip guard, ekstrak atomik ke
+  `<settingsDir>/addons/<id>/<version>/`, menyimpan metadata `local`/`enabled` di
+  `addons.json`; tombol **Install from ZIP...** dan **Enable/Disable** per kartu di
+  Preferences > Add-ons. Manifest `provides.visualSources[]` mendaftarkan dynamic
+  `NodeTypeSpec` (kategori Visual Source, renderer `grid`) lewat `NodeRegistry` +
+  `setAddonVisualSources`; renderer grid generik di `node_graph_source.cpp`; enable/disable/
+  uninstall menyinkronkan node palette. Contoh `examples/addons/source-grid/` (Source Grid
+  `addon.source_grid`) + `scripts/pack-addon.ps1` + dokumentasi format di
+  `examples/addons/source-grid/README.md`, `docs/architecture/addon-platform.md`,
+  `docs/user-guide.md`. Suite **17295 assertions / 273 test cases**, `ctest` 2/2,
+  release smoke lulus.

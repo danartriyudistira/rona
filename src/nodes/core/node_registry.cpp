@@ -2,8 +2,28 @@
 
 #include <initializer_list>
 
+#include "nodes/core/node_spec_builder.h"
+
 namespace rona::core {
 namespace {
+
+std::vector<AddonVisualSourceDesc>& addonSourceStorage() {
+    static std::vector<AddonVisualSourceDesc> sources;
+    return sources;
+}
+
+void registerAddonVisualSourceSpecs(std::vector<NodeTypeSpec>& out) {
+    std::unordered_map<std::string, bool> existing;
+    for (const NodeTypeSpec& spec : out) existing.emplace(spec.type, true);
+    for (const AddonVisualSourceDesc& source : addonSourceStorage()) {
+        if (source.type.empty() || existing.count(source.type)) continue;
+        NodeTypeSpec spec = visualNode(source.type, source.label.empty() ? source.type : source.label,
+                                       {}, {{"out", NodePortType::Texture}}, source.params);
+        spec.renderer = source.renderer;
+        out.push_back(std::move(spec));
+        existing.emplace(source.type, true);
+    }
+}
 
 void assignCategory(std::vector<NodeTypeSpec>& out, NodeCategory category,
                     std::initializer_list<const char*> types) {
@@ -53,9 +73,20 @@ void NodeRegistry::registerSpecModule(const char* moduleId, NodeSpecRegistrar re
     if (!registrar) return;
     for (const ModuleEntry& entry : modules_) {
         if (entry.registrar == registrar) return;
+        if (moduleId && entry.id == moduleId) return;
     }
     modules_.push_back(ModuleEntry{moduleId ? moduleId : "", registrar});
     built_ = false;
+}
+
+void NodeRegistry::setDynamicSpecs(const std::string& moduleId, std::vector<NodeTypeSpec> specs) {
+    built_ = false; // always invalidate so add-on source changes refresh the catalog
+    for (DynamicModule& module : dynamicModules_) {
+        if (module.id != moduleId) continue;
+        module.specs = std::move(specs);
+        return;
+    }
+    if (!specs.empty()) dynamicModules_.push_back(DynamicModule{moduleId, std::move(specs)});
 }
 
 void NodeRegistry::rebuild() {
@@ -77,11 +108,40 @@ void NodeRegistry::rebuild() {
     for (const ModuleEntry& entry : modules_) {
         if (entry.registrar) entry.registrar(specs_);
     }
+    for (const DynamicModule& module : dynamicModules_) {
+        for (const NodeTypeSpec& spec : module.specs) {
+            bool duplicate = false;
+            for (const NodeTypeSpec& existing : specs_) {
+                if (existing.type == spec.type) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) specs_.push_back(spec);
+        }
+    }
+    registerAddonVisualSourceSpecs(specs_);
     finalizeCategories(specs_);
     byType_.clear();
     byType_.reserve(specs_.size());
     for (const NodeTypeSpec& spec : specs_) byType_.emplace(spec.type, &spec);
     built_ = true;
+}
+
+void setAddonVisualSources(std::vector<AddonVisualSourceDesc> sources) {
+    addonSourceStorage() = std::move(sources);
+    NodeRegistry::instance().setDynamicSpecs("addon-visuals", {});
+}
+
+const std::vector<AddonVisualSourceDesc>& addonVisualSources() {
+    return addonSourceStorage();
+}
+
+const AddonVisualSourceDesc* findAddonVisualSource(const std::string& type) {
+    for (const AddonVisualSourceDesc& source : addonSourceStorage()) {
+        if (source.type == type) return &source;
+    }
+    return nullptr;
 }
 
 const std::vector<NodeTypeSpec>& NodeRegistry::specs() {

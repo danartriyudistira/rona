@@ -14,6 +14,7 @@ class QProgressBar;
 class QSpinBox;
 class QTabWidget;
 class QListWidget;
+class QVBoxLayout;
 class QWidget;
 
 namespace rona::platform {
@@ -49,12 +50,14 @@ private:
         QLabel* status = nullptr;
         QProgressBar* progressBar = nullptr;
         QPushButton* action = nullptr;
+        QPushButton* toggle = nullptr;
         QPushButton* open = nullptr;
         QString lastMessage;
         int lastPercent = 0;
     };
 
     void buildAddonsPage();
+    void rebuildAddonCards();
     void refreshAddonRow(const QString& id);
     void refreshAllAddonRows();
     void refreshDevices();
@@ -101,6 +104,8 @@ private:
     QLabel* canvasInfo_ = nullptr;
 
     platform::AddonManager* addonManager_ = nullptr;
+    QWidget* addonsListHost_ = nullptr;
+    QVBoxLayout* addonsListLayout_ = nullptr;
     QWidget* addonsPage_ = nullptr;
     QHash<QString, AddonRow> addonRows_;
 };

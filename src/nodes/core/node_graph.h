@@ -48,6 +48,9 @@ struct NodeTypeSpec {
     /// Temporarily hidden from palettes and source pickers. Legacy graphs can still look
     /// the spec up with findNodeType() so saved projects keep parsing and compiling.
     bool hidden = false;
+    /// Optional declarative add-on visual source renderer key (e.g. "grid"). Empty for
+    /// built-in node types.
+    std::string renderer;
 };
 
 /// All node types available to Rona Nodes. Kept in core so the editor, renderer and audio
