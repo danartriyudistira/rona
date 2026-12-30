@@ -632,6 +632,21 @@ fitur-fitur sebelumnya.
   signature paket. Build Windows saat ini unsigned; integritas paket diverifikasi lewat
   SHA-256 dan pemeriksaan isi/versi sebelum swap.
 
+## MIDI Clip Editor: Generate — Genre Arabic & Bali (padat)
+
+Rail **Generate** di panel MIDI Clip (Part Bassline/Pad/Melody maupun Drum) sekarang
+memiliki dua genre tambahan di dropdown **Genre A** dan **Mix With**:
+
+- **Arabic** (`arabic`) — pola 16th-note padat bergaya maqsum/darbuka: bass dan melodi
+  nyaris menerus dengan aksen ganda, pad 4 ketukan per bar, kick/snare/ghost/rim/hat/
+  open-hat/perc yang semuanya aktif.
+- **Bali** (`bali`) — pola kotekan/gamelan padat: bass dan melodi 16th rapat dengan
+  range lebih lebar, pad 5 suara, serta kendang/rim/hat/perc interlocking 16th.
+
+Keduanya dirancang lebih padat daripada House pada setting Density/Variation yang sama.
+Untuk nuansa tangga nada, pilih **Pelog/Slendro** di dropdown Scale untuk Bali, atau
+**Phrygian/Harmonic Minor** untuk Arabic.
+
 ## MIDI Clip Editor: seleksi & pindah note
 
 - **Click-drag di area kosong piano roll** untuk membuat marquee selection (bekerja di mode

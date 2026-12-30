@@ -4727,7 +4727,16 @@ TEST_CASE("DAW MIDI Clip Panel model, Layer Track Instrument/VST, Nota Generator
     }
 
     SECTION("Nota-style Random MIDI Part & Drum Generators are deterministic, in-scale, and de-overlapped") {
-        REQUIRE(midiPartGenres().size() == 21);
+        REQUIRE(midiPartGenres().size() == 23);
+        bool hasArabic = false, hasBali = false;
+        for (const MidiGenreInfo& genre : midiPartGenres()) {
+            if (std::string(genre.id) == "arabic" && std::string(genre.name) == "Arabic")
+                hasArabic = true;
+            if (std::string(genre.id) == "bali" && std::string(genre.name) == "Bali")
+                hasBali = true;
+        }
+        REQUIRE(hasArabic);
+        REQUIRE(hasBali);
 
         MidiPartGenOptions bassOpts;
         bassOpts.part = MidiPartKind::Bassline;
@@ -4787,6 +4796,43 @@ TEST_CASE("DAW MIDI Clip Panel model, Layer Track Instrument/VST, Nota Generator
                 REQUIRE(openSteps.count(st) == 0);
             }
         }
+
+        // Arabic and Bali are dense genres: busier than House on both drums and melodic
+        // parts at identical settings, and stay deterministic/in-scale.
+        auto denseCount = [&](const char* genre, MidiPartKind kind) {
+            MidiPartGenOptions o;
+            o.part = kind;
+            o.genre_a = genre;
+            o.root = 2;
+            o.scale_index = (std::string(genre) == "bali") ? 8 : 3;
+            o.density = 0.6;
+            o.variation = 0.0;
+            return generateMidiPart(16.0, 4, o, 4242).size();
+        };
+        auto denseDrums = [&](const char* genre) {
+            DrumPatternGenOptions o;
+            o.genre_a = genre;
+            o.density = 0.6;
+            o.variation = 0.0;
+            return generateDrumPattern(voices, 16.0, 4, o, 4242).size();
+        };
+        const size_t houseDrums = denseDrums("house");
+        const size_t arabicDrums = denseDrums("arabic");
+        const size_t baliDrums = denseDrums("bali");
+        CHECK(arabicDrums > houseDrums);
+        CHECK(baliDrums > houseDrums);
+        CHECK(arabicDrums >= 120);
+        CHECK(baliDrums >= 120);
+        const size_t houseBass = denseCount("house", MidiPartKind::Bassline);
+        const size_t arabicBass = denseCount("arabic", MidiPartKind::Bassline);
+        const size_t baliBass = denseCount("bali", MidiPartKind::Bassline);
+        CHECK(arabicBass > houseBass);
+        CHECK(baliBass > houseBass);
+        const size_t houseMelody = denseCount("house", MidiPartKind::Melody);
+        CHECK(denseCount("arabic", MidiPartKind::Melody) > houseMelody);
+        CHECK(denseCount("bali", MidiPartKind::Melody) > houseMelody);
+        CHECK(denseCount("arabic", MidiPartKind::Pad) > 0);
+        CHECK(denseCount("bali", MidiPartKind::Pad) > 0);
     }
 
     SECTION("Nota-style Piano Roll Tools (Seed, Stacks, Recombine, Ornament, Connect) respect selection scope") {

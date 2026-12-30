@@ -1128,3 +1128,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   release checklist, roadmap master. Lini fitur: Add-on Manager lokal + Source Grid,
   default MIDI/Timeline off + Dashboard hidden + Output Advanced Display disembunyikan,
   dan pipeline Generative Geometry 3D.
+
+- **MIDI Clip Editor: genre Arabic & Bali padat (30 Des, di atas 0.2.11):** dua entri baru
+  di `genreBook()` (`arabic` "Arabic", `bali` "Bali") otomatis muncul di dropdown Genre A /
+  Mix With untuk generator Bassline, Pad, Melody, dan Drum. Pola 16th-note padat: bass/
+  melodi hampir kontinu, pad 4 ketukan/bar (Arabic 4 suara, Bali 5 suara), dan seluruh role
+  drum (kick/snare/ghost/clap/rim/hat/open-hat/perc) aktif. Test memverifikasi jumlah genre
+  (23), note drum/bass/melodi Arabic & Bali lebih padat dari House pada setting sama, serta
+  tetap deterministik/in-scale. Suite **26271 assertions / 280 test cases** lulus.
