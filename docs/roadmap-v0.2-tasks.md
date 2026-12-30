@@ -1120,3 +1120,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   **Generative Geometry: Voxels -> Space Colonization -> SDF + AO (3D)**. Test baru di
   `tests/generative_geometry_test.cpp` + engine3d custom mesh/AO. Suite
   **26231 assertions / 278 test cases**, `ctest` 2/2, release smoke lulus.
+
+- **Bump versi rilis 0.2.11 (30 Des, disetujui owner):** metadata rilis dinaikkan dari
+  0.2.10 ke **0.2.11** - `CMakeLists.txt`, `src/rona.rc` (FileVersion/ProductVersion
+  0.2.11, numeric 0,2,11,0), fallback `update_checker`, `installer/macos/Rona.Info.plist`,
+  default `scripts/package-release.ps1` dan `scripts/package-release-macos.sh`, README,
+  release checklist, roadmap master. Lini fitur: Add-on Manager lokal + Source Grid,
+  default MIDI/Timeline off + Dashboard hidden + Output Advanced Display disembunyikan,
+  dan pipeline Generative Geometry 3D.

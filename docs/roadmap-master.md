@@ -1,4 +1,4 @@
-# RONA — Roadmap Rilis Induk (v0.2.10 → v1.0.0)
+# RONA — Roadmap Rilis Induk (v0.2.11 → v1.0.0)
 
 Status: **arah resmi** — 30 Desember 2026
 Pemilik: Owner RONA · Dirumuskan: R&D RONA
@@ -27,7 +27,7 @@ Rujukan: `docs/division-directive-2026-12-30.md`, `docs/roadmap-v0.2-tasks.md`,
    mutu terpenuhi.
 
 ```text
-v0.2.10 (final v0.2, sekarang)  →  v0.3.0 Basic VJ  →  v0.4.0 Add-on Platform
+v0.2.11 (patch lini v0.2, sekarang)  →  v0.3.0 Basic VJ  →  v0.4.0 Add-on Platform
         →  v0.5.0 Ekosistem & RC  →  v1.0.0 Rilis Resmi  →  v1.x
         (semua 0.x & RC = pre-release; v1.0.0 = stable)
 ```
@@ -44,8 +44,9 @@ v0.2.10 (final v0.2, sekarang)  →  v0.3.0 Basic VJ  →  v0.4.0 Add-on Platfor
   melompat. Semua 0.x ditandai **Pre-release** di GitHub.
 - **Rilis bertahap untuk milestone besar:** `vX.Y.0-alpha.N` → `-beta.N` → `-rc.N` →
   `vX.Y.0` (semua pre-release sampai v1.0.0).
-- **Versi beku selama pengembangan milestone.** Setelah v0.2.10 beku, tidak ada bump
-  versi/tag/rilis sampai v0.3.0 disetujui bersama. Versi satu sumber: CMake → generate
+- **Versi beku selama pengembangan milestone.** v0.2.11 adalah patch rilis lini v0.2 di
+  atas final v0.2.10; setelah v0.2.11 beku, tidak ada bump versi/tag/rilis sampai v0.3.0
+  disetujui bersama. Versi satu sumber: CMake → generate
   `Info.plist`, `rona.rc`, `RONA_VERSION`, `createdBy`, MCP, default script.
 - **Zero-Hardcode / Node-First.** Kernel generik; fitur = modul + kontribusi registry
   (nodes, effects, views, panels, commands, settings); panel = Container `data.panel`
@@ -64,7 +65,8 @@ v0.2.10 (final v0.2, sekarang)  →  v0.3.0 Basic VJ  →  v0.4.0 Add-on Platfor
 
 | Rilis | Status | Tema | Isi pokok | Exit criteria |
 |---|---|---|---|---|
-| **v0.2.10** | Sudah terbit (pre-release) | Final lini v0.2 | Node-based alpha, 3D, updater, installer Windows | Beku; tidak ada perubahan aset |
+| **v0.2.10** | Sudah terbit (pre-release) | Final lini v0.2 | Node-based alpha, 3D, updater, installer Windows | Arsip; tidak ada perubahan aset |
+| **v0.2.11** | Rilis patch lini v0.2 (pre-release) | Patch di atas v0.2.10 | Add-on ZIP lokal + Source Grid, default UI, Generative Geometry 3D | Beku setelah aset 2 OS diunggah |
 | **v0.3.0** | Berikutnya — pre-release (`alpha.N`/`beta.N`/`rc.N`) | **RONA Basic VJ** | Module System + App Template `basic`/`studio`; 6 modul bawaan non-aktif; onboarding Opsi A; `Preferences → Modules` hot-toggle; efek/opsi lanjutan tersembunyi di `basic`; project `requires`; Timeline P4 + published panel N1; gate G1–G7; 3D P0; hardcode-guard; versi/rilis bersih | Fresh-install `basic` bersih; 6 modul aktif/non-aktif **tanpa restart** (kecuali `restartReason`); project round-trip aman; CI 2 OS + gate hijau; rilis 2 OS |
 | **v0.4.0** | Pre-release | **Add-on Platform 1.0** | Add-on SDK (`rona-addon.json`, `apiVersion`, `content`/`service`/`native`); Add-on Manager (katalog, install/update/uninstall/rollback, SHA-256 + tanda tangan, install file); repo `rona-addons-index`; sidecar host; add-on pertama: `rona-addon-threejs`, VST pack, content pack; docs penulis add-on | Install Three.js add-on dari dalam RONA di Windows & macOS; add-on gagal/versi salah ditolak; uninstall bersih; tidak ada kode add-on di installer inti |
 | **v0.5.0** | Pre-release (boleh `beta.N`/`rc.N`) | **Ekosistem & RC** | Katalog komunitas + kurasi; signing/attestation; API/ABI stabil + deprecation policy; audit performa & keamanan; uji upgrade project v0.2–v0.4; dokumentasi & RONA Learn; `v1.0.0-beta.N`/`-rc.N` | Semua gerbang v1.0 (§5) terpenuhi; tidak ada blocker ABI/format |
