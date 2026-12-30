@@ -178,6 +178,8 @@ Manager…** dan tipe `addon-service`/`addon-native` menyusul di v0.4.0).
   `..`, drive letter, karakter ilegal, dan nama reserved Windows ditolak. Ekstrak ke
   `<settingsDir>/addons/.staging-<id>-<pid>` lalu rename atomik ke
   `<settingsDir>/addons/<id>/<version>/`; arsip sementara dihapus setelah selesai/gagal.
+  Ekstraksi memakai `ditto` (ZIP macOS), `tar` (TAR.GZ), dan `tar.exe`/bsdtar (ZIP dan
+  TAR.GZ di Windows — bukan PowerShell `Expand-Archive`, yang menolak ekstensi `.part`).
   Di macOS `com.apple.quarantine` dibersihkan dari hasil ekstrak.
 - **State & uninstall:** `<settingsDir>/addons.json` (`schemaVersion`, `addons.<id>`:
   `version`, `directory`, `executable`, `installedAt`, `source`, `hash`, `enabled`) ditulis

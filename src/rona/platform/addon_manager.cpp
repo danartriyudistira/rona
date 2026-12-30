@@ -73,11 +73,6 @@ bool safeArchiveEntryPath(const QString& raw, QString* relativeOut) {
     return true;
 }
 
-QString powerShellQuote(QString text) {
-    text.replace(QLatin1Char('\''), QStringLiteral("''"));
-    return text;
-}
-
 } // namespace
 
 AddonManager::AddonManager(QObject* parent) : QObject(parent) {
@@ -550,18 +545,13 @@ bool AddonManager::extractArchive(const QString& archive, const QString& destina
     QString program;
     QStringList arguments;
 #if defined(_WIN32)
-    if (kind == "zip") {
-        program = QStringLiteral("powershell.exe");
-        const QString script =
-            QStringLiteral("Expand-Archive -LiteralPath '%1' -DestinationPath '%2' -Force")
-                .arg(powerShellQuote(QDir::toNativeSeparators(archive)),
-                     powerShellQuote(QDir::toNativeSeparators(destination)));
-        arguments = {QStringLiteral("-NoProfile"), QStringLiteral("-ExecutionPolicy"),
-                     QStringLiteral("Bypass"), QStringLiteral("-Command"), script};
-    } else {
-        program = QStringLiteral("tar.exe");
+    // bsdtar (shipped with Windows 10 1803+) extracts both ZIP and TAR.GZ, unlike
+    // PowerShell Expand-Archive which rejects the ".part" temporary file extension.
+    program = QStringLiteral("tar.exe");
+    if (kind == "zip")
+        arguments = {QStringLiteral("-xf"), archive, QStringLiteral("-C"), destination};
+    else
         arguments = {QStringLiteral("-xzf"), archive, QStringLiteral("-C"), destination};
-    }
 #elif defined(__APPLE__)
     if (kind == "zip") {
         program = QStringLiteral("/usr/bin/ditto");
