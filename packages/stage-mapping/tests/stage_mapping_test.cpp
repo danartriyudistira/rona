@@ -56,6 +56,8 @@ TEST_CASE("rsm v3 default project has Stage scenes Input and Output sections") {
     REQUIRE(stage->canvasHeight == 1080);
     REQUIRE(stage->layers.empty());
     REQUIRE(project.displays.size() == 1);
+    REQUIRE(project.displays.front().outputType == ScreenOutputType::Virtual);
+    REQUIRE(project.displays.front().outputName == "Screen 1");
     REQUIRE(project.slices.size() == 1);
     REQUIRE(project.slices.front().screenId == project.displays.front().id);
     REQUIRE(project.slices.front().input.region.w == Catch::Approx(1.0f));
@@ -368,17 +370,58 @@ TEST_CASE("rsm rejects malformed or structurally invalid documents") {
     fs::remove(invalidPath);
 }
 
-TEST_CASE("display topology sync keeps saved slice targets and leaves virtual screens alone") {
+TEST_CASE("screen patching switches Virtual/Spout/NDI/Display and enforces one screen per display") {
     StageProject project = makeDefaultProject();
-    const uint64_t firstId = project.displays.front().id;
-    ScreenDef virtualScreen;
-    virtualScreen.id = project.nextId++;
-    virtualScreen.name = "Screen Virtual";
-    virtualScreen.outputType = ScreenOutputType::Virtual;
-    virtualScreen.index = 5;
-    virtualScreen.width = 800;
-    virtualScreen.height = 600;
-    project.displays.push_back(virtualScreen);
+    ScreenDef second;
+    second.id = project.nextId++;
+    second.name = "Screen 2";
+    second.outputType = ScreenOutputType::Virtual;
+    project.displays.push_back(second);
+    const uint64_t screen1Id = project.displays[0].id;
+    const uint64_t screen2Id = second.id;
+
+    DisplayDef monitor;
+    monitor.name = "Display 2";
+    monitor.index = 1;
+    monitor.x = 1920;
+    monitor.y = 0;
+    monitor.width = 1280;
+    monitor.height = 720;
+    monitor.primary = false;
+
+    REQUIRE(patchScreenDisplay(project, screen1Id, monitor));
+    const ScreenDef& patched = project.displays[0];
+    REQUIRE(patched.outputType == ScreenOutputType::Display);
+    REQUIRE(patched.outputName == "Display 2");
+    REQUIRE(patched.index == 1);
+    REQUIRE(patched.width == 1280);
+    REQUIRE(patched.height == 720);
+    REQUIRE(patched.x == 1920);
+
+    // Assigning the same physical monitor to another screen releases the first one.
+    REQUIRE(patchScreenDisplay(project, screen2Id, monitor));
+    REQUIRE(project.displays[0].outputType == ScreenOutputType::Virtual);
+    REQUIRE(project.displays[0].outputName == project.displays[0].name);
+    REQUIRE(project.displays[1].outputType == ScreenOutputType::Display);
+
+    // Spout / NDI streams and Virtual Output.
+    REQUIRE(patchScreenStream(project, screen1Id, ScreenOutputType::Spout, "Screen 1"));
+    REQUIRE(project.displays[0].outputType == ScreenOutputType::Spout);
+    REQUIRE(project.displays[0].outputName == "Screen 1");
+    REQUIRE(patchScreenStream(project, screen1Id, ScreenOutputType::Ndi));
+    REQUIRE(project.displays[0].outputType == ScreenOutputType::Ndi);
+    REQUIRE(patchScreenStream(project, screen1Id, ScreenOutputType::Ndi, "NDI Out A"));
+    REQUIRE(project.displays[0].outputName == "NDI Out A");
+    REQUIRE(patchScreenVirtual(project, screen1Id));
+    REQUIRE(project.displays[0].outputType == ScreenOutputType::Virtual);
+    REQUIRE(project.displays[0].outputName == project.displays[0].name);
+    REQUIRE_FALSE(patchScreenStream(project, screen1Id, ScreenOutputType::Display));
+}
+
+TEST_CASE("display topology sync updates patched displays and leaves virtual screens alone") {
+    StageProject project = makeDefaultProject();
+    const uint64_t virtualId = project.displays.front().id;
+    REQUIRE(project.displays.front().outputType == ScreenOutputType::Virtual);
 
     std::vector<DisplayDef> topology;
     DisplayDef a;
@@ -394,17 +437,40 @@ TEST_CASE("display topology sync keeps saved slice targets and leaves virtual sc
     b.width = 1280;
     b.height = 720;
     topology.push_back(b);
-    syncDisplayTopology(project, topology);
-    REQUIRE(project.displays.size() == 3);
-    REQUIRE(project.displays.front().id == firstId);
-    REQUIRE(project.displays[1].outputType == ScreenOutputType::Virtual);
-    REQUIRE(project.displays[1].enabled == true);
-    REQUIRE(project.displays[1].width == 800);
 
-    std::vector<DisplayDef> reduced{topology[1]};
+    // Refresh Displays must not auto-create screens for unassigned monitors.
+    syncDisplayTopology(project, topology);
+    REQUIRE(project.displays.size() == 1);
+    REQUIRE(project.displays.front().id == virtualId);
+    REQUIRE(project.displays.front().outputType == ScreenOutputType::Virtual);
+
+    // Patching a screen to a physical display follows its live geometry.
+    REQUIRE(patchScreenDisplay(project, virtualId, topology[1]));
+    REQUIRE(project.displays.front().outputType == ScreenOutputType::Display);
+    REQUIRE(project.displays.front().index == 1);
+    REQUIRE(project.displays.front().width == 1280);
+    topology[1].width = 1600;
+    topology[1].height = 900;
+    syncDisplayTopology(project, topology);
+    REQUIRE(project.displays.front().width == 1600);
+    REQUIRE(project.displays.front().height == 900);
+    REQUIRE(project.displays.front().enabled == true);
+
+    // Monitor missing from topology -> screen stays (disabled) with slice target intact.
+    std::vector<DisplayDef> reduced{topology[0]};
     syncDisplayTopology(project, reduced);
     REQUIRE(project.displays.front().enabled == false);
-    REQUIRE(project.slices.front().screenId == firstId);
+    REQUIRE(project.slices.front().screenId == virtualId);
+
+    // A Virtual screen is never disabled or renamed by topology refresh.
+    StageProject virtualOnly = makeDefaultProject();
+    virtualOnly.displays.front().width = 800;
+    virtualOnly.displays.front().height = 600;
+    syncDisplayTopology(virtualOnly, topology);
+    REQUIRE(virtualOnly.displays.size() == 1);
+    REQUIRE(virtualOnly.displays.front().enabled == true);
+    REQUIRE(virtualOnly.displays.front().width == 800);
+    REQUIRE(virtualOnly.displays.front().height == 600);
 }
 
 TEST_CASE("shared memory Rona Output transport reports live stale disconnected and fallback") {
@@ -641,6 +707,62 @@ TEST_CASE("Stage layer supports OBS-style crop and flip") {
     Image flipped = compositor.renderStage(project, runtime);
     REQUIRE(channelAt(flipped, 6, 8, 2) > 200);
     REQUIRE(channelAt(flipped, 58, 8, 0) > 200);
+}
+
+TEST_CASE("WATCHOUT-style display diagnostic modes Muted White Masked Pattern") {
+    StageProject project = makeDefaultProject();
+    StageDef* stageDef = activeStage(project);
+    stageDef->canvasWidth = 32;
+    stageDef->canvasHeight = 32;
+    ScreenDef screen = project.displays.front();
+    screen.width = 32;
+    screen.height = 32;
+    project.displays = {screen};
+    project.slices.clear();
+    SliceDef slice;
+    slice.id = project.nextId++;
+    slice.screenId = screen.id;
+    slice.input.region = RectF{0, 0, 1, 1};
+    project.slices.push_back(slice);
+
+    Image stage = solidFrame(32, 32, 200, 40, 40);
+    StageCompositor compositor;
+
+    // None: normal mapped content.
+    Image normal = compositor.renderScreen(project, stage, screen, false, nullptr,
+                                           TestPatternMode::None);
+    REQUIRE(channelAt(normal, 16, 16, 0) == 200);
+
+    // Muted: black regardless of content.
+    Image muted = compositor.renderScreen(project, stage, screen, false, nullptr,
+                                          TestPatternMode::Muted);
+    REQUIRE(channelAt(muted, 16, 16, 0) == 0);
+    REQUIRE(channelAt(muted, 16, 16, 1) == 0);
+
+    // White: full white bypassing masks/warp.
+    slice.input.mask = makeMaskPreset("circle");
+    project.slices = {slice};
+    Image white = compositor.renderScreen(project, stage, screen, false, nullptr,
+                                          TestPatternMode::White);
+    REQUIRE(channelAt(white, 16, 16, 0) == 255);
+    REQUIRE(channelAt(white, 0, 0, 0) == 255);
+
+    // Masked: white through warp/mask pipeline (circle mask cuts corners).
+    Image masked = compositor.renderScreen(project, stage, screen, false, nullptr,
+                                           TestPatternMode::Masked);
+    REQUIRE(channelAt(masked, 16, 16, 0) == 255);
+    REQUIRE(channelAt(masked, 0, 0, 0) == 0);
+
+    // Pattern: alignment grid through the pipeline; dark background + white grid/cross.
+    project.slices[0].input.mask = MaskDef{};
+    Image pattern = compositor.renderScreen(project, stage, screen, false, nullptr,
+                                            TestPatternMode::Pattern);
+    REQUIRE(pattern.rgba != white.rgba);
+    REQUIRE(channelAt(pattern, 16, 16, 0) > 200); // center cross
+    REQUIRE(channelAt(pattern, 5, 3, 0) < 90);     // dark field between grid lines
+    Image chart = makeAlignmentChart(64, 64);
+    REQUIRE(chart.valid());
+    REQUIRE(chart.rgba != stage.rgba);
 }
 
 TEST_CASE("openVJ-derived soft edge ramp adds up and auto-overlap widths match sides") {
@@ -1201,4 +1323,43 @@ TEST_CASE("Bypassed solo slice does not hide normal slices") {
     Image white = solidFrame(8, 8, 240, 240, 240);
     Image out = compositor.renderScreen(project, white, screen, false);
     REQUIRE(channelAt(out, 4, 4, 0) > 180);
+}
+
+TEST_CASE("Screen patching keeps Virtual naming and clears released primary flags") {
+    StageProject project = makeDefaultProject();
+    ScreenDef second;
+    second.id = project.nextId++;
+    second.name = "Screen 2";
+    second.outputType = ScreenOutputType::Display;
+    second.primary = true;
+    second.index = 1;
+    project.displays.push_back(second);
+    DisplayDef monitor;
+    monitor.name = "Display 2";
+    monitor.index = 1;
+    monitor.width = 1280;
+    monitor.height = 720;
+    monitor.primary = false;
+    REQUIRE(patchScreenDisplay(project, project.displays[0].id, monitor));
+    REQUIRE(project.displays[1].outputType == ScreenOutputType::Virtual);
+    REQUIRE(project.displays[1].primary == false);
+    REQUIRE(project.displays[1].outputName == project.displays[1].name);
+    REQUIRE(patchScreenStream(project, project.displays[0].id, ScreenOutputType::Virtual,
+                              "ignored-name"));
+    REQUIRE(project.displays[0].outputName == project.displays[0].name);
+}
+
+TEST_CASE("Pattern diagnostic still draws alignment chart when Stage raster is empty") {
+    StageProject project = makeDefaultProject();
+    activeStage(project)->canvasWidth = 32;
+    activeStage(project)->canvasHeight = 32;
+    ScreenDef& screen = project.displays.front();
+    screen.width = 32;
+    screen.height = 32;
+    StageCompositor compositor;
+    Image empty;
+    Image out = compositor.renderScreen(project, empty, screen, false, nullptr,
+                                        TestPatternMode::Pattern);
+    REQUIRE(out.valid());
+    REQUIRE(channelAt(out, 16, 16, 0) > 200);
 }

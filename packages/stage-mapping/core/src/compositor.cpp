@@ -588,6 +588,97 @@ Image makeTestCard(int width, int height) {
     return img;
 }
 
+Image makeAlignmentChart(int width, int height) {
+    Image img;
+    const int w = std::max(16, width);
+    const int h = std::max(16, height);
+    img.allocate(w, h, 18, 18, 20, 255);
+    const float fw = static_cast<float>(w);
+    const float fh = static_cast<float>(h);
+    const float minDim = std::min(fw, fh);
+    const float lineW = std::max(1.0f, std::round(minDim / 720.0f));
+    const ColorF border{0.92f, 0.92f, 0.92f, 1.0f};
+    const ColorF major{0.82f, 0.82f, 0.82f, 1.0f};
+    const ColorF minor{0.34f, 0.34f, 0.36f, 1.0f};
+    const ColorF fine{0.22f, 0.22f, 0.24f, 1.0f};
+    const ColorF diagonal{0.42f, 0.42f, 0.45f, 1.0f};
+    const ColorF circle{0.72f, 0.72f, 0.74f, 1.0f};
+    auto stroke = [&](float x0, float y0, float x1, float y1, const ColorF& c, float th) {
+        const int layers = std::max(1, static_cast<int>(std::round(th)));
+        const float half = (layers - 1) * 0.5f;
+        for (int oy = 0; oy < layers; ++oy)
+            for (int ox = 0; ox < layers; ++ox)
+                drawLine(img, x0 + (ox - half), y0 + (oy - half), x1 + (ox - half),
+                         y1 + (oy - half), c);
+    };
+    // High-frequency square grid: cells based on 1/16 of the width (openVJ/WATCHOUT style),
+    // minor lines every cell, major lines every 4 cells, plus a brighter center cross.
+    const float cell = fw / 16.0f;
+    for (int i = 0; i <= 16; ++i) {
+        const float x = i * cell;
+        const bool isCenter = i == 8;
+        const bool isMajor = (i % 4) == 0;
+        stroke(x, 0.0f, x, fh, isCenter ? border : (isMajor ? major : minor),
+               isCenter ? lineW * 2.0f : (isMajor ? lineW * 1.5f : lineW));
+    }
+    const int rows = static_cast<int>(std::ceil(fh / cell));
+    for (int j = 0; j <= rows; ++j) {
+        const float y = j * cell;
+        const bool isCenter = std::abs(y - fh * 0.5f) <= cell * 0.25f;
+        const bool isMajor = (j % 4) == 0;
+        stroke(0.0f, y, fw, y, isCenter ? border : (isMajor ? major : minor),
+               isCenter ? lineW * 2.0f : (isMajor ? lineW * 1.5f : lineW));
+    }
+    // Sub-grid ticks for focus/MTF checking (every 1/4 cell, faint); only when they are
+    // at least 3 px apart so small canvases stay readable.
+    const float sub = cell * 0.25f;
+    if (sub >= 3.0f) {
+        for (float x = 0.0f; x <= fw + 0.5f; x += sub) {
+            stroke(x, 0.0f, x, fh, fine, 1.0f);
+        }
+        for (float y = 0.0f; y <= fh + 0.5f; y += sub) {
+            stroke(0.0f, y, fw, y, fine, 1.0f);
+        }
+    }
+    // Diagonals and centered circles expose keystone/warp distortion.
+    stroke(0.0f, 0.0f, fw, fh, diagonal, lineW);
+    stroke(fw, 0.0f, 0.0f, fh, diagonal, lineW);
+    const float cx = fw * 0.5f;
+    const float cy = fh * 0.5f;
+    for (float radiusFactor : {0.25f, 0.40f, 0.48f}) {
+        const float radius = minDim * radiusFactor;
+        const int steps = std::max(48, static_cast<int>(radius * 1.5f));
+        float px = cx + radius;
+        float py = cy;
+        for (int i = 1; i <= steps; ++i) {
+            const float a = static_cast<float>(i) / steps * 6.28318530718f;
+            const float nx = cx + radius * std::cos(a);
+            const float ny = cy + radius * std::sin(a);
+            stroke(px, py, nx, ny, circle, lineW);
+            px = nx;
+            py = ny;
+        }
+    }
+    // Frame border and corner registration boxes.
+    stroke(0.0f, 0.0f, fw - 1.0f, 0.0f, border, lineW * 2.0f);
+    stroke(0.0f, fh - 1.0f, fw - 1.0f, fh - 1.0f, border, lineW * 2.0f);
+    stroke(0.0f, 0.0f, 0.0f, fh - 1.0f, border, lineW * 2.0f);
+    stroke(fw - 1.0f, 0.0f, fw - 1.0f, fh - 1.0f, border, lineW * 2.0f);
+    const float box = std::max(10.0f, minDim * 0.06f);
+    for (int corner = 0; corner < 4; ++corner) {
+        const float x0 = (corner == 0 || corner == 3) ? cell : fw - cell - box;
+        const float y0 = (corner < 2) ? cell : fh - cell - box;
+        stroke(x0, y0, x0 + box, y0, major, lineW);
+        stroke(x0, y0 + box, x0 + box, y0 + box, major, lineW);
+        stroke(x0, y0, x0, y0 + box, major, lineW);
+        stroke(x0 + box, y0, x0 + box, y0 + box, major, lineW);
+    }
+    // Center cross on top of diagonals/circles so it always reads as the brightest line.
+    stroke(cx, 0.0f, cx, fh, border, lineW * 2.0f);
+    stroke(0.0f, cy, fw, cy, border, lineW * 2.0f);
+    return img;
+}
+
 void applyScreenAdjustments(Image& image, const ScreenAdjustments& adjustments) {
     if (!image.valid()) return;
     auto channel = [&](float v, float mul) {
@@ -703,11 +794,24 @@ Image StageCompositor::renderScreen(const StageProject& project, const Image& st
     const bool maskedMode = mode == TestPatternMode::Masked;
     const bool patternMode = mode == TestPatternMode::Pattern;
     output.allocate(ow, oh, 0, 0, 0, 255);
-    if (!stageRaster.valid() && !maskedMode) return output;
+    if (!stageRaster.valid() && !maskedMode && !patternMode) return output;
     Image patternRaster;
     const Image* patternOverride = nullptr;
-    if (patternMode && stageRaster.valid()) {
-        patternRaster = makeAlignmentChart(stageRaster.width, stageRaster.height);
+    if (patternMode) {
+        // Pattern diagnostics do not depend on live Stage content; use the Stage raster
+        // size when available, otherwise fall back to the active Stage/screen size.
+        int pw = stageRaster.valid() ? stageRaster.width : 0;
+        int ph = stageRaster.valid() ? stageRaster.height : 0;
+        if (pw <= 0 || ph <= 0) {
+            if (const StageDef* stage = activeStage(project)) {
+                pw = stage->canvasWidth;
+                ph = stage->canvasHeight;
+            } else {
+                pw = ow;
+                ph = oh;
+            }
+        }
+        patternRaster = makeAlignmentChart(pw, ph);
         patternOverride = &patternRaster;
     }
 

@@ -130,7 +130,30 @@ Tes:
   enabled, opacity/brightness/contrast/RGB, delay 0–1000 ms (benar-benar menunda frame
   output window; screen disabled langsung dikosongkan/black), opacity diterapkan terakhir
   sehingga opacity 0 selalu hitam.
-- Global toolbar: **Calibration Overlay** dan **Test Card** (pola uji grid/diagonal/warna).
+- Global toolbar: **Calibration Overlay** dan **Test Card (Dummy)** untuk input Stage.
+- **Screen Patching (klik kanan Screen di daftar Screens→Slices)**: menu menampilkan
+  **Virtual Output**, **Spout**, **NDI**, lalu daftar display fisik yang terdeteksi
+  (**Display 1**, **Display 2**, dst beserta resolusi) dan **Refresh Displays**.
+  - **Default output Screen adalah Virtual Output** (baik screen bawaan project baru maupun
+  hasil **Add Screen**). Layar fisik hanya dipakai setelah user mem-patch lewat klik kanan
+  → Display 1/Display 2/dst; Refresh Displays tidak membuat screen baru otomatis.
+  - Memilih **Display N** menetapkan geometri/resolusi layar fisik itu ke screen; jika
+    screen lain masih memakai display yang sama, screen tersebut otomatis dikembalikan
+    ke Virtual Output (satu output fisik = satu screen).
+  - **Spout/NDI** memakai nama screen sebagai nama sender default (bisa diedit di kolom
+    Device / Sender).
+  - Klik kanan juga tersedia di daftar Input dan Output.
+- **Test Pattern per Screen (WATCHOUT-style, runtime-only)**: di panel Screen Output tab
+  tersedia mode **None / Muted / White / Masked / Pattern** + toggle **Render Info Overlay**.
+  - `None` output normal; `Muted` hitam (source/timeline tetap jalan); `White` field putih
+    penuh melewati warp/mask (tetap terkena adjustment/white point layar); `Masked` field
+    putih melalui warp/mask/soft-edge pipeline; `Pattern` alignment chart (grid
+    high-frequency, major lines, center cross, lingkaran, diagonal, border) melalui
+    pipeline penuh termasuk warp/mask/soft-edge.
+  - Mode diagnostik dan Render Info **tidak disimpan** di `.rsm` (reset ke None saat
+    project dibuka ulang), sesuai perilaku WATCHOUT.
+  - **Render Info Overlay** menampilkan nama display, resolusi, mode, dan **Draw FPS** rata-rata
+    terukur di atas preview Screen dan jendela output (clean output).
 
 ## 3. Arsitektur Core
 

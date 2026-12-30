@@ -7,6 +7,8 @@
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontMetrics>
 #include <QFormLayout>
 #include <QInputDialog>
 #include <QMessageBox>
@@ -34,6 +36,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -107,6 +110,13 @@ bool pointInPoints(const std::vector<Point2f>& poly, float x, float y) {
 }
 
 constexpr float kPi = 3.14159265358979323846f;
+
+uint64_t monotonicNowMs() {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
 
 /// Corners of a rectangular Input Selection in normalized Stage space, respecting
 /// `rotationDeg` around the region center (matches compositor localToStageUv()).
@@ -275,6 +285,11 @@ public:
         calibration_ = on;
         update();
     }
+    void setRenderInfo(bool enabled, const QString& text) {
+        renderInfo_ = enabled;
+        renderInfoText_ = text;
+        update();
+    }
 
     std::function<void(uint64_t)> onSelectSlice;
     std::function<void(uint64_t)> onSelectLayer;
@@ -397,6 +412,24 @@ protected:
             if (calibration_) {
                 painter.setPen(QPen(text, 1, Qt::DashLine));
                 painter.drawRect(area);
+            }
+        }
+        // WATCHOUT-style Render Info overlay on the selected screen preview.
+        if (renderInfo_ && !renderInfoText_.isEmpty()) {
+            QFont font(QStringLiteral("Consolas"));
+            font.setPixelSize(11);
+            painter.setFont(font);
+            const QFontMetrics metrics(font);
+            const QStringList lines = renderInfoText_.split(QLatin1Char('\n'));
+            int maxW = 0;
+            for (const QString& line : lines) maxW = std::max(maxW, metrics.horizontalAdvance(line));
+            const QRect box(8, 8, maxW + 14, metrics.lineSpacing() * lines.size() + 10);
+            painter.fillRect(box, QColor(0, 0, 0, 170));
+            painter.setPen(QColor(255, 255, 255));
+            int y = box.top() + 5 + metrics.ascent();
+            for (const QString& line : lines) {
+                painter.drawText(box.left() + 7, y, line);
+                y += metrics.lineSpacing();
             }
         }
     }
@@ -737,6 +770,8 @@ private:
     uint64_t sliceId_ = 0;
     uint64_t selectedLayerId_ = 0;
     bool calibration_ = true;
+    bool renderInfo_ = false;
+    QString renderInfoText_;
     int dragKind_ = 0;
     int dragCorner_ = -1;
     Point2f dragStartUv_{};
@@ -1502,6 +1537,9 @@ QWidget* StageEditorWidget::buildInputTab() {
         else
             selectScreen(screenId);
     });
+    inputList_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(inputList_, &QWidget::customContextMenuRequested, this,
+            [this](const QPoint& pos) { showScreenPatchMenu(inputList_, pos); });
     inputCanvas_->onSelectSlice = [this](uint64_t id) { selectSlice(id); };
     inputCanvas_->onChanged = [this] { refreshProperties(); };
 
@@ -1633,6 +1671,23 @@ QWidget* StageEditorWidget::buildOutputTab() {
     screenForm->addRow(QStringLiteral("Height"), screenHeight_);
     screenEnabled_ = new QCheckBox(QStringLiteral("Enabled"), screenGroup);
     screenForm->addRow(screenEnabled_);
+    screenTestMode_ = new QComboBox(screenGroup);
+    screenTestMode_->addItem(QStringLiteral("None"), static_cast<int>(TestPatternMode::None));
+    screenTestMode_->addItem(QStringLiteral("Muted (black)"),
+                             static_cast<int>(TestPatternMode::Muted));
+    screenTestMode_->addItem(QStringLiteral("White (bypass warp/mask)"),
+                             static_cast<int>(TestPatternMode::White));
+    screenTestMode_->addItem(QStringLiteral("Masked (warp/mask white)"),
+                             static_cast<int>(TestPatternMode::Masked));
+    screenTestMode_->addItem(QStringLiteral("Pattern (alignment grid)"),
+                             static_cast<int>(TestPatternMode::Pattern));
+    screenTestMode_->setToolTip(QStringLiteral(
+        "WATCHOUT-style per-display diagnostic mode (runtime only, tidak disimpan di .rsm)."));
+    screenForm->addRow(QStringLiteral("Test Pattern"), screenTestMode_);
+    renderInfoCheck_ = new QCheckBox(QStringLiteral("Render Info Overlay"), screenGroup);
+    renderInfoCheck_->setToolTip(QStringLiteral(
+        "Overlay diagnostik (nama display, resolusi, mode, draw FPS) di atas output aktif."));
+    screenForm->addRow(renderInfoCheck_);
     screenOpacity_ = makeSpin(screenGroup, 0.0, 1.0, 0.05);
     screenBrightness_ = makeSpin(screenGroup, 0.0, 4.0, 0.05);
     screenContrast_ = makeSpin(screenGroup, 0.0, 4.0, 0.05);
@@ -1741,6 +1796,9 @@ QWidget* StageEditorWidget::buildOutputTab() {
         else
             selectScreen(screenId);
     });
+    outputList_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(outputList_, &QWidget::customContextMenuRequested, this,
+            [this](const QPoint& pos) { showScreenPatchMenu(outputList_, pos); });
     connect(screenCombo_, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
         if (index >= 0)
             selectScreen(screenCombo_->itemData(index).toULongLong());
@@ -1782,6 +1840,19 @@ QWidget* StageEditorWidget::buildOutputTab() {
     });
     connect(screenEnabled_, &QCheckBox::toggled, this, [this](bool on) {
         if (ScreenDef* s = selectedScreen()) s->enabled = on;
+    });
+    connect(screenTestMode_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
+        if (ScreenDef* s = selectedScreen()) {
+            screenDiagnostics_[s->id].mode =
+                static_cast<TestPatternMode>(screenTestMode_->currentData().toInt());
+            if (outputCanvas_) outputCanvas_->update();
+        }
+    });
+    connect(renderInfoCheck_, &QCheckBox::toggled, this, [this](bool on) {
+        if (ScreenDef* s = selectedScreen()) {
+            screenDiagnostics_[s->id].renderInfo = on;
+            if (outputCanvas_) outputCanvas_->update();
+        }
     });
     bindScreenSpin(screenOpacity_, [](ScreenAdjustments& a, float v) { a.opacity = v; });
     bindScreenSpin(screenBrightness_, [](ScreenAdjustments& a, float v) { a.brightness = v; });
@@ -1883,6 +1954,11 @@ void StageEditorWidget::setProject(StageProject project) {
     // Close output windows belonging to the previous project; screen ids may collide but
     // point at different displays/settings after loading a new .rsm.
     shutdownOutputs();
+    // Diagnostic modes / Render Info / measured FPS are runtime-only and must reset when
+    // another project is opened (screen ids may be reused with different meanings).
+    screenDiagnostics_.clear();
+    previewFrameTimesMs_.clear();
+    previewFps_ = 0.0;
     project_ = std::move(project);
     selectedScreenId_ = project_.displays.empty() ? 0 : project_.displays.front().id;
     selectedSliceId_ = 0;
@@ -2138,6 +2214,73 @@ void StageEditorWidget::switchStage(uint64_t stageId) {
     refreshSummary();
 }
 
+void StageEditorWidget::showScreenPatchMenu(QListWidget* list, const QPoint& pos) {
+    if (!list) return;
+    QListWidgetItem* item = list->itemAt(pos);
+    if (!item) return;
+    const uint64_t screenId = item->data(Qt::UserRole).toULongLong();
+    const uint64_t sliceId = item->data(Qt::UserRole + 1).toULongLong();
+    if (screenId == 0 || sliceId != 0) return; // patch menu is for Screen rows only
+    selectScreen(screenId);
+    ScreenDef* screen = selectedScreen();
+    if (!screen) return;
+
+    QMenu menu(this);
+    QAction* virtualAction = menu.addAction(QStringLiteral("Virtual Output"));
+    virtualAction->setCheckable(true);
+    virtualAction->setChecked(screen->outputType == ScreenOutputType::Virtual);
+    QAction* spoutAction = menu.addAction(QStringLiteral("Spout"));
+    spoutAction->setCheckable(true);
+    spoutAction->setChecked(screen->outputType == ScreenOutputType::Spout);
+    QAction* ndiAction = menu.addAction(QStringLiteral("NDI"));
+    ndiAction->setCheckable(true);
+    ndiAction->setChecked(screen->outputType == ScreenOutputType::Ndi);
+    menu.addSeparator();
+    const std::vector<DisplayDef> displays = enumerateQtDisplays();
+    std::vector<QAction*> displayActions;
+    displayActions.reserve(displays.size());
+    for (const DisplayDef& display : displays) {
+        const QString label =
+            QStringLiteral("%1  (%2x%3)")
+                .arg(QString::fromStdString(display.name))
+                .arg(display.width)
+                .arg(display.height);
+        QAction* act = menu.addAction(label);
+        act->setCheckable(true);
+        act->setChecked(screen->outputType == ScreenOutputType::Display &&
+                        screen->index == display.index);
+        displayActions.push_back(act);
+    }
+    menu.addSeparator();
+    QAction* refreshAction = menu.addAction(QStringLiteral("Refresh Displays"));
+    QAction* chosen = menu.exec(list->viewport()->mapToGlobal(pos));
+    if (!chosen) return;
+    bool changed = false;
+    if (chosen == refreshAction) {
+        refreshDisplays();
+        return;
+    }
+    if (chosen == virtualAction)
+        changed = patchScreenVirtual(project_, screenId);
+    else if (chosen == spoutAction)
+        changed = patchScreenStream(project_, screenId, ScreenOutputType::Spout, screen->name);
+    else if (chosen == ndiAction)
+        changed = patchScreenStream(project_, screenId, ScreenOutputType::Ndi, screen->name);
+    else {
+        for (size_t i = 0; i < displayActions.size(); ++i) {
+            if (chosen == displayActions[i]) {
+                changed = patchScreenDisplay(project_, screenId, displays[i]);
+                break;
+            }
+        }
+    }
+    if (!changed) return;
+    refreshSliceLists();
+    refreshProperties();
+    refreshSummary();
+    if (outputCanvas_) outputCanvas_->update();
+}
+
 void StageEditorWidget::selectLayer(uint64_t layerId) {
     selectedLayerId_ = layerId;
     if (stageCanvas_) stageCanvas_->setSelectedLayer(layerId);
@@ -2333,6 +2476,17 @@ void StageEditorWidget::refreshProperties() {
         const QSignalBlocker blockType(screenOutputType_);
         screenOutputType_->setCurrentIndex(
             screenOutputType_->findData(static_cast<int>(screen->outputType)));
+        const auto diagIt = screenDiagnostics_.find(screen->id);
+        const TestPatternMode diagMode =
+            diagIt == screenDiagnostics_.end() ? TestPatternMode::None : diagIt->second.mode;
+        const bool diagInfo =
+            diagIt == screenDiagnostics_.end() ? false : diagIt->second.renderInfo;
+        if (screenTestMode_) {
+            const QSignalBlocker modeBlock(screenTestMode_);
+            const int idx = screenTestMode_->findData(static_cast<int>(diagMode));
+            if (idx >= 0) screenTestMode_->setCurrentIndex(idx);
+        }
+        setCheckedSilently(renderInfoCheck_, diagInfo);
         if (screenOutputName_) {
             const QSignalBlocker blockName(screenOutputName_);
             screenOutputName_->setText(QString::fromStdString(screen->outputName));
@@ -2434,6 +2588,16 @@ void StageEditorWidget::refreshSummary() {
 
 StageDef* StageEditorWidget::activeStagePtr() { return activeStage(project_); }
 
+TestPatternMode StageEditorWidget::screenRuntimeMode(uint64_t screenId) const {
+    const auto it = screenDiagnostics_.find(screenId);
+    return it == screenDiagnostics_.end() ? TestPatternMode::None : it->second.mode;
+}
+
+bool StageEditorWidget::screenRuntimeRenderInfo(uint64_t screenId) const {
+    const auto it = screenDiagnostics_.find(screenId);
+    return it != screenDiagnostics_.end() && it->second.renderInfo;
+}
+
 LayerDef* StageEditorWidget::selectedLayer() {
     StageDef* stage = activeStage(project_);
     if (!stage) return nullptr;
@@ -2473,6 +2637,20 @@ void StageEditorWidget::tick() {
         demoWriter_->publish(frame);
     }
     const uint64_t nowMs = SourceRuntime::epochNowMs();
+    const uint64_t frameMs = monotonicNowMs();
+    previewFrameTimesMs_.push_back(frameMs);
+    while (previewFrameTimesMs_.size() > 90 ||
+           (!previewFrameTimesMs_.empty() && frameMs > previewFrameTimesMs_.front() &&
+            frameMs - previewFrameTimesMs_.front() > 1000))
+        previewFrameTimesMs_.pop_front();
+    if (previewFrameTimesMs_.size() >= 2 &&
+        previewFrameTimesMs_.back() > previewFrameTimesMs_.front()) {
+        previewFps_ = static_cast<double>(previewFrameTimesMs_.size() - 1) * 1000.0 /
+                      static_cast<double>(previewFrameTimesMs_.back() -
+                                          previewFrameTimesMs_.front());
+    } else {
+        previewFps_ = 0.0;
+    }
     // Default Rona input: poll RONA Output IPC independently from the explicit source list.
     if (project_.useRonaDefault && ronaDefaultReader_) {
         if (!ronaDefaultReader_->isOpen())
@@ -2558,12 +2736,23 @@ void StageEditorWidget::tick() {
     ScreenDef* screen = selectedScreen();
     if (screen) {
         const ScreenDef previewScreen = scaledScreen(*screen, d::kPreviewScreenMaxDim);
+        const TestPatternMode previewMode = screenRuntimeMode(selectedScreenId_);
         screenPreview_ = compositor_.renderScreen(
             previewProject, stagePreview_, previewScreen, project_.showCalibration,
-            previewLayerRasters.empty() ? nullptr : &previewLayerRasters);
+            previewLayerRasters.empty() ? nullptr : &previewLayerRasters, previewMode);
         if (outputCanvas_) {
             outputCanvas_->setImages(nullptr, &screenPreview_);
             outputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
+            const bool infoOn = screenRuntimeRenderInfo(selectedScreenId_);
+            const QString infoText =
+                infoOn ? QStringLiteral("%1  [%2x%3]\nMode: %4\nDraw FPS: %5")
+                             .arg(QString::fromStdString(screen->name))
+                             .arg(screen->width)
+                             .arg(screen->height)
+                             .arg(QString::fromLatin1(testPatternModeLabel(previewMode)))
+                             .arg(previewFps_, 0, 'f', 1)
+                       : QString();
+            outputCanvas_->setRenderInfo(infoOn, infoText);
         }
     }
 
@@ -2603,7 +2792,7 @@ void StageEditorWidget::updateOutputWindows() {
         actualLayerRasters[slice.input.stageLayerId] =
             compositor_.renderStageLayer(project_, runtime_, slice.input.stageLayerId);
     }
-    const uint64_t nowMs = SourceRuntime::epochNowMs();
+    const uint64_t nowMs = monotonicNowMs();
     for (auto& [displayId, window] : outputs_) {
         if (!window || !window->isVisible()) continue;
         const ScreenDef* screen = nullptr;
@@ -2612,12 +2801,22 @@ void StageEditorWidget::updateOutputWindows() {
         if (!screen || !screen->enabled) {
             // Disabled/deleted screens must not keep showing a stale last frame.
             window->clearFrame();
+            window->setRenderInfo(false);
             delayedOutputs_.erase(displayId);
             continue;
         }
+        const TestPatternMode outMode = screenRuntimeMode(displayId);
+        const bool infoOn = screenRuntimeRenderInfo(displayId);
+        window->setRenderInfo(
+            infoOn, infoOn ? QStringLiteral("Display: %1  (%2x%3)\nMode: %4")
+                                 .arg(QString::fromStdString(screen->name))
+                                 .arg(screen->width)
+                                 .arg(screen->height)
+                                 .arg(QString::fromLatin1(testPatternModeLabel(outMode)))
+                           : QString());
         Image frame = compositor_.renderScreen(
             project_, actualStage, *screen, false,
-            actualLayerRasters.empty() ? nullptr : &actualLayerRasters);
+            actualLayerRasters.empty() ? nullptr : &actualLayerRasters, outMode);
         if (screen->delayMs > 0) {
             // Delay in ScreenDef is a real output delay: keep recent frames and present
             // the newest one that is at least delayMs old (bounded history).
@@ -2888,6 +3087,7 @@ void StageEditorWidget::onAddScreen() {
     screen.id = project_.nextId++;
     screen.name = QStringLiteral("Screen %1").arg(project_.displays.size() + 1).toStdString();
     screen.outputType = ScreenOutputType::Virtual;
+    screen.outputName = screen.name;
     screen.width = stage ? stage->canvasWidth : d::kCanvasWidth;
     screen.height = stage ? stage->canvasHeight : d::kCanvasHeight;
     screen.index = static_cast<int>(project_.displays.size());

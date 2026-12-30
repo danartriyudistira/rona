@@ -1,7 +1,10 @@
 #pragma once
 
 #include <QImage>
+#include <QString>
 #include <QWidget>
+
+#include <deque>
 
 #include "stage_mapping/types.h"
 
@@ -22,6 +25,9 @@ public:
     void clearFrame();
     void openOnScreen(QScreen* screen, bool fullscreen);
     void setDisplayName(const QString& name);
+    /// WATCHOUT-style Render Info overlay drawn on top of whatever output mode is active.
+    void setRenderInfo(bool enabled, const QString& caption = QString());
+    double measuredFps() const;
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -32,6 +38,9 @@ private:
     uint64_t displayId_ = 0;
     QImage image_;
     bool fullscreen_ = false;
+    bool renderInfo_ = false;
+    QString renderInfoCaption_;
+    std::deque<qint64> frameTimesNs_;
 };
 
 } // namespace rona::stage

@@ -39,4 +39,15 @@ std::string referencePathForRona(const std::string& ronaProjectPath, const std::
 /// are kept (disabled) so saved slices never lose their target display.
 void syncDisplayTopology(StageProject& project, const std::vector<DisplayDef>& topology);
 
+/// Screen patching helpers (Resolume/WATCHOUT-style right-click Output Device):
+/// - Virtual Output keeps the screen's current resolution.
+/// - Spout / NDI set output name (defaults to the screen name).
+/// - Display assigns a physical monitor (geometry/size/index) and returns any other
+///   Display screen that was using that monitor back to Virtual Output, because one
+///   physical output can only belong to one screen.
+bool patchScreenVirtual(StageProject& project, uint64_t screenId);
+bool patchScreenStream(StageProject& project, uint64_t screenId, ScreenOutputType type,
+                       const std::string& streamName = {});
+bool patchScreenDisplay(StageProject& project, uint64_t screenId, const DisplayDef& display);
+
 } // namespace rona::stage

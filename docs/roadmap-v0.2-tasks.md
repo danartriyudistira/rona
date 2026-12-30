@@ -1043,3 +1043,13 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   maksimum screen disamakan (8192), output window ditutup saat ganti project, guard
   double-click window tanpa handle. Ditambah test input/output baru; suite
   **17097 assertions / 261 test cases**; build 2 target, `ctest` 2/2, release smoke lulus.
+
+- **Screen patching + diagnostik output Stage Mapping (30 Des, di atas 0.2.10):**
+  menu klik kanan Screen (Virtual/Spout/NDI/Display + Refresh Displays) dengan aturan satu
+  display fisik untuk satu screen; Test Pattern per screen runtime-only (None/Muted/White/
+  Masked/Pattern alignment chart) + Render Info Overlay (resolusi, mode, Draw FPS);
+  `patchScreenDisplay` melepas screen lain dan membersihkan flag primary, nama Virtual
+  konsisten, Pattern tetap menggambar chart saat Stage raster kosong, FPS preview memakai
+  jam monotonic dan aman dari pembagian nol, caption overlay multi-baris, state diagnostik
+  di-reset saat ganti project, frame timer output di-reset saat clear. Suite
+  **17151 assertions / 265 test cases**, `ctest` 2/2, release smoke lulus.

@@ -92,6 +92,7 @@ private:
     void updateOutputWindows();
     void refreshStageCombo();
     void switchStage(uint64_t stageId);
+    void showScreenPatchMenu(QListWidget* list, const QPoint& pos);
     void refreshLayerProperties();
     SliceDef* selectedSlice();
     ScreenDef* selectedScreen();
@@ -178,6 +179,17 @@ private:
     QSpinBox* screenWidth_ = nullptr;
     QSpinBox* screenHeight_ = nullptr;
     QCheckBox* screenEnabled_ = nullptr;
+    QComboBox* screenTestMode_ = nullptr;
+    QCheckBox* renderInfoCheck_ = nullptr;
+    struct ScreenRuntimeDiagnostics {
+        TestPatternMode mode = TestPatternMode::None;
+        bool renderInfo = false;
+    };
+    std::map<uint64_t, ScreenRuntimeDiagnostics> screenDiagnostics_;
+    std::deque<uint64_t> previewFrameTimesMs_;
+    double previewFps_ = 0.0;
+    TestPatternMode screenRuntimeMode(uint64_t screenId) const;
+    bool screenRuntimeRenderInfo(uint64_t screenId) const;
     QDoubleSpinBox* screenOpacity_ = nullptr;
     QDoubleSpinBox* screenBrightness_ = nullptr;
     QDoubleSpinBox* screenContrast_ = nullptr;

@@ -639,7 +639,10 @@ StageProject makeDefaultProject() {
     screen.index = 0;
     screen.width = d::kScreenWidth;
     screen.height = d::kScreenHeight;
-    screen.outputType = ScreenOutputType::Display;
+    // Default output is a Virtual Output; assign a physical monitor explicitly via the
+    // Screen right-click patch menu (Display 1, Display 2, ...).
+    screen.outputType = ScreenOutputType::Virtual;
+    screen.outputName = screen.name;
     screen.primary = true;
     p.displays.push_back(screen);
 
@@ -1164,46 +1167,90 @@ std::string referencePathForRona(const std::string& ronaProjectPath, const std::
     return absoluteRsm.generic_string();
 }
 
+bool patchScreenVirtual(StageProject& project, uint64_t screenId) {
+    for (ScreenDef& screen : project.displays) {
+        if (screen.id != screenId) continue;
+        screen.outputType = ScreenOutputType::Virtual;
+        screen.outputName = screen.name;
+        normalizeProject(project);
+        return true;
+    }
+    return false;
+}
+
+bool patchScreenStream(StageProject& project, uint64_t screenId, ScreenOutputType type,
+                       const std::string& streamName) {
+    if (type != ScreenOutputType::Spout && type != ScreenOutputType::Ndi &&
+        type != ScreenOutputType::Virtual)
+        return false;
+    for (ScreenDef& screen : project.displays) {
+        if (screen.id != screenId) continue;
+        screen.outputType = type;
+        // Virtual outputs are internal screens named after the screen; Spout/NDI streams
+        // default to the screen name unless an explicit sender name was supplied.
+        screen.outputName = (type == ScreenOutputType::Virtual || streamName.empty())
+                                ? screen.name
+                                : streamName;
+        normalizeProject(project);
+        return true;
+    }
+    return false;
+}
+
+bool patchScreenDisplay(StageProject& project, uint64_t screenId, const DisplayDef& display) {
+    ScreenDef* target = nullptr;
+    for (ScreenDef& screen : project.displays)
+        if (screen.id == screenId) target = &screen;
+    if (!target) return false;
+    // One physical output belongs to at most one screen: release other screens using it.
+    for (ScreenDef& other : project.displays) {
+        if (other.id == target->id) continue;
+        if (other.outputType == ScreenOutputType::Display && other.index == display.index) {
+            other.outputType = ScreenOutputType::Virtual;
+            other.outputName = other.name;
+            other.primary = false;
+        }
+    }
+    target->outputType = ScreenOutputType::Display;
+    target->outputName = display.name;
+    target->index = display.index;
+    target->x = display.x;
+    target->y = display.y;
+    target->width = display.width > 0 ? display.width : d::kScreenWidth;
+    target->height = display.height > 0 ? display.height : d::kScreenHeight;
+    target->enabled = true;
+    target->primary = display.primary;
+    normalizeProject(project);
+    return true;
+}
+
 void syncDisplayTopology(StageProject& project, const std::vector<DisplayDef>& topology) {
-    for (const DisplayDef& reported : topology) {
-        DisplayDef* match = nullptr;
-        for (DisplayDef& existing : project.displays) {
-            if (existing.outputType != ScreenOutputType::Display) continue;
+    // Existing Display-patched screens follow the live monitor geometry; unassigned
+    // monitors are NOT turned into screens automatically. Screens are patched explicitly
+    // from the Screen right-click menu (default output type is Virtual Output).
+    for (DisplayDef& existing : project.displays) {
+        if (existing.outputType != ScreenOutputType::Display) continue;
+        const DisplayDef* match = nullptr;
+        for (const DisplayDef& reported : topology) {
             if (existing.index == reported.index ||
                 (!reported.name.empty() && existing.name == reported.name)) {
-                match = &existing;
+                match = &reported;
                 break;
             }
         }
         if (match) {
-            match->name = reported.name.empty() ? match->name : reported.name;
-            match->index = reported.index;
-            match->x = reported.x;
-            match->y = reported.y;
-            match->width = reported.width;
-            match->height = reported.height;
-            match->enabled = true;
-            match->primary = reported.primary;
-            if (!reported.outputName.empty()) match->outputName = reported.outputName;
+            existing.name = match->name.empty() ? existing.name : match->name;
+            existing.index = match->index;
+            existing.x = match->x;
+            existing.y = match->y;
+            existing.width = match->width;
+            existing.height = match->height;
+            existing.enabled = true;
+            existing.primary = match->primary;
+            if (!match->outputName.empty()) existing.outputName = match->outputName;
         } else {
-            DisplayDef added = reported;
-            if (added.id == 0)
-                added.id = project.nextId++;
-            else
-                project.nextId = std::max(project.nextId, added.id + 1);
-            project.displays.push_back(added);
+            existing.enabled = false;
         }
-    }
-    for (DisplayDef& existing : project.displays) {
-        if (existing.outputType != ScreenOutputType::Display) continue;
-        bool found = false;
-        for (const DisplayDef& reported : topology) {
-            if (existing.index == reported.index || existing.name == reported.name) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) existing.enabled = false;
     }
     normalizeProject(project);
 }
