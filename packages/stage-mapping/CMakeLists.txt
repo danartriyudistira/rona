@@ -19,6 +19,24 @@ if(WIN32)
     target_compile_definitions(rona-stage-core PRIVATE NOMINMAX)
 endif()
 
+# libobs GPU adapter (RONA framework pipeline: gs_texrender_t / gs_texture_t / gs_effect_t
+# rendered on the libobs graphics thread). Builds as stubs when libobs is unavailable, so
+# the CPU compositor stays the fallback.
+add_library(rona-stage-gpu STATIC
+    gpu/stage_gpu_host.cpp
+    gpu/stage_gpu_host.h
+    gpu/stage_gpu_display.cpp
+    gpu/stage_gpu_display.h
+    gpu/stage_gpu_renderer.cpp
+    gpu/stage_gpu_renderer.h
+)
+target_include_directories(rona-stage-gpu PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/gpu")
+target_link_libraries(rona-stage-gpu PUBLIC rona-stage-core rona-obs-host)
+target_compile_features(rona-stage-gpu PUBLIC cxx_std_20)
+if(WIN32)
+    target_compile_definitions(rona-stage-gpu PRIVATE NOMINMAX)
+endif()
+
 add_library(rona-stage-ui STATIC
     qt/qt_displays.cpp
     qt/qt_displays.h
@@ -38,7 +56,7 @@ add_library(rona-stage-ui STATIC
 target_include_directories(rona-stage-ui PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/qt"
     "${CMAKE_CURRENT_SOURCE_DIR}/platform")
-target_link_libraries(rona-stage-ui PUBLIC rona-stage-core Qt6::Widgets Qt6::Network)
+target_link_libraries(rona-stage-ui PUBLIC rona-stage-core rona-stage-gpu Qt6::Widgets Qt6::Network)
 if(RONA_HAVE_SPOUT AND WIN32)
     target_compile_definitions(rona-stage-ui PUBLIC RONA_STAGE_HAVE_SPOUT=1)
     target_link_libraries(rona-stage-ui PUBLIC SpoutDX_static d3d11 dxgi d3dcompiler)
@@ -62,6 +80,32 @@ qt_add_executable(rona-stage-mapping WIN32
     app/main.cpp
 )
 target_link_libraries(rona-stage-mapping PRIVATE rona-stage-ui rona-stage-core Qt6::Widgets)
+
+# Standalone Stage Mapping carries the same libobs runtime as RONA (agreed direction:
+# GPU pipeline for Windows D3D11 and macOS Metal). The build tree shares the staged OBS
+# runtime/output folder with rona.exe.
+if(RONA_WITH_OBS AND APPLE AND EXISTS "${RONA_OBS_ROOT}/Frameworks/libobs.framework")
+    target_link_options(rona-stage-mapping PRIVATE "-Wl,-rpath,@executable_path/../Frameworks")
+    add_custom_command(TARGET rona-stage-mapping POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${RONA_OBS_ROOT}/Frameworks" "$<TARGET_FILE_DIR:rona-stage-mapping>/../Frameworks"
+        COMMENT "Staging OBS frameworks next to rona-stage-mapping")
+    add_custom_command(TARGET rona-stage-mapping POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${RONA_OBS_ROOT}/PlugIns" "$<TARGET_FILE_DIR:rona-stage-mapping>/../PlugIns"
+        COMMENT "Staging OBS plugins next to rona-stage-mapping")
+elseif(RONA_WITH_OBS AND WIN32 AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
+    add_custom_command(TARGET rona-stage-mapping POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${RONA_OBS_ROOT}/stage" "${CMAKE_BINARY_DIR}"
+        COMMENT "Staging OBS runtime into the build tree (standalone Stage Mapping)")
+    if(EXISTS "${RONA_OBS_ROOT}/qt/Qt6Core.dll")
+        add_custom_command(TARGET rona-stage-mapping POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                    "${RONA_OBS_ROOT}/qt" "$<TARGET_FILE_DIR:rona-stage-mapping>"
+            COMMENT "Deploying the OBS Qt runtime next to rona-stage-mapping")
+    endif()
+endif()
 
 add_library(rona-stage-embedded STATIC
     embedded/stage_mapping_dialog.cpp

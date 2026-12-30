@@ -224,6 +224,48 @@ oleh Stage Mapping tanpa perlu membuka Advanced Display.
 `ProjectorStackingConfig` + manual fine-tune/lock round-trip di `.rsm`;
 `autoAlignProjectorStack()` mengembalikan `implemented=false`.
 
+## 5b. GPU Pipeline (libobs / arsitektur RONA)
+
+Stage Mapping memakai pipeline GPU milik RONA (libobs) untuk Stage, Input Selection, dan
+Output Transformation. `StageCompositor` CPU di `rona-stage-core` tetap ada sebagai
+referensi headless untuk unit test/self-test parity dan fallback UI saat GPU tidak
+tersedia.
+
+- **Adapter GPU** ada di `packages/stage-mapping/gpu/`:
+  - `stage_gpu_host` — memakai `rona::ObsHost` yang sama dengan RONA (target `rona-obs-host`).
+    Di embedded Advanced Display, libobs RONA yang sudah berjalan langsung dipakai; di
+    standalone, `rona-stage-mapping` men-start `ObsHost` sendiri (runtime OBS ikut di-stage
+    oleh CMake untuk Windows D3D11 dan macOS Metal).
+  - `stage_gpu_display` — `obs_display` pada HWND/NSView native Qt (pola yang sama dengan
+    `PreviewDisplay` RONA); callback gambar berjalan di graphics thread libobs.
+  - `stage_gpu_renderer` — mengubah snapshot `StageProject` menjadi pass `gs_effect`:
+    - Stage: `gs_texrender_t` ping-pong; tiap layer di-draw quad penuh dengan shader
+      transform (posisi, rotasi, crop, flip, opacity, blend Normal/Add/Multiply/Screen).
+    - Screen: pass per slice mengeksekusi output mask, inverse placement + rotasi,
+      homografi perspektif, input mask, warp mesh (LUT float tekstur), flip, mapping
+      region/polygon Input, color correction, is-key, soft-edge Bourke, lalu screen
+      adjustments. Test pattern None/Muted/White/Masked/Pattern dan delay queue per screen
+      juga dirender di GPU.
+    - Mask/polygon validity/warp LUT di-bake sekali dan di-cache per hash; homografi
+      dihitung di `rona-stage-core` (helper geometri yang sama dengan CPU).
+- **Presentasi**: kanvas Stage/Input/Output dan `StageOutputWindow` menjadi native libobs
+  display (tanpa readback piksel). Gizmo/handle/kalibrasi/Render Info digambar Qt sebagai
+  tekstur overlay transparan lalu dikomposisikan GPU di atas texture scene.
+- **Interaksi**: drag transform hanya mengubah model + revision scene + overlay; tidak ada
+  render raster CPU di UI thread. Render berjalan di graphics thread libobs dan di-cache
+  per revision scene/screen. Snapshot scene hanya di-publish ulang bila isi project/frame
+  berubah (hash), sehingga cache revision tidak churn tiap tick. Outline/handle layer
+  mengikuti rotasi source; tahan **Shift** saat scale corner/edge untuk mengunci aspect
+  ratio (berlaku juga untuk layer terotasi).
+- **Fallback**: `RONA_STAGE_GPU=0`, build tanpa libobs, atau kegagalan start runtime OBS
+  membuat editor kembali memakai `StageCompositor` CPU (summary `[CPU]` vs
+  `[GPU libobs]`).
+- **Diagnostik parity**: `rona-stage-mapping.exe --gpu-selftest <folder>` merender scene uji
+  di CPU (core) dan GPU, menulis `report.txt` + PNG (`cpu_screen.png`, `gpu_screen.png`,
+  mode `gpu_mode_*.png`). Scene uji dengan mask, perspektif, mesh, polygon, soft-edge, blend,
+  dan screen adjustments menghasilkan mean absolute difference ±0.3/255 dan mean selisih
+  mode Muted/White 0.
+
 ## 6. Uji Manual
 
 1. **Standalone tanpa RONA**: jalankan `rona-stage-mapping.exe`; tab Stage menampilkan
@@ -234,9 +276,16 @@ oleh Stage Mapping tanpa perlu membuka Advanced Display.
 3. **Input Selection**: pilih slice di list/kanvas, drag region/corner atau ubah X/Y/W/H/
    rotasi, coba Region Mode Polygon + drag vertex, aktifkan Take directly from Stage layer
    pilih layer, terapkan Input Mask Circle + Invert, cek preview Stage/Output.
+   Semua drag (layer/frame/handle, slice region/polygon, perspektif) harus mengikuti kursor
+   tanpa menunggu render CPU; summary menampilkan `[GPU libobs]`.
 4. **Output Transformation**: drag corner perspektif di kanvas Output, ubah edge blend /
    auto overlap, warp mesh/Bezier, flip, color correction, output mask, screen delay dan
    enabled; toggle Calibration Overlay vs clean window; toggle Test Card untuk alignment.
 5. **Multi-screen**: Add Screen, set type Virtual/Spout/NDI/Display, Add Slice, pilih region
    Stage berbeda; Save `.rsm`, tutup, buka lagi → semua field round-trip.
-6. **Migrasi**: buka `.rsm` v1 lama → tampil di 3 tab dan tersimpan sebagai v2.
+6. **Migrasi**: buka `.rsm` v1 lama → tampil di 3 tab dan tersimpan sebagai v3.
+7. **Transform Stage**: layer dengan rotasi menampilkan garis tepi + 8 handle mengikuti
+   rotasi source; tahan **Shift** saat drag corner/edge → aspect ratio tetap terkunci.
+   Summary menampilkan `[GPU libobs]`.
+8. **Fallback CPU**: jalankan standalone dengan `RONA_STAGE_GPU=0` (PowerShell:
+   `$env:RONA_STAGE_GPU="0"`); summary `[CPU]` dan semua fitur tetap berfungsi.

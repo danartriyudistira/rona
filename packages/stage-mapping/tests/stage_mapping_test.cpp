@@ -1,5 +1,6 @@
 #include <catch_amalgamated.hpp>
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -1362,4 +1363,50 @@ TEST_CASE("Pattern diagnostic still draws alignment chart when Stage raster is e
                                         TestPatternMode::Pattern);
     REQUIRE(out.valid());
     REQUIRE(channelAt(out, 16, 16, 0) > 200);
+}
+
+TEST_CASE("GPU geometry helpers match the compositor mapping math") {
+    std::array<Point2f, 4> quad{Point2f{0.02f, 0.03f}, Point2f{0.97f, 0.01f},
+                                Point2f{0.99f, 0.98f}, Point2f{0.05f, 0.96f}};
+    const auto h = computeHomographyForQuad(quad);
+    const std::array<Point2f, 4> src{Point2f{0.0f, 0.0f}, Point2f{1.0f, 0.0f},
+                                     Point2f{1.0f, 1.0f}, Point2f{0.0f, 1.0f}};
+    for (size_t i = 0; i < 4; ++i) {
+        const Point2f p = applyHomography3x3(h, src[i].x, src[i].y);
+        REQUIRE(p.x == Catch::Approx(quad[i].x).margin(1e-4f));
+        REQUIRE(p.y == Catch::Approx(quad[i].y).margin(1e-4f));
+    }
+    const auto inv = invertHomography3x3(h);
+    for (const Point2f& sp : {Point2f{0.2f, 0.7f}, Point2f{0.8f, 0.3f}, Point2f{0.5f, 0.5f}}) {
+        const Point2f fwd = applyHomography3x3(h, sp.x, sp.y);
+        const Point2f back = applyHomography3x3(inv, fwd.x, fwd.y);
+        REQUIRE(back.x == Catch::Approx(sp.x).margin(1e-4f));
+        REQUIRE(back.y == Catch::Approx(sp.y).margin(1e-4f));
+    }
+    // Masks: bezier flattening expands the polygon and visibility matches point-in-polygon.
+    MaskDef circle = makeMaskPreset("circle");
+    circle.enabled = true;
+    circle.bezier = true;
+    const std::vector<Point2f> flat = flattenMaskPolygon(circle);
+    REQUIRE(flat.size() > circle.points.size());
+    REQUIRE(maskVisibleAt(circle, 0.5f, 0.5f));
+    REQUIRE_FALSE(maskVisibleAt(circle, 0.01f, 0.01f));
+    MaskDef inverted = circle;
+    inverted.invert = true;
+    REQUIRE(maskVisibleAt(inverted, 0.01f, 0.01f));
+    const std::vector<Point2f> square{{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
+    REQUIRE(pointInsidePolygon(square, 0.5f, 0.5f));
+    REQUIRE_FALSE(pointInsidePolygon(square, 1.5f, 0.5f));
+    // Warp mesh LUT sampling (bilinear 2x2 node offsets).
+    WarpMesh mesh;
+    mesh.cols = 2;
+    mesh.rows = 2;
+    mesh.offsets = {Point2f{0.0f, 0.0f}, Point2f{0.1f, 0.0f}, Point2f{0.0f, 0.2f},
+                    Point2f{0.05f, 0.03f}};
+    REQUIRE(evaluateWarpOffset(mesh, 0.0f, 0.0f).x == Catch::Approx(0.0f));
+    REQUIRE(evaluateWarpOffset(mesh, 1.0f, 0.0f).x == Catch::Approx(0.1f));
+    REQUIRE(evaluateWarpOffset(mesh, 0.0f, 1.0f).y == Catch::Approx(0.2f));
+    const Point2f mid = evaluateWarpOffset(mesh, 0.5f, 0.5f);
+    REQUIRE(mid.x == Catch::Approx((0.0f + 0.1f + 0.0f + 0.05f) * 0.25f).margin(1e-5f));
+    REQUIRE(mid.y == Catch::Approx((0.0f + 0.0f + 0.2f + 0.03f) * 0.25f).margin(1e-5f));
 }

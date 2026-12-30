@@ -1053,3 +1053,16 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   jam monotonic dan aman dari pembagian nol, caption overlay multi-baris, state diagnostik
   di-reset saat ganti project, frame timer output di-reset saat clear. Suite
   **17151 assertions / 265 test cases**, `ctest` 2/2, release smoke lulus.
+
+- **GPU pipeline Stage Mapping + CPU fallback (30 Des, di atas 0.2.10):** paket
+  `packages/stage-mapping/gpu` (StageGpuHost/StageGpuDisplay/StageGpuRenderer libobs),
+  refactor `rona-obs-host`, kanvas/editor dan output window memakai obs_display native
+  dengan overlay Qt (gizmo/handle/kalibrasi/mesh/Render Info), `--gpu-selftest` parity
+  CPU vs GPU (mean abs diff ~0.30/255), cache scene per revision + hash (tidak push tiap
+  tick), delay/test-pattern di GPU. Perbaikan integrasi: CPU fallback dipulihkan penuh
+  (`paintEvent` kanvas + output window, render CPU preview/output, label `[CPU]` vs
+  `[GPU libobs]`), `RONA_STAGE_GPU=0` dihormati, frame CPU fallback memakai overlay
+  kalibrasi Qt tanpa duplikasi, fingerprint overlay menyertakan mesh, timer FPS/delay
+  aman, framework macOS (IOKit/CoreFoundation) ditautkan ke `rona-obs-host`. Suite
+  **17176 assertions / 266 test cases**, `ctest` 2/2, release smoke lulus, gpu-selftest
+  lulus.

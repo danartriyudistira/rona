@@ -679,6 +679,47 @@ Image makeAlignmentChart(int width, int height) {
     return img;
 }
 
+std::array<float, 9> computeHomographyForQuad(const std::array<Point2f, 4>& quad) {
+    const std::array<double, 9> h = quadHomography(quad);
+    std::array<float, 9> out{};
+    for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<float>(h[i]);
+    return out;
+}
+
+std::array<float, 9> invertHomography3x3(const std::array<float, 9>& m) {
+    std::array<double, 9> d{};
+    for (size_t i = 0; i < d.size(); ++i) d[i] = static_cast<double>(m[i]);
+    const std::array<double, 9> inv = invertHomography(d);
+    std::array<float, 9> out{};
+    for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<float>(inv[i]);
+    return out;
+}
+
+Point2f applyHomography3x3(const std::array<float, 9>& h, float u, float v) {
+    const double x = h[0] * u + h[1] * v + h[2];
+    const double y = h[3] * u + h[4] * v + h[5];
+    const double w = h[6] * u + h[7] * v + h[8];
+    if (std::abs(w) < 1e-12) return Point2f{1e9f, 1e9f};
+    return Point2f{static_cast<float>(x / w), static_cast<float>(y / w)};
+}
+
+Point2f evaluateWarpOffset(const WarpMesh& mesh, float u, float v) {
+    return warpOffset(mesh, u, v);
+}
+
+std::vector<Point2f> flattenMaskPolygon(const MaskDef& mask) {
+    if (mask.bezier) return smoothClosedBezier(mask.points);
+    return mask.points;
+}
+
+bool maskVisibleAt(const MaskDef& mask, float u, float v) {
+    return maskVisible(mask, u, v);
+}
+
+bool pointInsidePolygon(const std::vector<Point2f>& poly, float x, float y) {
+    return pointInPolygon(poly, x, y);
+}
+
 void applyScreenAdjustments(Image& image, const ScreenAdjustments& adjustments) {
     if (!image.valid()) return;
     auto channel = [&](float v, float mul) {

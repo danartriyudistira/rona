@@ -15,6 +15,16 @@ struct CompositeStats {
     int frameCopies = 0;
 };
 
+// Geometry helpers exposed so the GPU adapter evaluates exactly the same mapping math as
+// the headless CPU compositor (quad homography, warp mesh, mask flattening).
+std::array<float, 9> computeHomographyForQuad(const std::array<Point2f, 4>& quad);
+std::array<float, 9> invertHomography3x3(const std::array<float, 9>& m);
+Point2f applyHomography3x3(const std::array<float, 9>& h, float u, float v);
+Point2f evaluateWarpOffset(const WarpMesh& mesh, float u, float v);
+std::vector<Point2f> flattenMaskPolygon(const MaskDef& mask);
+bool maskVisibleAt(const MaskDef& mask, float u, float v);
+bool pointInsidePolygon(const std::vector<Point2f>& poly, float x, float y);
+
 /// Headless three-stage pipeline shared by Standalone and Embedded:
 ///   1. Stage Composition  -> renderStage()
 ///   2. Input Selection    -> handled per slice from the Stage raster

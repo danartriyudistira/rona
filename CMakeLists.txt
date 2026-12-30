@@ -172,10 +172,25 @@ if(WIN32)
     list(APPEND RONA_PLATFORM_APP_SOURCES src/rona.rc)
 endif()
 
-qt_add_executable(rona WIN32    src/main.cpp
-    ${RONA_PLATFORM_APP_SOURCES}
+# Shared libobs host adapter: used by RONA itself and by the Stage Mapping GPU pipeline
+# (standalone Stage Mapping starts the same ObsHost as RONA; embedded reuses the running one).
+add_library(rona-obs-host STATIC
     src/rona/platform/obs_host.cpp
     src/rona/platform/paths.cpp
+)
+target_include_directories(rona-obs-host PUBLIC src)
+target_compile_features(rona-obs-host PUBLIC cxx_std_20)
+target_link_libraries(rona-obs-host PUBLIC Qt6::Core)
+if(APPLE)
+    # obs_host.cpp uses IOKit power assertions + CoreFoundation on macOS; static library
+    # consumers (rona, rona-stage-mapping) must inherit the framework link.
+    target_link_libraries(rona-obs-host PUBLIC
+        "-framework CoreFoundation"
+        "-framework IOKit")
+endif()
+
+qt_add_executable(rona WIN32    src/main.cpp
+    ${RONA_PLATFORM_APP_SOURCES}
     src/rona/platform/preferences.cpp
     src/rona/platform/preferences.h
     src/rona/platform/midi_output.cpp
@@ -311,7 +326,7 @@ if(APPLE)
     # macOS builds live on the `macos` branch; the splash update checker compares against it.
     target_compile_definitions(rona PRIVATE RONA_UPDATE_BRANCH="macos")
 endif()
-target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Xml rona-core rona-audio)
+target_link_libraries(rona PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::Xml rona-core rona-audio rona-obs-host)
 if(RONA_WITH_3D AND (WIN32 OR APPLE))
     target_link_libraries(rona PRIVATE rona-engine3d)
     target_compile_definitions(rona PRIVATE RONA_HAVE_3D=1)
@@ -477,9 +492,9 @@ add_test(NAME framework-boundaries
 
 if(RONA_WITH_OBS AND APPLE AND EXISTS "${RONA_OBS_ROOT}/Frameworks/libobs.framework")
     message(STATUS "Rona: linking libobs from ${RONA_OBS_ROOT}/Frameworks")
-    target_compile_definitions(rona PRIVATE RONA_HAVE_OBS=1)
-    target_include_directories(rona PRIVATE "${RONA_OBS_ROOT}/include")
-    target_link_libraries(rona PRIVATE "${RONA_OBS_ROOT}/Frameworks/libobs.framework")
+    target_compile_definitions(rona-obs-host PUBLIC RONA_HAVE_OBS=1)
+    target_include_directories(rona-obs-host PUBLIC "${RONA_OBS_ROOT}/include")
+    target_link_libraries(rona-obs-host PUBLIC "${RONA_OBS_ROOT}/Frameworks/libobs.framework")
     target_link_options(rona PRIVATE "-Wl,-rpath,@executable_path/../Frameworks")
 
     set(RONA_OBS_STAGE_DIR "$<TARGET_FILE_DIR:rona>/..")
@@ -497,9 +512,9 @@ if(RONA_WITH_OBS AND APPLE AND EXISTS "${RONA_OBS_ROOT}/Frameworks/libobs.framew
         COMMENT "Copying Rona resources next to the rona binary")
 elseif(RONA_WITH_OBS AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
     message(STATUS "Rona: linking libobs from ${RONA_OBS_ROOT}")
-    target_compile_definitions(rona PRIVATE RONA_HAVE_OBS=1)
-    target_include_directories(rona PRIVATE "${RONA_OBS_ROOT}/include")
-    target_link_libraries(rona PRIVATE "${RONA_OBS_ROOT}/lib/obs.lib")
+    target_compile_definitions(rona-obs-host PUBLIC RONA_HAVE_OBS=1)
+    target_include_directories(rona-obs-host PUBLIC "${RONA_OBS_ROOT}/include")
+    target_link_libraries(rona-obs-host PUBLIC "${RONA_OBS_ROOT}/lib/obs.lib")
 
     # Run straight from the build tree: stage the whole OBS install root, then deploy Qt.
     add_custom_command(TARGET rona POST_BUILD

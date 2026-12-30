@@ -66,7 +66,7 @@ inline constexpr float kNewLayerInset = 0.1f;
 inline constexpr float kNewLayerSize = 0.8f;
 inline constexpr float kDuplicateLayerOffset = 0.04f;
 
-// Editor preview / UI cadence (CPU renderer).
+// Editor preview / UI cadence (source polling, list/status refresh, CPU fallback).
 inline constexpr int kPreviewStageMaxDim = 640;
 inline constexpr int kPreviewScreenMaxDim = 480;
 inline constexpr int kUiTickMs = 33;

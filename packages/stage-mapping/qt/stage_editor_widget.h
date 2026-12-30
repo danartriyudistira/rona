@@ -27,6 +27,7 @@ namespace rona::stage {
 
 class StageOutputWindow;
 class StageCanvasWidget;
+class StageGpuRenderer;
 class SpoutReceiver;
 class NdiReceiver;
 class MediaReceiver;
@@ -89,7 +90,11 @@ private:
     void onOpenOutput();
     void onOpenFile();
     void onSaveFile(bool saveAs);
-    void updateOutputWindows();
+    void pushGpuScene();
+    void syncGpuOverlays(bool force = false);
+    void updateGpuOutputWindows();
+    void updateCpuOutputWindows();
+    uint64_t gpuProjectFingerprint() const;
     void refreshStageCombo();
     void switchStage(uint64_t stageId);
     void showScreenPatchMenu(QListWidget* list, const QPoint& pos);
@@ -118,6 +123,18 @@ private:
     uint64_t selectedSliceId_ = 0;
     uint64_t selectedLayerId_ = 0;
     std::unique_ptr<SharedFrameWriter> demoWriter_;
+    // GPU pipeline (libobs) state. Frames are copied into shared snapshots only when a
+    // source publishes a new sequence; transforms only push a new scene revision.
+    std::shared_ptr<StageGpuRenderer> gpu_;
+    bool gpuActive_ = false;
+    std::map<uint64_t, std::pair<uint64_t, std::shared_ptr<const Image>>> gpuSourceCache_;
+    std::shared_ptr<const Image> gpuRonaBase_;
+    uint64_t gpuRonaBaseSeq_ = 0;
+    uint64_t ronaDefaultSequence_ = 0;
+    uint64_t gpuOverlayFingerprint_ = 0;
+    uint64_t gpuInfoLastMs_ = 0;
+    uint64_t gpuSceneHash_ = 0;
+    bool gpuSceneKnown_ = false;
 
     QTimer* timer_ = nullptr;
     QTabWidget* tabs_ = nullptr;
