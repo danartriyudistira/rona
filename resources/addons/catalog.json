@@ -31,6 +31,36 @@
           "sha256": "39e7103a4fe53a6470d24cfbb9762ee6264e3c4d20f562f9fe5668cc5fdd994f"
         }
       }
+    },
+    {
+      "id": "source-grid",
+      "name": "Source Grid",
+      "version": "0.1.0",
+      "author": "RONA",
+      "kind": "addon-content",
+      "description": "Grid visual source node (procedural grid) yang menambah node Source Grid di Node Editor setelah di-install.",
+      "homepage": "https://github.com/danartriyudistira/rona/tree/main/addons/source-grid",
+      "license": "MIT",
+      "assets": {
+        "windows-x64": {
+          "file": "source-grid-0.1.0.zip",
+          "url": "https://raw.githubusercontent.com/danartriyudistira/rona/main/addons/source-grid-0.1.0.zip",
+          "size": 1502,
+          "sha256": "4095dfb353f99419de62543d7423b6570be1fcc0b27f8223d5014bdd7611ad24"
+        },
+        "macos": {
+          "file": "source-grid-0.1.0.zip",
+          "url": "https://raw.githubusercontent.com/danartriyudistira/rona/main/addons/source-grid-0.1.0.zip",
+          "size": 1502,
+          "sha256": "4095dfb353f99419de62543d7423b6570be1fcc0b27f8223d5014bdd7611ad24"
+        },
+        "linux-x64": {
+          "file": "source-grid-0.1.0.zip",
+          "url": "https://raw.githubusercontent.com/danartriyudistira/rona/main/addons/source-grid-0.1.0.zip",
+          "size": 1502,
+          "sha256": "4095dfb353f99419de62543d7423b6570be1fcc0b27f8223d5014bdd7611ad24"
+        }
+      }
     }
   ]
 }

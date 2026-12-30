@@ -20,7 +20,9 @@ if ([string]::IsNullOrWhiteSpace($id) -or [string]::IsNullOrWhiteSpace($version)
   throw "manifest requires id and version"
 }
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
-  $OutDir = Join-Path $repo "dist\addons"
+  # Packaged add-ons live in the repository `addons/` folder; the bundled catalog
+  # references them by their raw GitHub URL on main.
+  $OutDir = Join-Path $repo "addons"
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $zipPath = Join-Path $OutDir ("{0}-{1}.zip" -f $id, $version)

@@ -5336,7 +5336,9 @@ void MainWindow::buildUi() {
             dockWidgetArea(dashboardDock_) == Qt::NoDockWidgetArea) {
             addDockWidget(Qt::BottomDockWidgetArea, dashboardDock_);
         }
-        if (!layoutRestored_) dashboardDock_->show();
+        // Dashboard panel is hidden (unchecked in View > Panels) by default; a saved
+        // layout restores the user's own choice.
+        if (!layoutRestored_) dashboardDock_->hide();
     }
     if (timelineDock_) {
         const bool enabled = timelineUiEnabled();
@@ -5452,8 +5454,15 @@ void MainWindow::applyDefaultDockLayout() {
         if (dashboardDock_) tabifyDockWidget(dashboardDock_, timelineDock_);
     }
 
-    for (QDockWidget* dock : docks)
-        if (dock) dock->show();
+    for (QDockWidget* dock : docks) {
+        if (!dock) continue;
+        if (dock == dashboardDock_) {
+            // Dashboard is an opt-in panel: unchecked in View > Panels by default.
+            dock->hide();
+            continue;
+        }
+        dock->show();
+    }
     compositionDock_->raise();
     sourcesDock_->raise();
     refreshDockHeaders();
@@ -6077,7 +6086,9 @@ void MainWindow::setLayerDisplayOptions(bool showSliders, bool showLeft, bool sh
 }
 
 void MainWindow::saveLayout() {
-    static constexpr int kLayoutStateVersion = 5;
+    // Version 6: Dashboard dock is hidden by default; older layouts restore to the new
+    // factory arrangement so the View > Panels Dashboard check starts unchecked.
+    static constexpr int kLayoutStateVersion = 6;
     QSettings settings(QString::fromStdString(
                            (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
                             "layout.ini")
@@ -6097,7 +6108,7 @@ void MainWindow::saveLayout() {
 }
 
 void MainWindow::restoreLayout() {
-    static constexpr int kLayoutStateVersion = 5;
+    static constexpr int kLayoutStateVersion = 6;
     QSettings settings(QString::fromStdString(
                            (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
                             "layout.ini")
@@ -10781,8 +10792,8 @@ void MainWindow::showOutputsDialog() {
     }
 
     auto* hint = new QLabel(
-        QStringLiteral("Output penuh per layar. Untuk slice/warp/edge-blend dan output "
-                       "mapping multi-display, buka Advanced Display (Rona Stage Mapping)."),
+        QStringLiteral("Output penuh per layar. Tiap layar tampil sebagai window atau "
+                       "fullscreen pada resolusi project."),
         dialog);
     hint->setWordWrap(true);
     ui::applyStoredStyle(hint, QStringLiteral("color:%1;font-size:10px;")
@@ -10790,10 +10801,9 @@ void MainWindow::showOutputsDialog() {
     layout->addWidget(hint);
 
     auto* buttons = new QHBoxLayout();
+    // Advanced Display (Stage Mapping) is hidden for now while the feature is unfinished.
     auto* advancedDisplay = new QPushButton(QStringLiteral("Advanced Display..."), dialog);
-    connect(advancedDisplay, &QPushButton::clicked, this,
-            &MainWindow::showStageMappingDialog);
-    buttons->addWidget(advancedDisplay);
+    advancedDisplay->setVisible(false);
     buttons->addStretch(1);
     auto* closeAll = new QPushButton(QStringLiteral("Close all"), dialog);
     connect(closeAll, &QPushButton::clicked, this, &MainWindow::closeAllOutputs);
@@ -16318,10 +16328,8 @@ void MainWindow::applyTimelineEditorEnabled(bool enabled) {
             toggle->setVisible(false);
             toggle->setEnabled(false);
         }
-        if (dashboardDock_) {
-            dashboardDock_->show();
-            dashboardDock_->raise();
-        }
+        // Do not force the Dashboard dock open when Timeline is disabled: Dashboard stays
+        // opt-in through View > Panels.
         setStatusNotice(QStringLiteral("Timeline Editor dinonaktifkan (Preferences > Features)"),
                         3.0);
         return;

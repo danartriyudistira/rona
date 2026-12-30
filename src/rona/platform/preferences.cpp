@@ -14,7 +14,10 @@
 namespace rona {
 namespace {
 
-constexpr int kPreferencesVersion = 2;
+/// Version 3 changes the defaults of MIDI DAW and Timeline Editor to disabled. Older
+/// preference files keep those two toggles at the new default once; the user can still
+/// re-enable them from Preferences > Features, which saves version 3.
+constexpr int kPreferencesVersion = 3;
 
 std::string jsonString(const nlohmann::json& object, const char* key) {
     if (!object.is_object()) return {};
@@ -53,8 +56,11 @@ void Preferences::load() {
         nlohmann::json root;
         input >> root;
         if (!root.is_object()) return;
-        if (const auto it = root.find("version"); it != root.end() && it->is_number_integer())
-            version = it->get<int>();
+        int savedVersion = 0;
+        if (const auto it = root.find("version"); it != root.end() && it->is_number_integer()) {
+            savedVersion = it->get<int>();
+            version = savedVersion;
+        }
         if (const std::string savedTheme = jsonString(root, "theme"); !savedTheme.empty())
             theme = savedTheme;
         if (const auto it = root.find("defaultProjectOpened");
@@ -101,17 +107,19 @@ void Preferences::load() {
                 video.enable3D = enable3d->get<bool>();
         }
         rona::core::setEngine3DEnabled(video.enable3D);
-        if (const auto it = root.find("daw"); it != root.end() && it->is_object()) {
-            if (const auto enabled = it->find("enabled");
-                enabled != it->end() && enabled->is_boolean())
-                daw.enabled = enabled->get<bool>();
+        if (savedVersion >= 3) {
+            if (const auto it = root.find("daw"); it != root.end() && it->is_object()) {
+                if (const auto enabled = it->find("enabled");
+                    enabled != it->end() && enabled->is_boolean())
+                    daw.enabled = enabled->get<bool>();
+            }
+            if (const auto it = root.find("timeline"); it != root.end() && it->is_object()) {
+                if (const auto enabled = it->find("editorEnabled");
+                    enabled != it->end() && enabled->is_boolean())
+                    timeline.editorEnabled = enabled->get<bool>();
+            }
         }
         rona::core::setMidiDawEnabled(daw.enabled);
-        if (const auto it = root.find("timeline"); it != root.end() && it->is_object()) {
-            if (const auto enabled = it->find("editorEnabled");
-                enabled != it->end() && enabled->is_boolean())
-                timeline.editorEnabled = enabled->get<bool>();
-        }
         if (const auto it = root.find("nodeEditor"); it != root.end() && it->is_object()) {
             if (const auto enabled = it->find("enabled");
                 enabled != it->end() && enabled->is_boolean())

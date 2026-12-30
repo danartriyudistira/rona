@@ -39,15 +39,16 @@ struct VideoPreferences {
 
 /// MIDI DAW foundation toggle: when off, MIDI clips, layer instruments (internal synth/VST)
 /// and DAW MIDI/instrument node modules are deactivated. Video, audio FX and 3D keep working.
+/// Disabled by default; enable from Preferences > Features.
 struct DawPreferences {
-    bool enabled = true;
+    bool enabled = false;
 };
 
 /// Timeline Editor toggle: when off, the Timeline dock/menu and Timeline/MCP transport
 /// commands are disabled (Session grid, layers and clips keep working). Runtime toggle from
-/// Preferences > Features; stored in preferences.json (machine-local).
+/// Preferences > Features; stored in preferences.json (machine-local). Disabled by default.
 struct TimelinePreferences {
-    bool editorEnabled = true;
+    bool editorEnabled = false;
 };
 
 /// Node Editor toggle: when off, the Node Editor window and its authoring entry points

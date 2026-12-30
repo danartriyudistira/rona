@@ -235,6 +235,71 @@ TEST_CASE("Bundled add-on catalog pins platform assets for P0RT4L") {
     const auto* current = rona::core::selectAddonAsset(*p0rt4l, rona::core::currentAddonPlatform());
     REQUIRE(current != nullptr);
     CHECK(current->size > 1000000);
+
+    const rona::core::AddonEntry* sourceGrid = nullptr;
+    for (const auto& entry : catalog.addons)
+        if (entry.id == "source-grid") sourceGrid = &entry;
+    REQUIRE(sourceGrid != nullptr);
+    CHECK(sourceGrid->version == "0.1.0");
+    CHECK(sourceGrid->kind == "addon-content");
+    CHECK(sourceGrid->assets.size() == 3);
+    for (const auto& [platform, asset] : sourceGrid->assets) {
+        CHECK(asset.file == "source-grid-0.1.0.zip");
+        CHECK(asset.url.rfind("https://raw.githubusercontent.com/danartriyudistira/rona/main/"
+                              "addons/source-grid-0.1.0.zip",
+                              0) == 0);
+        CHECK(asset.size > 100);
+        CHECK(asset.sha256.size() == 64);
+    }
+    const auto* gridAsset =
+        rona::core::selectAddonAsset(*sourceGrid, rona::core::currentAddonPlatform());
+    REQUIRE(gridAsset != nullptr);
+    CHECK(gridAsset->file == "source-grid-0.1.0.zip");
+}
+
+TEST_CASE("Source Grid add-on installs through the catalog and registers its node") {
+    qtApp();
+    QTemporaryDir tmp;
+    REQUIRE(tmp.isValid());
+    const QString root = tmp.path();
+    EnvGuard appData("APPDATA", (root + "/appdata").toUtf8());
+    EnvGuard cacheDir("RONA_CACHE_DIR", (root + "/cache").toUtf8());
+
+    const QString repoZip = QString::fromUtf8(RONA_TEST_SOURCE_DIR) +
+                            "/addons/source-grid-0.1.0.zip";
+    REQUIRE(QFileInfo::exists(repoZip));
+    const qint64 size = QFileInfo(repoZip).size();
+    const QString sha = QString::fromLatin1(sha256Of(repoZip));
+    const QString catalog = makeCatalog(root, QStringLiteral("source-grid"), repoZip,
+                                        QStringLiteral("source-grid-0.1.0.zip"), sha, size,
+                                        QStringLiteral("0.1.0"));
+    EnvGuard catalogGuard("RONA_ADDONS_CATALOG", catalog.toUtf8());
+
+    rona::platform::AddonManager manager;
+    manager.loadCatalog();
+    const auto initial = manager.entry(QStringLiteral("source-grid"));
+    CHECK(initial.assetAvailable);
+    CHECK(initial.assetFile == QStringLiteral("source-grid-0.1.0.zip"));
+    CHECK(initial.assetSize == size);
+    CHECK_FALSE(initial.installed);
+    CHECK(rona::core::findNodeType("addon.source_grid") == nullptr);
+
+    manager.install(QStringLiteral("source-grid"));
+    REQUIRE(waitUntil([&] { return !manager.entry(QStringLiteral("source-grid")).busy; }));
+    const auto installed = manager.entry(QStringLiteral("source-grid"));
+    CHECK(installed.error.isEmpty());
+    REQUIRE(installed.installed);
+    CHECK(installed.enabled);
+    CHECK_FALSE(installed.local);
+    CHECK(installed.installedVersion == QStringLiteral("0.1.0"));
+    const auto* spec = rona::core::findNodeType("addon.source_grid");
+    REQUIRE(spec != nullptr);
+    CHECK(spec->label == "Source Grid");
+    CHECK(spec->renderer == "grid");
+    CHECK(spec->category == rona::core::NodeCategory::VisualSource);
+
+    manager.uninstall(QStringLiteral("source-grid"));
+    CHECK(rona::core::findNodeType("addon.source_grid") == nullptr);
 }
 
 TEST_CASE("Add-on manager installs and uninstalls a local archive") {

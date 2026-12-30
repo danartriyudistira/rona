@@ -1089,8 +1089,21 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Preferences > Add-ons. Manifest `provides.visualSources[]` mendaftarkan dynamic
   `NodeTypeSpec` (kategori Visual Source, renderer `grid`) lewat `NodeRegistry` +
   `setAddonVisualSources`; renderer grid generik di `node_graph_source.cpp`; enable/disable/
-  uninstall menyinkronkan node palette. Contoh `examples/addons/source-grid/` (Source Grid
-  `addon.source_grid`) + `scripts/pack-addon.ps1` + dokumentasi format di
-  `examples/addons/source-grid/README.md`, `docs/architecture/addon-platform.md`,
+  uninstall menyinkronkan node palette. Add-on Source Grid (`addon.source_grid`) disimpan
+  di repo (`addons/source-grid/`, paket `addons/source-grid-0.1.0.zip`) dan tercantum di
+  `resources/addons/catalog.json` sehingga bisa di-install langsung lewat tombol Install
+  Add-on Manager; `scripts/pack-addon.ps1` + dokumentasi format di
+  `addons/source-grid/README.md`, `docs/architecture/addon-platform.md`,
   `docs/user-guide.md`. Suite **17295 assertions / 273 test cases**, `ctest` 2/2,
   release smoke lulus.
+
+- **Default UI & Source Grid catalog (30 Des, di atas 0.2.10):** dialog Output
+  menyembunyikan tombol **Advanced Display...** sementara fitur Stage Mapping belum selesai;
+  default `preferences.json` v3 menonaktifkan MIDI DAW dan Timeline Editor (toggle tetap
+  bisa diaktifkan dari Preferences > Features); Dashboard dock hidden/tidak tercentang di
+  View > Panels secara default dan layout state version dinaikkan ke 6. Add-on Source Grid
+  dipindah ke `addons/source-grid/`, paket `addons/source-grid-0.1.0.zip` disimpan di repo,
+  dan `resources/addons/catalog.json` memuat entri `source-grid` (ukuran + SHA-256) sehingga
+  Source Grid bisa di-install langsung dari tombol **Install** di Preferences > Add-ons.
+  Test katalog + install Source Grid lewat Add-on Manager ditambahkan. Suite
+  **17331 assertions / 274 test cases**, `ctest` 2/2, release smoke lulus.

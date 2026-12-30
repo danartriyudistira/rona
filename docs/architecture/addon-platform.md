@@ -403,10 +403,16 @@ Aturan validasi (`AddonManager`):
 
 ### 12.4 Contoh & packaging
 
-- `examples/addons/source-grid/` (`rona-addon.json`, `README.md`).
-- `scripts/pack-addon.ps1 <addonDir> [-OutDir dist\addons]` membuat
-  `<id>-<version>.zip` dengan manifest di root dan mencetak SHA-256.
-- Contoh tidak dibundel ke installer rona; hanya ada di repo.
+- `addons/source-grid/` (`rona-addon.json`, `README.md`) adalah sumber add-on; paket siap
+  pasang disimpan di repo sebagai `addons/source-grid-0.1.0.zip`.
+- `resources/addons/catalog.json` memuat entri `source-grid` yang menunjuk ke paket
+  tersebut di repository (`raw.githubusercontent.com/.../main/addons/source-grid-0.1.0.zip`)
+  dengan ukuran + SHA-256, sehingga Source Grid bisa di-install langsung dari tombol
+  **Install** di Preferences > Add-ons.
+- `scripts/pack-addon.ps1 <addonDir> [-OutDir addons]` membuat `<id>-<version>.zip`
+  dengan manifest di root dan mencetak SHA-256.
+- Kode add-on tidak dikompilasi ke installer rona; yang ikut hanya metadata katalog dan
+  file paket tetap disimpan di repo.
 
 ### 12.5 Belum termasuk (lanjutan)
 

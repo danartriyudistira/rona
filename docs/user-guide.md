@@ -489,12 +489,15 @@ sistem, tanpa `.pkg`/MSI, tanpa izin admin):
   `renderer`, `params`). Node terdaftar dinamis di `NodeRegistry` dengan kategori
   **Visual Source** dan langsung muncul di search palette Node Editor saat add-on
   enabled.
-- Contoh siap pakai: `examples/addons/source-grid/` menambahkan node **Source Grid**
-  (`addon.source_grid`) dengan renderer grid prosedural (cells, line width, background,
-  line color, accent, scroll speed, offset). Buat ZIP dengan
-  `powershell -ExecutionPolicy Bypass -File scripts\pack-addon.ps1 examples\addons\source-grid`,
-  lalu pasang lewat **Install from ZIP...**. Detail format ada di
-  `examples/addons/source-grid/README.md` dan `docs/architecture/addon-platform.md`.
+- Add-on **Source Grid** sudah tersedia di katalog **Preferences > Add-ons** dan disimpan
+  di repository (`addons/source-grid/`, paket `addons/source-grid-0.1.0.zip`). Klik
+  **Install** pada kartu Source Grid untuk mengunduh dari repository, verifikasi SHA-256,
+  dan mendaftarkan node **Source Grid** (`addon.source_grid`) dengan renderer grid
+  prosedural (cells, line width, background, line color, accent, scroll speed, offset).
+  Build ulang paket dengan
+  `powershell -ExecutionPolicy Bypass -File scripts\pack-addon.ps1 addons\source-grid`.
+  Detail format ada di `addons/source-grid/README.md` dan
+  `docs/architecture/addon-platform.md`.
 - Disable/uninstall menghapus node dari palette; graph yang pernah memakai node tersebut
   tetap bisa dibuka dan tersimpan karena spec lama tetap bisa di-lookup dari project.
 
