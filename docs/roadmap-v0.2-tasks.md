@@ -1075,3 +1075,8 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   Node Editor / + MIDI In di MIDI Clip panel disembunyikan. Runtime ClipGraph/node clip
   tetap render & play dan project tidak berubah. Berlaku tanpa restart. Suite & `ctest`
   2/2, release smoke lulus.
+
+- **Audio Clip editor: middle-click drag pan (30 Des, di atas 0.2.10):** pada kanvas
+  waveform Audio Clip, klik-tengah + drag kiri/kanan melakukan pan horizontal saat ter-zoom
+  (konten mengikuti cursor, dibatasi 0..max scroll, sinkron dengan `hScroll_`/label zoom),
+  cursor ClosedHand saat drag, dan state pan di-reset saat ganti clip/mode.

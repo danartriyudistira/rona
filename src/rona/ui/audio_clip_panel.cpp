@@ -103,6 +103,8 @@ public:
         message_.clear();
         zoom_ = 1.0;
         scroll_ = 0.0;
+        panning_ = false;
+        setCursor(Qt::ArrowCursor);
         invalidateColumns();
         update();
         notifyViewChanged();
@@ -115,6 +117,7 @@ public:
         loading_ = loading;
         message_ = message;
         dragMode_ = DragMode::None;
+        panning_ = false;
         zoom_ = 1.0;
         scroll_ = 0.0;
         invalidateColumns();
@@ -174,6 +177,7 @@ public:
         cueDragIndex_ = -1;
         warpDragKind_ = WarpDrag::None;
         warpDragIndex_ = -1;
+        panning_ = false;
         setCursor(mode_ == 1 ? Qt::CrossCursor : Qt::ArrowCursor);
         update();
     }
@@ -624,6 +628,17 @@ protected:
             QWidget::mousePressEvent(event);
             return;
         }
+        // Middle-button drag pans the zoomed waveform left/right (content follows cursor).
+        if (event->button() == Qt::MiddleButton) {
+            if (canPan()) {
+                panning_ = true;
+                panStartX_ = event->position().x();
+                panStartScroll_ = scroll_;
+                setCursor(Qt::ClosedHandCursor);
+            }
+            event->accept();
+            return;
+        }
         // The ruler context menu is available in every editor mode. In Warp mode the
         // focused block below keeps warp-marker deletion first; for other modes (or when
         // warp is disabled) handle the ruler here.
@@ -793,6 +808,32 @@ protected:
     }
 
     void mouseMoveEvent(QMouseEvent* event) override {
+        if (panning_) {
+            if (!(event->buttons() & Qt::MiddleButton)) {
+                panning_ = false;
+                setCursor(Qt::ArrowCursor);
+                event->accept();
+                return;
+            }
+            const double visible = viewFrames();
+            const double total = totalFrames();
+            const double maxStart = std::max(0.0, total - visible);
+            if (maxStart > 0.0 && visible > 0.0) {
+                const double framesPerPixel = visible / std::max(1, width());
+                const double startAtPress =
+                    maxStart * std::clamp(panStartScroll_, 0.0, 1.0);
+                const double dx = event->position().x() - panStartX_;
+                const double newStart = std::clamp(startAtPress - dx * framesPerPixel,
+                                                   0.0, maxStart);
+                scroll_ = maxStart > 0.0 ? std::clamp(newStart / maxStart, 0.0, 1.0)
+                                         : 0.0;
+                invalidateColumns();
+                update();
+                notifyViewChanged();
+            }
+            event->accept();
+            return;
+        }
         if (cueDragIndex_ >= 0 && cueDragIndex_ < static_cast<int>(cuePoints_.size())) {
             const double sr = sampleRate();
             const double total = std::max(0.0, totalFrames());
@@ -983,6 +1024,13 @@ protected:
     }
 
     void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::MiddleButton && panning_) {
+            panning_ = false;
+            setCursor(mode_ == 1 ? Qt::CrossCursor : Qt::ArrowCursor);
+            update();
+            event->accept();
+            return;
+        }
         if (event->button() == Qt::LeftButton && cueDragIndex_ >= 0) {
             cueDragIndex_ = -1;
             setCursor(Qt::ArrowCursor);
@@ -1048,6 +1096,12 @@ private:
     enum class DragMode { None, In, Out };
     enum class WarpDrag { None, Marker, PlayStart, PlayEnd };
 
+    bool canPan() const {
+        if (!hasAudio_) return false;
+        const double total = totalFrames();
+        const double visible = viewFrames();
+        return total > 0.0 && visible > 0.0 && total > visible + 1e-6;
+    }
     bool warpReady() const { return warpEnabled_ && warpMarkers_.size() >= 2; }
     double warpTotalBeats() const {
         if (warpMarkers_.size() >= 2) return warpMarkers_.back().beat;
@@ -1301,6 +1355,9 @@ private:
     bool playheadPlaying_ = false;
     double zoom_ = 1.0;
     double scroll_ = 0.0;
+    bool panning_ = false;
+    double panStartX_ = 0.0;
+    double panStartScroll_ = 0.0;
     int cueDragIndex_ = -1;
     int mode_ = 0;           // 0 Sample, 1 Envelope, 2 ADSR, 3 Warp
     int envelopeTarget_ = 0; // 0 Volume, 1 Pan
