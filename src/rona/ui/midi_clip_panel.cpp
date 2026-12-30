@@ -3511,7 +3511,8 @@ void MidiClipPanel::rebuildToolParamsUi() {
 
     if (!toolKindTransform_) {
         toolPickerCombo_->addItem(QStringLiteral("Random Part (Bass / Pad / Melody)"));
-        toolPickerCombo_->addItem(QStringLiteral("Random Drum Groove (21 Genres)"));
+        toolPickerCombo_->addItem(
+            QStringLiteral("Random Drum Groove (%1 Genres)").arg(core::midiPartGenres().size()));
         toolPickerCombo_->addItem(QStringLiteral("Seed (Grow From Clip Motif)"));
         toolPickerCombo_->addItem(QStringLiteral("Euclidean (Pulses + Accents)"));
         toolPickerCombo_->addItem(QStringLiteral("Stacks (Chord Voicings)"));

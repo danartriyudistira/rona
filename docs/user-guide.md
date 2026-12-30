@@ -647,6 +647,41 @@ Keduanya dirancang lebih padat daripada House pada setting Density/Variation yan
 Untuk nuansa tangga nada, pilih **Pelog/Slendro** di dropdown Scale untuk Bali, atau
 **Phrygian/Harmonic Minor** untuk Arabic.
 
+## MIDI Clip Editor: Scale Arabic, Persian Dastgah & Indian Raga
+
+Dropdown **Scale** di MIDI Clip Editor (dan generator Bass/Pad/Melody/Drum) memuat
+adaptasi 12-TET dari scale Timur Tengah, Persia, dan India. Semua tersedia sebagai
+12-TET agar kompatibel dengan instrumen digital/VST:
+
+- **Arabic maqamat:** `Maqam Hijaz` (0,1,4,5,7,8,10 — Phrygian dominant/augmented
+  second), `Maqam Nahawand` (0,2,3,5,7,8,11 — harmonic minor ascending),
+  `Maqam Kurd` (0,1,3,5,7,8,10 — Phrygian), `Maqam Bayati` (0,2,3,5,7,8,10 — natural
+  minor 12-TET; quarter-tone ke-2 dibulatkan).
+- **Persian dastgah:** `Dastgah Shur` (0,1,3,5,7,8,10), `Dastgah Mahur`
+  (0,2,4,5,7,9,11 — major), `Dastgah Chahargah` (0,2,4,5,7,8,11 — harmonic major).
+- **Indian raga:** `Raga Bhairav` (0,1,4,5,7,8,11), `Raga Bhairavi` (0,1,3,5,7,8,10),
+  `Raga Yaman` (0,2,4,6,7,9,11 — Lydian), `Raga Bhupali` (0,2,4,7,9 — pentatonic
+  major), `Raga Kafi` (0,2,3,5,7,9,10 — Dorian), `Raga Kirwani` (0,2,3,5,7,8,11 —
+  harmonic minor).
+
+Semua scale juga dipetakan ke `custom_scale_mask` 12-bit untuk Bassline Generator /
+sequencer. Catatan: nilai enharmonik 12-TET dipakai sebagai pendekatan; maqam/dastgah/
+raga asli memakai intonasi mikrotonal (koron/sori/quarter-tone).
+
+## MIDI Clip Editor: Genre Psychedelic Jazz Fusion
+
+Genre **Psychedelic Jazz Fusion** (`psychedelic-jazz-fusion`) ditambahkan ke dropdown
+Genre A / Mix With untuk Part Bass/Pad/Melody dan Drum:
+
+- Groove hipnotik dengan aksen syncopated 3+3+2, melodi motif 2 bar dengan range luas.
+- Lapisan harmoni pad 5 suara + seventh, dua perubahan akor per bar (baroque/atmosferik).
+- Drum padat dengan kick syncopated, ghost snare, rim/hat/perc 16th, dan crash aksen.
+- Cocok dipadukan dengan scale `Dastgah *` / `Raga *` di atas untuk nuansa east-meets-west.
+
+Untuk timbre lead seperti ney, bamboo flute, atau saxophone ekspresif, pilih **Layer
+Instrument** atau **VST** di combo instrumen MIDI Clip Editor; generator MIDI hanya
+menulis note/pattern, bukan sampel instrumen.
+
 ## MIDI Clip Editor: seleksi & pindah note
 
 - **Click-drag di area kosong piano roll** untuk membuat marquee selection (bekerja di mode

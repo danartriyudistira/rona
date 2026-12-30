@@ -1136,3 +1136,13 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   drum (kick/snare/ghost/clap/rim/hat/open-hat/perc) aktif. Test memverifikasi jumlah genre
   (23), note drum/bass/melodi Arabic & Bali lebih padat dari House pada setting sama, serta
   tetap deterministik/in-scale. Suite **26271 assertions / 280 test cases** lulus.
+
+- **MIDI Scale Arabic, Persian Dastgah & Indian Raga + Psychedelic Jazz Fusion (31 Des,
+  di atas 0.2.11):** `kScales` diperluas ke 23 scale 12-TET: Maqam Hijaz/Nahawand/Kurd/
+  Bayati, Dastgah Shur/Mahur/Chahargah, Raga Bhairav/Bhairavi/Yaman/Bhupali/Kafi/Kirwani;
+  semua dipetakan ke `custom_scale_mask` (`clipScaleToSequencer` case 10-22) untuk
+  Bassline/sequencer. Genre baru `psychedelic-jazz-fusion` ("Psychedelic Jazz Fusion")
+  menambahkan groove hipnotik syncopated 3+3+2, motif melodi 2 bar, pad 5 suara + seventh
+  dengan 2 perubahan akor/bar, dan drum padat. Label tool `Random Drum Groove` kini
+  menghitung jumlah genre dinamis. Test scale/mode baru + genre ditambahkan. Suite
+  **26883 assertions / 281 test cases** lulus.

@@ -2635,8 +2635,9 @@ TEST_CASE("MIDI clip bassline style library enriches the random part generator")
         REQUIRE(notesUp[i].pitch == std::clamp(notes0[i].pitch + 12, 0, 127));
     }
 
-    // Every MIDI Clip scale (including Lydian/Mixolydian/Harmonic Minor) stays in key.
-    for (int scaleIndex = 0; scaleIndex < 10; ++scaleIndex) {
+    // Every MIDI Clip scale (including Arabic/Persian/Indian scales) stays in key.
+    REQUIRE(midiClipScaleCount() == 23);
+    for (int scaleIndex = 0; scaleIndex < midiClipScaleCount(); ++scaleIndex) {
         MidiPartGenOptions scaleOpts = seedOpts;
         scaleOpts.scale_index = scaleIndex;
         scaleOpts.root = 2;
@@ -3662,6 +3663,53 @@ TEST_CASE("in-graph Float parameter ports compile LFO/Envelope cables and mark g
     NodeGraph invalid = graph;
     invalid.cables.push_back(NodeGraphCable{2, "out", 3, "scale"});
     REQUIRE_FALSE(compileNodeGraph(invalid, compiled, &error));
+}
+
+TEST_CASE("MIDI clip scale library includes Arabic, Persian and Indian 12-TET scales") {
+    struct ExpectedScale {
+        const char* name;
+        std::set<int> degrees;
+    };
+    const ExpectedScale expected[] = {
+        {"Maqam Hijaz", {0, 1, 4, 5, 7, 8, 10}},
+        {"Maqam Nahawand", {0, 2, 3, 5, 7, 8, 11}},
+        {"Maqam Kurd", {0, 1, 3, 5, 7, 8, 10}},
+        {"Maqam Bayati", {0, 2, 3, 5, 7, 8, 10}},
+        {"Dastgah Shur", {0, 1, 3, 5, 7, 8, 10}},
+        {"Dastgah Mahur", {0, 2, 4, 5, 7, 9, 11}},
+        {"Dastgah Chahargah", {0, 2, 4, 5, 7, 8, 11}},
+        {"Raga Bhairav", {0, 1, 4, 5, 7, 8, 11}},
+        {"Raga Bhairavi", {0, 1, 3, 5, 7, 8, 10}},
+        {"Raga Yaman", {0, 2, 4, 6, 7, 9, 11}},
+        {"Raga Bhupali", {0, 2, 4, 7, 9}},
+        {"Raga Kafi", {0, 2, 3, 5, 7, 9, 10}},
+        {"Raga Kirwani", {0, 2, 3, 5, 7, 8, 11}},
+    };
+    REQUIRE(midiClipScaleCount() == 23);
+    for (const ExpectedScale& e : expected) {
+        int found = -1;
+        for (int s = 0; s < midiClipScaleCount(); ++s) {
+            if (std::string(midiClipScaleName(s)) == e.name) {
+                found = s;
+                break;
+            }
+        }
+        INFO("scale " << e.name);
+        REQUIRE(found >= 0);
+        const std::vector<int> degrees = midiClipScaleDegrees(found);
+        REQUIRE(std::set<int>(degrees.begin(), degrees.end()) == e.degrees);
+        for (int pc = 0; pc < 12; ++pc) {
+            const int root = 2; // D
+            const int pitch = root + 12 + pc;
+            if (e.degrees.count(pc)) {
+                REQUIRE(isPitchInMidiClipScale(pitch, root, found));
+                REQUIRE(snapPitchToMidiClipScale(pitch, root, found) == pitch);
+            } else {
+                const int snapped = snapPitchToMidiClipScale(pitch, root, found);
+                REQUIRE(isPitchInMidiClipScale(snapped, root, found));
+            }
+        }
+    }
 }
 
 TEST_CASE("sequencer scale quantizer supports western and pelog/slendro scales") {
@@ -4727,16 +4775,20 @@ TEST_CASE("DAW MIDI Clip Panel model, Layer Track Instrument/VST, Nota Generator
     }
 
     SECTION("Nota-style Random MIDI Part & Drum Generators are deterministic, in-scale, and de-overlapped") {
-        REQUIRE(midiPartGenres().size() == 23);
-        bool hasArabic = false, hasBali = false;
+        REQUIRE(midiPartGenres().size() == 24);
+        bool hasArabic = false, hasBali = false, hasPsyJazz = false;
         for (const MidiGenreInfo& genre : midiPartGenres()) {
             if (std::string(genre.id) == "arabic" && std::string(genre.name) == "Arabic")
                 hasArabic = true;
             if (std::string(genre.id) == "bali" && std::string(genre.name) == "Bali")
                 hasBali = true;
+            if (std::string(genre.id) == "psychedelic-jazz-fusion" &&
+                std::string(genre.name) == "Psychedelic Jazz Fusion")
+                hasPsyJazz = true;
         }
         REQUIRE(hasArabic);
         REQUIRE(hasBali);
+        REQUIRE(hasPsyJazz);
 
         MidiPartGenOptions bassOpts;
         bassOpts.part = MidiPartKind::Bassline;
@@ -4833,6 +4885,26 @@ TEST_CASE("DAW MIDI Clip Panel model, Layer Track Instrument/VST, Nota Generator
         CHECK(denseCount("bali", MidiPartKind::Melody) > houseMelody);
         CHECK(denseCount("arabic", MidiPartKind::Pad) > 0);
         CHECK(denseCount("bali", MidiPartKind::Pad) > 0);
+
+        // Psychedelic Jazz Fusion: dense hypnotic groove + five-voice pad layer, and it
+        // stays in key with Persian dastgah / Indian raga scales.
+        CHECK(denseDrums("psychedelic-jazz-fusion") > houseDrums);
+        CHECK(denseCount("psychedelic-jazz-fusion", MidiPartKind::Bassline) > houseBass);
+        CHECK(denseCount("psychedelic-jazz-fusion", MidiPartKind::Melody) > houseMelody);
+        CHECK(denseCount("psychedelic-jazz-fusion", MidiPartKind::Pad) >= 24);
+        for (int scaleIndex : {14, 15, 16, 17, 18, 19, 20, 21, 22}) {
+            MidiPartGenOptions o;
+            o.part = MidiPartKind::Melody;
+            o.genre_a = "psychedelic-jazz-fusion";
+            o.root = 2;
+            o.scale_index = scaleIndex;
+            o.density = 0.6;
+            o.variation = 0.2;
+            const auto notes = generateMidiPart(8.0, 4, o, 777);
+            REQUIRE(!notes.empty());
+            for (const MidiClipNote& n : notes)
+                REQUIRE(isPitchInMidiClipScale(n.pitch, o.root, scaleIndex));
+        }
     }
 
     SECTION("Nota-style Piano Roll Tools (Seed, Stacks, Recombine, Ornament, Connect) respect selection scope") {

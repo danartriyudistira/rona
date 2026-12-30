@@ -104,7 +104,7 @@ struct ScaleSpec {
     uint16_t mask; // bit i = semitone i in scale
 };
 
-constexpr std::array<ScaleSpec, 10> kScales = {{
+constexpr std::array<ScaleSpec, 23> kScales = {{
     {"Major", 0b101010110101u},           // 0,2,4,5,7,9,11
     {"Natural Minor", 0b010110101101u},   // 0,2,3,5,7,8,10
     {"Dorian", 0b011010101101u},          // 0,2,3,5,7,9,10
@@ -115,6 +115,22 @@ constexpr std::array<ScaleSpec, 10> kScales = {{
     {"Pentatonic Minor", 0b010010101001u},// 0,3,5,7,10
     {"Pelog", 0b000110010011u},           // 0,1,4,7,8
     {"Slendro", 0b010010100101u},         // 0,2,5,7,10
+    // Arabic maqamat adapted to 12-TET (quarter tones rounded to nearest semitone).
+    {"Maqam Hijaz", 0b010110110011u},     // 0,1,4,5,7,8,10 (Phrygian dominant)
+    {"Maqam Nahawand", 0b100110101101u},  // 0,2,3,5,7,8,11 (harmonic minor)
+    {"Maqam Kurd", 0b010110101011u},      // 0,1,3,5,7,8,10 (Phrygian)
+    {"Maqam Bayati", 0b010110101101u},    // 0,2,3,5,7,8,10 (natural-minor 12-TET)
+    // Persian dastgah (12-TET approximations of koron/sori quarter tones).
+    {"Dastgah Shur", 0b010110101011u},    // 0,1,3,5,7,8,10
+    {"Dastgah Mahur", 0b101010110101u},   // 0,2,4,5,7,9,11
+    {"Dastgah Chahargah", 0b100110110101u}, // 0,2,4,5,7,8,11 (harmonic major)
+    // Indian ragas (12-TET aroha/avaroha approximation).
+    {"Raga Bhairav", 0b100110110011u},    // 0,1,4,5,7,8,11
+    {"Raga Bhairavi", 0b010110101011u},   // 0,1,3,5,7,8,10
+    {"Raga Yaman", 0b101011010101u},      // 0,2,4,6,7,9,11 (Lydian)
+    {"Raga Bhupali", 0b001010010101u},    // 0,2,4,7,9 (pentatonic major)
+    {"Raga Kafi", 0b011010101101u},       // 0,2,3,5,7,9,10 (Dorian)
+    {"Raga Kirwani", 0b100110101101u},    // 0,2,3,5,7,8,11 (harmonic minor)
 }};
 
 constexpr std::array<const char*, 12> kKeyNames = {
@@ -404,6 +420,27 @@ const std::vector<UnifiedGenreBookEntry>& genreBook() {
          makeEvery(.88), makeEvery(.97),
          makePulse({{2, .45}, {6, .45}, {10, .45}, {14, .45}}),
          makeEvery(.92), .90},
+
+        // Hypnotic east-meets-west fusion: 3+3+2 syncopated groove, long two-bar motif,
+        // five-voice extended pad harmony, and busy layered percussion.
+        {"psychedelic-jazz-fusion", "Psychedelic Jazz Fusion",
+         makeGrid(.62, {{0, .95}, {2, .80}, {3, .90}, {6, .85}, {8, .95}, {10, .80}, {11, .90},
+                        {14, .85}}), .20, .38, {0, 4, 1, 5}, {0, 3, 5, 2}, 5, true, .55, 2.0,
+         makeGrid(.58, {{0, .90}, {1, .65}, {2, .80}, {3, .70}, {4, .90}, {5, .65}, {6, .80},
+                        {7, .70}, {8, .90}, {9, .65}, {10, .80}, {11, .70}, {12, .90},
+                        {13, .65}, {14, .80}, {15, .70}}), .22, 11, 2,
+         makePulse({{0, 1}, {3, .80}, {6, .85}, {8, .95}, {11, .80}, {14, .85}}),
+         makePulse({{4, .90}, {12, .90}, {6, .35}, {14, .35}}),
+         makeGrid(.45, {{1, .55}, {3, .55}, {5, .55}, {7, .55}, {9, .55}, {11, .55}, {13, .55},
+                        {15, .55}}),
+         makePulse({{4, .60}, {12, .60}, {8, .25}}),
+         makeGrid(.55, {{0, .80}, {2, .70}, {4, .80}, {6, .70}, {8, .80}, {10, .70}, {12, .80},
+                        {14, .70}}),
+         makeGrid(.92, {{0, .95}, {2, .90}, {4, .95}, {6, .90}, {8, .95}, {10, .90}, {12, .95},
+                        {14, .90}}),
+         makePulse({{2, .55}, {6, .55}, {10, .55}, {14, .55}}),
+         makeGrid(.78, {{0, .90}, {2, .85}, {4, .90}, {6, .85}, {8, .90}, {10, .85}, {12, .90},
+                        {14, .85}}), .75},
     };
     return kBook;
 }
@@ -838,7 +875,7 @@ struct ClipScaleToSequencer {
 };
 
 ClipScaleToSequencer clipScaleToSequencer(int scaleIndex) {
-    switch (posMod(scaleIndex, 10)) {
+    switch (posMod(scaleIndex, midiClipScaleCount())) {
     case 0: return {SequencerScale::Major, 0x0AB5u};
     case 1: return {SequencerScale::Minor, 0x0AB5u};
     case 2: return {SequencerScale::Dorian, 0x0AD5u};
@@ -849,6 +886,19 @@ ClipScaleToSequencer clipScaleToSequencer(int scaleIndex) {
     case 7: return {SequencerScale::PentatonicMinor, 0x0AB5u};
     case 8: return {SequencerScale::Pelog, 0x0AB5u};
     case 9: return {SequencerScale::Slendro, 0x0AB5u};
+    case 10: return {SequencerScale::Custom, 0b010110110011u}; // Maqam Hijaz
+    case 11: return {SequencerScale::Custom, 0b100110101101u}; // Maqam Nahawand
+    case 12: return {SequencerScale::Custom, 0b010110101011u}; // Maqam Kurd
+    case 13: return {SequencerScale::Custom, 0b010110101101u}; // Maqam Bayati
+    case 14: return {SequencerScale::Custom, 0b010110101011u}; // Dastgah Shur
+    case 15: return {SequencerScale::Custom, 0b101010110101u}; // Dastgah Mahur
+    case 16: return {SequencerScale::Custom, 0b100110110101u}; // Dastgah Chahargah
+    case 17: return {SequencerScale::Custom, 0b100110110011u}; // Raga Bhairav
+    case 18: return {SequencerScale::Custom, 0b010110101011u}; // Raga Bhairavi
+    case 19: return {SequencerScale::Custom, 0b101011010101u}; // Raga Yaman
+    case 20: return {SequencerScale::Custom, 0b001010010101u}; // Raga Bhupali
+    case 21: return {SequencerScale::Custom, 0b011010101101u}; // Raga Kafi
+    case 22: return {SequencerScale::Custom, 0b100110101101u}; // Raga Kirwani
     default: return {SequencerScale::Minor, 0x0AB5u};
     }
 }
