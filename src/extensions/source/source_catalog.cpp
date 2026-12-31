@@ -807,8 +807,7 @@ const std::vector<SourceFamily>& sourceFamilies() {
                         {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
                         {"ink", "#0A0A0C"}, {"spacing", 20.0f}, {"size", 30.0f}}),
         };
-        out.push_back(stickerCutoutFam);
-
+        // Sticker Cutout is pushed once, after its final preset set below.
         SourceFamily collagePatchworkFam;
         collagePatchworkFam.id = "collage_patchwork";
         collagePatchworkFam.name = "Collage Patchwork";
@@ -887,10 +886,6 @@ const std::vector<SourceFamily>& sourceFamilies() {
                    json{{"mode", "aligned"}, {"color_a", "#FFE600"},
                         {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
                         {"ink", "#0A0A0C"}, {"spacing", 20.0f}, {"size", 30.0f}}),
-            preset("sticker-patchwork", "Sticker Patchwork",
-                   json{{"mode", "grid"}, {"color_a", "#FFE600"},
-                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
-                        {"ink", "#0A0A0C"}, {"spacing", 25.0f}, {"size", 40.0f}, {"variation", 20.0f}}),
         };
 
         // --- Cosmic Astrolabe preset ---

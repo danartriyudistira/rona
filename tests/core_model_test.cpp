@@ -3369,7 +3369,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
     REQUIRE(categories.size() == 7);
     // 26 built-in visual sources minus 6 hidden heavy nodes and 3 legacy fill nodes
     // (solid/gradient/checker unified into the visible color_field module).
-    REQUIRE(visualSources == 20); // + pop_pattern pop-art generator
+    REQUIRE(visualSources == 23); // + pop_pattern pop-art generator
     REQUIRE(visualEffects == 14); // + comic_ink print processor
     REQUIRE(visual3D == 14); // + 6 generative geometry modules (voxelize..mesh_ao)
     REQUIRE(audioInstruments == 12);

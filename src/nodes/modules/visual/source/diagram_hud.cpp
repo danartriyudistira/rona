@@ -13,8 +13,8 @@ static void paintText(QPainter& painter, const QString& txt, double cx, double c
     painter.setFont(f);
     painter.setPen(col);
     // Draw text with a tiny shadow for readability.
-    painter.drawText(QRectF(cx - 50, cy - fontSize * 0.6, 100, fontSize * 1.2),
-                     QTextOption(Qt::AlignHCenter | Qt::AlignVCenter), txt);
+    painter.drawText(QRectF(cx - 50, cy - fontSize * 0.6, 100, fontSize * 1.2), txt,
+                     QTextOption(Qt::AlignHCenter | Qt::AlignVCenter));
 }
 
 /// Render the HUD diagram.

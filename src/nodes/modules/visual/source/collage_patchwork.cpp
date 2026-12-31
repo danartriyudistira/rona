@@ -81,7 +81,7 @@ void paintCollagePatchwork(QPainter& painter, int width, int height, double time
     const double gs = std::max(1.0, s.gridSize);
     const double sp = std::max(0.5, s.spacing);
     const double var = std::max(0.0, s.variation);
-    const uint32_t seedState = static_cast<uint32_t>(s.seed * 7.0 + 13.0);
+    uint32_t seedState = static_cast<uint32_t>(s.seed * 7.0 + 13.0);
 
     if (s.mode == QStringLiteral("grid")) {
         // Regular grid with optional size variation and rotation.
@@ -89,8 +89,10 @@ void paintCollagePatchwork(QPainter& painter, int width, int height, double time
         const int rows = static_cast<int>(std::ceil(h / gs)) + 1;
         for (int r = 0; r < rows; ++r) {
             for (int c = 0; c < cols; ++c) {
-                double pw = gs * (1.0 + variation / 100.0 * (2.0 * ((c * rows + r) & 7) / 8.0 - 1.0));
-                double ph = gs * (1.0 + variation / 100.0 * (2.0 * ((c + r) & 7) / 8.0 - 1.0));
+                const double px = c * gs;
+                const double py = r * gs;
+                double pw = gs * (1.0 + var / 100.0 * (2.0 * ((c * rows + r) & 7) / 8.0 - 1.0));
+                double ph = gs * (1.0 + var / 100.0 * (2.0 * ((c + r) & 7) / 8.0 - 1.0));
                 // Apply global rotation around centre using a transform.
                 painter.save();
                 painter.translate(px + pw * 0.5, py + ph * 0.5);
@@ -111,8 +113,8 @@ void paintCollagePatchwork(QPainter& painter, int width, int height, double time
             double sx = ((state & 0x7FFFFF) / 8388608.0) * w;
             double sy = ((state & 0x7FFFFF) / 8388608.0) * h; // simplified
             // Actually use better distribution:
-            sx = (static_cast<double>(i * 31 + state) & 0x7FFFFF) / 8388608.0 * w;
-            sy = (static_cast<double>(i * 7331 + state) & 0x7FFFFF) / 8388608.0 * h;
+            sx = ((i * 31 + state) & 0x7FFFFF) / 8388608.0 * w;
+            sy = ((i * 7331 + state) & 0x7FFFFF) / 8388608.0 * h;
             sx = std::clamp(sx, 0.0, w - gs * 0.5);
             sy = std::clamp(sy, 0.0, h - gs * 0.5);
             double pw = gs * std::abs(patchSizeFactor(state, var));
@@ -132,7 +134,7 @@ void paintCollagePatchwork(QPainter& painter, int width, int height, double time
             const double y = r * gs * 0.75; // 75% vertical overlap
             const int startC = (r & 1) ? 1 : 0;
             for (int c = startC; c < cols; c += 2) {
-                double pw = gs * (1.0 + variation / 100.0 * (2.0 * ((c + r) & 7) / 8.0 - 1.0));
+                double pw = gs * (1.0 + var / 100.0 * (2.0 * ((c + r) & 7) / 8.0 - 1.0));
                 double ph = gs * 0.75;
                 painter.save();
                 painter.translate(c * gs, y);
@@ -153,8 +155,8 @@ void paintCollagePatchwork(QPainter& painter, int width, int height, double time
             double sy = ((state & 0x7FFFFF) / 8388608.0) * h;
             sx = std::clamp(sx, 0.0, w - gs * 1.5);
             sy = std::clamp(sy, 0.0, h - gs * 1.5);
-            double pw = gs * (0.8 + variation / 100.0 * ((state & 0x3FF) / 1024.0));
-            double ph = gs * (0.8 + variation / 100.0 (((state >> 10) & 0x3FF) / 1024.0));
+            double pw = gs * (0.8 + var / 100.0 * ((state & 0x3FF) / 1024.0));
+            double ph = gs * (0.8 + var / 100.0 * (((state >> 10) & 0x3FF) / 1024.0));
             painter.save();
             painter.translate(sx + pw * 0.5, sy + ph * 0.5);
             painter.rotate(rotationAngle(state));

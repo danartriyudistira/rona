@@ -406,6 +406,51 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("seed", "Seed", 0.0f, 999.0f, 7.0f),
          floatParam("backdrop_opacity", "Backdrop Alpha", 0.0f, 1.0f, 1.0f)}));
 
+
+    out.push_back(visualNode(
+        "sticker_cutout", "Sticker Cutout",
+        {},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Mode", {"grid", "random", "aligned"}, "grid"),
+         colorParam("color_a", "Sticker Fill Color", "#FFE600"),
+         colorParam("color_b", "Sticker Border Color", "#B18CFF"),
+         colorParam("background", "Background", "#0A0A0C"),
+         colorParam("ink", "Ink Color", "#0A0A0C"),
+         floatParam("spacing", "Spacing", 1.0f, 100.0f, 20.0f),
+         floatParam("size", "Sticker Size", 1.0f, 200.0f, 30.0f),
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f),
+         floatParam("seed", "Seed", 0.0f, 999.0f, 7.0f)}));
+
+    out.push_back(visualNode(
+        "collage_patchwork", "Collage Patchwork",
+        {},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Mode", {"grid", "random", "brick", "organic"}, "grid"),
+         colorParam("color_a", "Patch Fill Color", "#80FFD2"),
+         colorParam("color_b", "Patch Border Color", "#B18CFF"),
+         colorParam("background", "Background", "#0A0A0C"),
+         colorParam("ink", "Ink Color", "#0A0A0C"),
+         floatParam("gridSize", "Grid Size", 1.0f, 200.0f, 40.0f),
+         floatParam("variation", "Size Variation %", 0.0f, 100.0f, 15.0f),
+         floatParam("rotation", "Rotation (deg)", 0.0f, 360.0f, 0.0f),
+         floatParam("spacing", "Spacing", 0.5f, 50.0f, 5.0f),
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f),
+         floatParam("seed", "Seed", 0.0f, 999.0f, 7.0f)}));
+
+    out.push_back(visualNode(
+        "diagram_hud", "Diagram HUD",
+        {},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Mode", {"resolution", "colour_swatch", "frame_info"}, "resolution"),
+         floatParam("width", "Width", 1.0f, 4000.0f, 192.0f),
+         floatParam("height", "Height", 1.0f, 4000.0f, 192.0f),
+         floatParam("fontSize", "Font Size", 1.0f, 72.0f, 18.0f),
+         floatParam("padding", "Padding", 0.0f, 100.0f, 12.0f),
+         boolParam("showResolution", "Show Resolution", true),
+         boolParam("showAspect", "Show Aspect", true),
+         boolParam("showFPS", "Show FPS", false),
+         boolParam("showNodeCount", "Show Node Count", false)}));
+
 }
 
 } // namespace rona::core
