@@ -647,6 +647,39 @@ Keduanya dirancang lebih padat daripada House pada setting Density/Variation yan
 Untuk nuansa tangga nada, pilih **Pelog/Slendro** di dropdown Scale untuk Bali, atau
 **Phrygian/Harmonic Minor** untuk Arabic.
 
+## 3D Engine: Render Pipeline Switch (Legacy / Fast / Balanced / Cinematic / Custom)
+
+Node **3D Render** (`render3d`) kini punya parameter `render_mode` untuk memilih jalur render
+sesuai kemampuan komputer:
+
+- **`legacy`** (default) ? pipeline lama: forward pass langsung ke target LDR, tonemap di
+  shader material. Paling ringan dan kompatibel dengan proyek lama.
+- **`fast`** ? pipeline HDR linear + tonemap pass + **FXAA** + fog. Tanpa SSAO/bloom/DoF.
+- **`balanced`** ? HDR + **SSAO** + **bloom** + FXAA + fog.
+- **`cinematic`** ? HDR + SSAO + bloom + **depth of field** + FXAA + post grade ringan
+  (vignette, grain, saturation/contrast).
+- **`custom`** ? aktifkan sendiri lewat toggle `enable_ssao`, `enable_bloom`, `enable_dof`,
+  `enable_fxaa` dan atur semua intensitas.
+
+Kontrol kualitas tambahan (berlaku sesuai mode/feature):
+- **Fog** universal (legacy & HDR): `fog_mode` (`off`/`linear`/`exponential`/`exp2`),
+  `fog_color`, `fog_density`, `fog_start`, `fog_end`, `fog_height_falloff`,
+  `fog_height_base`.
+- **SSAO**: `ssao_strength`, `ssao_radius` (otomatis dilewati saat MSAA aktif).
+- **Bloom**: `bloom_threshold`, `bloom_intensity`, `bloom_radius`.
+- **Depth of Field**: `dof_focus_distance`, `dof_focus_range`, `dof_strength` (otomatis
+  dilewati saat MSAA aktif).
+- **Post**: `post_vignette`, `post_grain`, `post_chromatic`, `post_saturation`,
+  `post_contrast`.
+- **Supersampling**: `render_scale` diperluas hingga **2.0x** (SSAA, di-downscale halus
+  ke kanvas); nilai <1 untuk performa.
+- **Shadow**: `shadow_bias` diekspos; PCF shadow map diperhalus ke kernel 5x5.
+- **Mipmap + anisotropic filtering** aktif otomatis untuk tekstur material/glTF/environment.
+
+Catatan: pipeline post HDR (SSAO/bloom/DoF/FXAA/post color) saat ini diimplementasikan di
+backend D3D11 (Windows); backend Metal (macOS) menerima fog, shadow 5x5, mipmap, dan SSAA,
+sedangkan fitur post lanjutan menyusul.
+
 ## Node Editor Visual — Batch 1: Pop-Art, Comic Ink & Acid Chrome
 
 Node dan preset visual maximalist (referensi graphic-design pop/street/comic):
@@ -670,6 +703,17 @@ Source Family / preset siap pakai di panel Sources:
 - **Acid Chrome Alert** (`acid_chrome`): komposit `pop_pattern hazard_stripes → blend dengan metaballs chrome/splatter → comic_ink` (preset `acid-alert`, `hazard-splatter`).
 
 Batch 2 (berikutnya): `sticker_cutout`, `collage_patchwork`, `diagram_hud`, dan preset Mural/Sticker Patchwork + Cosmic Astrolabe.
+
+- **`Sticker Cutout` (`sticker_cutout`)** - Membuat efek "potongan sticker" dari input texture atau warna solid. Tersedia mode tata letak: `grid` (grid tertata), `random` (pemasangan acak berdasarkan seed), dan `aligned` (sebaran staggered seperti tembok bata). Parameter utama: `spacing` (jarak antar sticker), `size` (ukuran sticker), `mode` (tata letak), serta warna/stroke untuk border dan ink. Cocok untuk membuat efek lembar sticker, badge, atau overlays dekoratif.
+
+- **`Collage Patchwork` (`collage_patchwork`)** - Membuat pola patchwork/collage dari beberapa warna atau tekstur. Mode tata letak: `grid` (grid seragam dengan variasi ukuran), `random` (patch acak), `brick` (layout batabalok berdampingan), dan `organic` (bentuk organik yang tumpang tindih). Setiap patch bisa terisi warna atau tekstur dari node lain, dengan variasi ukuran dan rotasi yang dikontrol melalui `variation`, `rotation`, dan `spacing`. Cocok untuk latar belakang artistik, tekstur kain, atau desain komposit.
+
+- **`Diagram HUD` (`diagram_hud`)** - Menampilkan diagram overlay HUD informasi seperti resolusi canvas, rasio aspek, dan swatch warna. Mode tampilan: `resolution` (menampilkan W x H dan rasio aspek), `colour_swatch` (menampilkan swatch warna A, B, dan BG), serta `frame_info` (menampilkan informasi frame lengkap termasuk placeholder FPS dan jumlah node). Cocok untuk debug node graph, menampilkan metadata compositie, atau overlay informasi di viewport.
+
+Source Family / preset siap pakai di panel Sources:
+- **Sticker Cutout** (`sticker_cutout`): Grid Sticker, Random Sticker, Aligned Sticker.
+- **Collage Patchwork** (`collage_patchwork`): Grid Patches, Random Patches, Brick Wall, Organic Shapes.
+- **Diagram HUD** (`diagram_hud`): Resolution, Colour Swatch, Frame Info.
 
 ## MIDI Clip Editor: Scale Arabic, Persian Dastgah & Indian Raga
 

@@ -1167,3 +1167,11 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   dari node Texture lain di-map ke kanvas sebagai warna slot, fallback ke warna solid bila
   belum terhubung. Mode `hazard_stripes` memakai slot Primary sebagai ground. Suite
   **27099 assertions / 283 test cases** lulus.
+
+- **Engine 3D - render pipeline switch + kualitas realtime (31 Des, di atas 0.2.11):**
+  node `render3d` mendapat `render_mode` (`legacy`/`fast`/`balanced`/`cinematic`/`custom`),
+  fog analitik (linear/exp/exp2 + height falloff), SSAO half-res, bloom, depth of field,
+  FXAA, post color (vignette/grain/CA/saturation/contrast), HDR RGBA16F + pass tonemap,
+  SSAA `render_scale` 0.25-2.0, `shadow_bias` + PCF 5x5, mipmap GPU + anisotropic 8x.
+  Backend Metal menerima fog, shadow 5x5, mipmap, SSAA; rantai post lanjutan D3D11-first.
+  Test render baru (fog, SSAO, bloom, DoF, FXAA, SSAA, MSAA+HDR, custom) lulus.

@@ -236,6 +236,12 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/nodes/runtime/node_graph_source.h
     src/nodes/modules/visual/source/pop_pattern.cpp
     src/nodes/modules/visual/source/pop_pattern.h
+    src/nodes/modules/visual/source/sticker_cutout.cpp
+    src/nodes/modules/visual/source/sticker_cutout.h
+    src/nodes/modules/visual/source/collage_patchwork.cpp
+    src/nodes/modules/visual/source/collage_patchwork.h
+    src/nodes/modules/visual/source/diagram_hud.cpp
+    src/nodes/modules/visual/source/diagram_hud.h
     src/nodes/runtime/svg_animation.cpp
     src/nodes/runtime/svg_animation.h
     src/nodes/runtime/audio_runtime.cpp
@@ -465,6 +471,12 @@ target_link_libraries(rona PRIVATE rona-stage-core rona-stage-ui rona-stage-embe
 set(RONA_TEST_SOURCES
     src/nodes/modules/visual/source/pop_pattern.cpp
     src/nodes/modules/visual/source/pop_pattern.h
+    src/nodes/modules/visual/source/sticker_cutout.cpp
+    src/nodes/modules/visual/source/sticker_cutout.h
+    src/nodes/modules/visual/source/collage_patchwork.cpp
+    src/nodes/modules/visual/source/collage_patchwork.h
+    src/nodes/modules/visual/source/diagram_hud.cpp
+    src/nodes/modules/visual/source/diagram_hud.h
     tests/core_model_test.cpp
     tests/audio_stretch_test.cpp
     tests/syntetika_media_test.cpp

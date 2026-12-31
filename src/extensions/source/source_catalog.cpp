@@ -778,6 +778,139 @@ const std::vector<SourceFamily>& sourceFamilies() {
         };
         out.push_back(popPatternFam);
 
+        SourceFamily stickerCutoutFam;
+        stickerCutoutFam.id = "sticker_cutout";
+        stickerCutoutFam.name = "Sticker Cutout";
+        stickerCutoutFam.section = "video";
+        stickerCutoutFam.engine = "nodes";
+        stickerCutoutFam.generator = "sticker_cutout";
+        stickerCutoutFam.defaults = json{{"mode", "grid"},
+                                         {"color_a", "#FFE600"},
+                                         {"color_b", "#B18CFF"},
+                                         {"background", "#0A0A0C"},
+                                         {"ink", "#0A0A0C"},
+                                         {"spacing", 20.0f},
+                                         {"size", 30.0f},
+                                         {"opacity", 1.0f},
+                                         {"seed", 7.0f}};
+        stickerCutoutFam.presets = {
+            preset("grid-sticker", "Grid Sticker",
+                   json{{"mode", "grid"}, {"color_a", "#FFE600"},
+                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
+                        {"ink", "#0A0A0C"}, {"spacing", 20.0f}, {"size", 30.0f}}),
+            preset("random-sticker", "Random Sticker",
+                   json{{"mode", "random"}, {"color_a", "#FFE600"},
+                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
+                        {"ink", "#0A0A0C"}, {"spacing", 20.0f}, {"size", 30.0f}, {"seed", 42.0f}}),
+            preset("aligned-sticker", "Aligned Sticker",
+                   json{{"mode", "aligned"}, {"color_a", "#FFE600"},
+                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
+                        {"ink", "#0A0A0C"}, {"spacing", 20.0f}, {"size", 30.0f}}),
+        };
+        out.push_back(stickerCutoutFam);
+
+        SourceFamily collagePatchworkFam;
+        collagePatchworkFam.id = "collage_patchwork";
+        collagePatchworkFam.name = "Collage Patchwork";
+        collagePatchworkFam.section = "video";
+        collagePatchworkFam.engine = "nodes";
+        collagePatchworkFam.generator = "collage_patchwork";
+        collagePatchworkFam.defaults = json{{"mode", "grid"},
+                                             {"color_a", "#80FFD2"},
+                                             {"color_b", "#B18CFF"},
+                                             {"background", "#0A0A0C"},
+                                             {"ink", "#0A0A0C"},
+                                             {"gridSize", 40.0f},
+                                             {"variation", 15.0f},
+                                             {"rotation", 0.0f},
+                                             {"spacing", 5.0f},
+                                             {"opacity", 1.0f},
+                                             {"seed", 7.0f}};
+        collagePatchworkFam.presets = {
+            preset("grid-patches", "Grid Patches",
+                   json{{"mode", "grid"}, {"color_a", "#80FFD2"},
+                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
+                        {"ink", "#0A0A0C"}, {"gridSize", 40.0f}, {"variation", 15.0f}}),
+            preset("random-patches", "Random Patches",
+                   json{{"mode", "random"}, {"color_a", "#80FFD2"},
+                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
+                        {"ink", "#0A0A0C"}, {"gridSize", 40.0f}, {"variation", 15.0f}, {"seed", 13.0f}}),
+            preset("brick-wall", "Brick Wall",
+                   json{{"mode", "brick"}, {"color_a", "#80FFD2"},
+                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
+                        {"ink", "#0A0A0C"}, {"gridSize", 40.0f}, {"variation", 15.0f}}),
+            preset("organic-shape", "Organic Shapes",
+                   json{{"mode", "organic"}, {"color_a", "#80FFD2"},
+                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
+                        {"ink", "#0A0A0C"}, {"gridSize", 40.0f}, {"variation", 15.0f}, {"seed", 27.0f}}),
+        };
+        out.push_back(collagePatchworkFam);
+
+        SourceFamily diagramHUDFam;
+        diagramHUDFam.id = "diagram_hud";
+        diagramHUDFam.name = "Diagram HUD";
+        diagramHUDFam.section = "video";
+        diagramHUDFam.engine = "nodes";
+        diagramHUDFam.generator = "diagram_hud";
+        diagramHUDFam.defaults = json{{"mode", "resolution"},
+                                      {"width", 192.0f},
+                                      {"height", 192.0f},
+                                      {"fontSize", 18.0f},
+                                      {"padding", 12.0f},
+                                      {"showResolution", true},
+                                      {"showAspect", true},
+                                      {"showFPS", false},
+                                      {"showNodeCount", false}};
+        diagramHUDFam.presets = {
+            preset("resolution", "Resolution",
+                   json{{"mode", "resolution"}, {"width", 192.0f}, {"height", 192.0f}}),
+            preset("colour-swatch", "Colour Swatch",
+                   json{{"mode", "colour_swatch"}, {"width", 300.0f}, {"height", 200.0f}}),
+            preset("frame-info", "Frame Info",
+                   json{{"mode", "frame_info"}, {"width", 192.0f}, {"height", 192.0f},
+                        {"showResolution", true}, {"showAspect", true}, {"showFPS", true}}),
+        };
+        out.push_back(diagramHUDFam);
+
+        // --- Sticker Patchwork presets ---
+        // Add Sticker Patchwork preset to sticker_cutout family
+        stickerCutoutFam.presets = {
+            preset("grid-sticker", "Grid Sticker",
+                   json{{"mode", "grid"}, {"color_a", "#FFE600"},
+                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
+                        {"ink", "#0A0A0C"}, {"spacing", 20.0f}, {"size", 30.0f}}),
+            preset("random-sticker", "Random Sticker",
+                   json{{"mode", "random"}, {"color_a", "#FFE600"},
+                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
+                        {"ink", "#0A0A0C"}, {"spacing", 20.0f}, {"size", 30.0f}, {"seed", 42.0f}}),
+            preset("aligned-sticker", "Aligned Sticker",
+                   json{{"mode", "aligned"}, {"color_a", "#FFE600"},
+                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
+                        {"ink", "#0A0A0C"}, {"spacing", 20.0f}, {"size", 30.0f}}),
+            preset("sticker-patchwork", "Sticker Patchwork",
+                   json{{"mode", "grid"}, {"color_a", "#FFE600"},
+                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
+                        {"ink", "#0A0A0C"}, {"spacing", 25.0f}, {"size", 40.0f}, {"variation", 20.0f}}),
+        };
+
+        // --- Cosmic Astrolabe preset ---
+        // Add Cosmic Astrolabe preset diagram_hud family
+        diagramHUDFam.presets = {
+            preset("resolution", "Resolution",
+                   json{{"mode", "resolution"}, {"width", 192.0f}, {"height", 192.0f}}),
+            preset("colour-swatch", "Colour Swatch",
+                   json{{"mode", "colour_swatch"}, {"width", 300.0f}, {"height", 200.0f}}),
+            preset("frame-info", "Frame Info",
+                   json{{"mode", "frame_info"}, {"width", 192.0f}, {"height", 192.0f},
+                        {"showResolution", true}, {"showAspect", true}, {"showFPS", true}}),
+            preset("cosmic-astrolabe", "Cosmic Astrolabe",
+                   json{{"mode", "resolution"}, {"width", 400.0f}, {"height", 400.0f},
+                        {"showResolution", true}, {"showAspect", true}, {"fontSize", 24.0f},
+                        {"padding", 20.0f}}),
+        };
+
+        out.push_back(stickerCutoutFam);
+
         SourceFamily spiderPortal;
         spiderPortal.id = "spider_verse_portal";
         spiderPortal.name = "Spider-Verse Portal";
