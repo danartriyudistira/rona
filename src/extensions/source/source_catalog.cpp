@@ -807,7 +807,8 @@ const std::vector<SourceFamily>& sourceFamilies() {
                         {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
                         {"ink", "#0A0A0C"}, {"spacing", 20.0f}, {"size", 30.0f}}),
         };
-        // Sticker Cutout is pushed once, after its final preset set below.
+        out.push_back(stickerCutoutFam);
+
         SourceFamily collagePatchworkFam;
         collagePatchworkFam.id = "collage_patchwork";
         collagePatchworkFam.name = "Collage Patchwork";
@@ -868,43 +869,12 @@ const std::vector<SourceFamily>& sourceFamilies() {
             preset("frame-info", "Frame Info",
                    json{{"mode", "frame_info"}, {"width", 192.0f}, {"height", 192.0f},
                         {"showResolution", true}, {"showAspect", true}, {"showFPS", true}}),
-        };
-        out.push_back(diagramHUDFam);
-
-        // --- Sticker Patchwork presets ---
-        // Add Sticker Patchwork preset to sticker_cutout family
-        stickerCutoutFam.presets = {
-            preset("grid-sticker", "Grid Sticker",
-                   json{{"mode", "grid"}, {"color_a", "#FFE600"},
-                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
-                        {"ink", "#0A0A0C"}, {"spacing", 20.0f}, {"size", 30.0f}}),
-            preset("random-sticker", "Random Sticker",
-                   json{{"mode", "random"}, {"color_a", "#FFE600"},
-                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
-                        {"ink", "#0A0A0C"}, {"spacing", 20.0f}, {"size", 30.0f}, {"seed", 42.0f}}),
-            preset("aligned-sticker", "Aligned Sticker",
-                   json{{"mode", "aligned"}, {"color_a", "#FFE600"},
-                        {"color_b", "#B18CFF"}, {"background", "#0A0A0C"},
-                        {"ink", "#0A0A0C"}, {"spacing", 20.0f}, {"size", 30.0f}}),
-        };
-
-        // --- Cosmic Astrolabe preset ---
-        // Add Cosmic Astrolabe preset diagram_hud family
-        diagramHUDFam.presets = {
-            preset("resolution", "Resolution",
-                   json{{"mode", "resolution"}, {"width", 192.0f}, {"height", 192.0f}}),
-            preset("colour-swatch", "Colour Swatch",
-                   json{{"mode", "colour_swatch"}, {"width", 300.0f}, {"height", 200.0f}}),
-            preset("frame-info", "Frame Info",
-                   json{{"mode", "frame_info"}, {"width", 192.0f}, {"height", 192.0f},
-                        {"showResolution", true}, {"showAspect", true}, {"showFPS", true}}),
             preset("cosmic-astrolabe", "Cosmic Astrolabe",
                    json{{"mode", "resolution"}, {"width", 400.0f}, {"height", 400.0f},
                         {"showResolution", true}, {"showAspect", true}, {"fontSize", 24.0f},
                         {"padding", 20.0f}}),
         };
-
-        out.push_back(stickerCutoutFam);
+        out.push_back(diagramHUDFam);
 
         SourceFamily spiderPortal;
         spiderPortal.id = "spider_verse_portal";
