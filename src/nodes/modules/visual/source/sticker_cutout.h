@@ -5,6 +5,8 @@
 #include <QColor>
 #include <QImage>
 
+class QPainter;
+
 namespace rona::visual {
 
 /// Style parameters for the sticker cutout pattern generator.
@@ -25,5 +27,9 @@ struct StickerCutoutStyle {
     double opacity = 1.0;  // overall opacity
     double seed = 7.0;     // random seed for "random" mode
 };
+
+/// Paint the sticker-cutout pattern into the current painter target.
+void paintStickerCutout(QPainter& painter, int width, int height, double time,
+                        const StickerCutoutStyle& style);
 
 } // namespace rona::visual

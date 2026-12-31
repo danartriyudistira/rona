@@ -49,6 +49,9 @@ extern "C" {
 #include "engine3d/engine3d.h"
 #include "nodes/modules/visual/3d/generative_geometry.h"
 #include "nodes/modules/visual/source/pop_pattern.h"
+#include "nodes/modules/visual/source/sticker_cutout.h"
+#include "nodes/modules/visual/source/collage_patchwork.h"
+#include "nodes/modules/visual/source/diagram_hud.h"
 #include "nodes/modules/audio/instrument/bassline_generator/bassline_generator.h"
 #include "nodes/modules/audio/instrument/drum_player/drum_player.h"
 #include "nodes/modules/audio/sequencer/drum_sequencer.h"
@@ -3717,6 +3720,48 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 ps.seed = evalParam("seed", 7.0f);
                 ps.backdrop = clamp(evalParam("backdrop_opacity", 1.0f), 0.0f, 1.0f);
                 rona::visual::paintPopPattern(painter, width, height, time, ps);
+            } else if (node.type == "sticker_cutout") {
+                rona::visual::StickerCutoutStyle st;
+                st.mode = paramString(params, "mode", "grid");
+                st.colorA = paramColor(params, "color_a", "#FFE600");
+                st.colorB = paramColor(params, "color_b", "#B18CFF");
+                st.background = paramColor(params, "background", "#0A0A0C");
+                st.ink = paramColor(params, "ink", "#0A0A0C");
+                st.spacing = evalParam("spacing", 20.0f);
+                st.size = evalParam("size", 30.0f);
+                st.opacity = evalParam("opacity", 1.0f);
+                st.seed = evalParam("seed", 7.0f);
+                rona::visual::paintStickerCutout(painter, width, height, time, st);
+            } else if (node.type == "collage_patchwork") {
+                rona::visual::CollagePatchworkStyle cp;
+                cp.mode = paramString(params, "mode", "grid");
+                cp.colorA = paramColor(params, "color_a", "#80FFD2");
+                cp.colorB = paramColor(params, "color_b", "#B18CFF");
+                cp.background = paramColor(params, "background", "#0A0A0C");
+                cp.ink = paramColor(params, "ink", "#0A0A0C");
+                cp.gridSize = evalParam("gridSize", 40.0f);
+                cp.variation = evalParam("variation", 15.0f);
+                cp.rotation = evalParam("rotation", 0.0f);
+                cp.spacing = evalParam("spacing", 5.0f);
+                cp.opacity = evalParam("opacity", 1.0f);
+                cp.seed = evalParam("seed", 7.0f);
+                rona::visual::paintCollagePatchwork(painter, width, height, time, cp);
+            } else if (node.type == "diagram_hud") {
+                rona::visual::DiagramHUDStyle dh;
+                dh.mode = paramString(params, "mode", "resolution");
+                dh.width = evalParam("width", 192.0f);
+                dh.height = evalParam("height", 192.0f);
+                dh.fontSize = evalParam("fontSize", 18.0f);
+                dh.padding = evalParam("padding", 12.0f);
+                dh.showResolution = paramBool(params, "showResolution", true);
+                dh.showAspect = paramBool(params, "showAspect", true);
+                dh.showFPS = paramBool(params, "showFPS", false);
+                dh.showNodeCount = paramBool(params, "showNodeCount", false);
+                dh.colorA = paramColor(params, "color_a", "#80FFD2");
+                dh.colorB = paramColor(params, "color_b", "#B18CFF");
+                dh.background = paramColor(params, "background", "#0A0A0C");
+                dh.ink = paramColor(params, "ink", "#E8FFF8");
+                rona::visual::paintDiagramHUD(painter, width, height, time, dh);
             } else if (node.type == "pattern") {
                 paintVectorPattern(painter, output.rect(), index, params, spec, 0.0, 0.0, 1.0, 1.0,
                                    0.0);

@@ -1,5 +1,7 @@
 #include <catch_amalgamated.hpp>
 
+#include <QGuiApplication>
+
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -30,6 +32,9 @@
 #include "nodes/modules/midi/midi_sequencer.h"
 #include "nodes/core/node_graph.h"
 #include "nodes/modules/visual/source/pop_pattern.h"
+#include "nodes/modules/visual/source/sticker_cutout.h"
+#include "nodes/modules/visual/source/collage_patchwork.h"
+#include "nodes/modules/visual/source/diagram_hud.h"
 #include "nodes/modules/utility/utility_control.h"
 #include "rona/domain/playback.h"
 #include "rona/project/project.h"
@@ -2533,6 +2538,139 @@ TEST_CASE("Pop Pattern renders all modes and swaps palette slots to texture inpu
         hazardTex.useTextureA = true;
         hazardTex.textureA = tex;
         CHECK(render(hazardTex, 0.8).save(base + "pop_hazard_textured.png"));
+    }
+}
+
+TEST_CASE("Batch 2 visual generators paint every mode and build wired graphs") {
+    // The HUD renderer draws text, which needs a QGuiApplication (offscreen so the suite
+    // stays headless). Shape-only generators work without one.
+    if (QCoreApplication::instance() == nullptr) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+        static int s_argc = 1;
+        static char s_arg0[] = "rona-tests";
+        static char* s_argv[] = {s_arg0, nullptr};
+        static QGuiApplication* s_app = new QGuiApplication(s_argc, s_argv);
+        (void)s_app;
+    }
+
+    auto countColors = [](const QImage& img, int* opaqueSamples) {
+        std::set<QRgb> colors;
+        int opaque = 0;
+        for (int y = 0; y < img.height(); y += 2) {
+            const QRgb* scan = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+            for (int x = 0; x < img.width(); x += 2) {
+                const QRgb px = scan[x];
+                if (qAlpha(px) >= 250) ++opaque;
+                colors.insert(px & 0xFFFFFF);
+            }
+        }
+        if (opaqueSamples) *opaqueSamples = opaque;
+        return static_cast<int>(colors.size());
+    };
+
+    // --- sticker_cutout -------------------------------------------------------------
+    for (const char* mode : {"grid", "random", "aligned"}) {
+        INFO("sticker mode " << mode);
+        rona::visual::StickerCutoutStyle st;
+        st.mode = QString::fromLatin1(mode);
+        st.colorA = QColor("#FFE600");
+        st.colorB = QColor("#B18CFF");
+        st.background = QColor("#0A0A0C");
+        st.ink = QColor("#0A0A0C");
+        st.spacing = 24.0;
+        st.size = 34.0;
+        QImage img(320, 180, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        rona::visual::paintStickerCutout(p, img.width(), img.height(), 0.5, st);
+        p.end();
+        int opaque = 0;
+        const int distinct = countColors(img, &opaque);
+        CHECK(opaque > (img.width() * img.height()) / 8);
+        CHECK(distinct >= 3);
+    }
+
+    // --- collage_patchwork ----------------------------------------------------------
+    for (const char* mode : {"grid", "random", "brick", "organic"}) {
+        INFO("collage mode " << mode);
+        rona::visual::CollagePatchworkStyle cp;
+        cp.mode = QString::fromLatin1(mode);
+        cp.colorA = QColor("#80FFD2");
+        cp.colorB = QColor("#B18CFF");
+        cp.background = QColor("#0A0A0C");
+        cp.ink = QColor("#0A0A0C");
+        cp.gridSize = 40.0;
+        cp.variation = 15.0;
+        QImage img(320, 180, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        rona::visual::paintCollagePatchwork(p, img.width(), img.height(), 0.5, cp);
+        p.end();
+        int opaque = 0;
+        const int distinct = countColors(img, &opaque);
+        CHECK(opaque > (img.width() * img.height()) / 8);
+        CHECK(distinct >= 3);
+    }
+
+    // --- diagram_hud (draws text, so it needs a real QGuiApplication) ----------------
+    const bool canPaintText =
+        qobject_cast<QGuiApplication*>(QCoreApplication::instance()) != nullptr;
+    if (canPaintText) {
+        for (const char* mode : {"resolution", "colour_swatch", "frame_info"}) {
+            INFO("diagram mode " << mode);
+            rona::visual::DiagramHUDStyle dh;
+            dh.mode = QString::fromLatin1(mode);
+            dh.width = 320.0;
+            dh.height = 180.0;
+            dh.fontSize = 18.0;
+            dh.padding = 12.0;
+            dh.showResolution = true;
+            dh.showAspect = true;
+            dh.showFPS = true;
+            dh.showNodeCount = true;
+            dh.colorA = QColor("#80FFD2");
+            dh.colorB = QColor("#B18CFF");
+            dh.background = QColor("#0A0A0C");
+            dh.ink = QColor("#E8FFF8");
+            QImage img(320, 180, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::transparent);
+            QPainter p(&img);
+            rona::visual::paintDiagramHUD(p, img.width(), img.height(), 0.5, dh);
+            p.end();
+            int opaque = 0;
+            const int distinct = countColors(img, &opaque);
+            CHECK(opaque > (img.width() * img.height()) / 8);
+            CHECK(distinct >= 3);
+        }
+    } else {
+        WARN("skipping diagram_hud text render: QGuiApplication unavailable");
+    }
+
+    // --- catalog families build a 2-node generator graph that compiles --------------
+    for (const char* familyId : {"sticker_cutout", "collage_patchwork", "diagram_hud"}) {
+        INFO("family " << familyId);
+        const SourceFamily* family = findSourceFamily(familyId);
+        REQUIRE(family != nullptr);
+        const NodeTypeSpec* spec = findNodeType(family->generator);
+        REQUIRE(spec != nullptr);
+        CHECK_FALSE(spec->hidden);
+
+        std::vector<std::string> presetIds;
+        presetIds.push_back(""); // family defaults
+        for (const SourceFamilyPreset& preset : family->presets)
+            presetIds.push_back(preset.id);
+
+        for (const std::string& presetId : presetIds) {
+            const json settings = familySettings(*family, presetId, 120.0, 1280, 720);
+            const NodeGraph graph = NodeGraph::fromJson(settings["graph"]);
+            REQUIRE(graph.nodes.size() == 2);
+            CHECK(graph.nodes[0].type == family->generator);
+            CHECK(graph.nodes[1].type == "output");
+            CompiledGraph compiled;
+            std::string error;
+            REQUIRE(compileNodeGraph(graph, compiled, &error));
+            CHECK(error.empty());
+        }
     }
 }
 

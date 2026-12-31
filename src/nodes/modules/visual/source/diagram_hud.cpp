@@ -45,8 +45,8 @@ void paintDiagramHUD(QPainter& painter, int width, int height, double /*time*/,
                                .arg(static_cast<int>(s.height));
         QString aspectTxt;
         if (s.showAspect) {
-            double ar = s.width / s.height;
-            aspectTxt = QString("%.2f:1").arg(ar, 0, 'f', 2);
+            const double ar = s.height > 0.0 ? s.width / s.height : 0.0;
+            aspectTxt = QStringLiteral("%1:1").arg(ar, 0, 'f', 2);
         }
         QString fpsTxt;
         if (s.showFPS) {

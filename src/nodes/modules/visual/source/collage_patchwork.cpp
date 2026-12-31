@@ -76,6 +76,10 @@ void paintCollagePatchwork(QPainter& painter, int width, int height, double time
     if (width <= 0 || height <= 0) return;
     painter.setRenderHint(QPainter::Antialiasing, true);
 
+    // Backdrop visible through the seams between patches.
+    if (s.background.isValid())
+        painter.fillRect(QRect(0, 0, width, height), s.background);
+
     const double w = static_cast<double>(width);
     const double h = static_cast<double>(height);
     const double gs = std::max(1.0, s.gridSize);

@@ -449,7 +449,11 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
          boolParam("showResolution", "Show Resolution", true),
          boolParam("showAspect", "Show Aspect", true),
          boolParam("showFPS", "Show FPS", false),
-         boolParam("showNodeCount", "Show Node Count", false)}));
+         boolParam("showNodeCount", "Show Node Count", false),
+         colorParam("color_a", "Primary Color", "#80FFD2"),
+         colorParam("color_b", "Accent Color", "#B18CFF"),
+         colorParam("ink", "Text / Ink Color", "#E8FFF8"),
+         colorParam("background", "Background", "#0A0A0C")}));
 
 }
 

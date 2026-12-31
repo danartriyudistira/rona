@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
@@ -28,10 +29,15 @@
 namespace {
 
 QCoreApplication& qtApp() {
+    // Reuse an application another test translation unit already created. The app must be
+    // a QGuiApplication (offscreen) because some core-model tests paint text with QPainter.
+    if (QCoreApplication::instance())
+        return *QCoreApplication::instance();
+    qputenv("QT_QPA_PLATFORM", "offscreen");
     static int argc = 1;
     static char arg0[] = "rona-tests";
     static char* argv[] = {arg0, nullptr};
-    static QCoreApplication app(argc, argv);
+    static QGuiApplication app(argc, argv);
     return app;
 }
 
