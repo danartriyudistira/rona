@@ -365,7 +365,10 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
         {{"pulse", NodePortType::Float},
          {"spread", NodePortType::Float}},
         {{"out", NodePortType::Texture}},
-        {floatParam("blobs", "Blob Count", 2.0f, 14.0f, 7.0f),
+        {choiceParam("style", "Material / Style",
+                     {"classic", "liquid_chrome", "ink_splatter", "chrome_splatter"},
+                     "classic"),
+         floatParam("blobs", "Blob Count", 2.0f, 14.0f, 7.0f),
          floatParam("radius", "Blob Radius", 0.1f, 1.0f, 0.45f),
          floatParam("threshold", "Isosurface Threshold", 0.2f, 0.9f, 0.52f),
          floatParam("spread", "Orbit Spread", 0.1f, 1.0f, 0.55f),
@@ -374,7 +377,29 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
          boolParam("outline_only", "Contour Rings Only", false),
          colorParam("color_a", "Core Color", "#80FFD2"),
          colorParam("color_b", "Rim Color", "#B18CFF"),
+         colorParam("accent", "Chrome Accent", "#FFE600"),
+         colorParam("splat_color", "Ink Splatter Color", "#FF2E93"),
          floatParam("backdrop_opacity", "Backdrop Alpha", 0.0f, 1.0f, 0.0f)}));
+
+    out.push_back(visualNode(
+        "pop_pattern", "Pop Pattern",
+        {},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Pattern Mode",
+                     {"comic_sunburst", "seigaiha_waves", "hazard_stripes",
+                      "radial_city_bokeh", "warped_op_grid"},
+                     "comic_sunburst"),
+         colorParam("color_a", "Primary Color", "#FFE600"),
+         colorParam("color_b", "Secondary Color", "#FF2E93"),
+         colorParam("color_c", "Accent Color", "#2B6BFF"),
+         colorParam("ink_color", "Ink Color", "#0A0A0C"),
+         colorParam("background", "Background", "#0A0A0C"),
+         floatParam("density", "Density / Rays", 2.0f, 48.0f, 18.0f),
+         floatParam("speed", "Animation Speed", 0.0f, 4.0f, 0.25f),
+         floatParam("angle", "Angle", 0.0f, 360.0f, 0.0f),
+         floatParam("warp", "Warp / Distortion", 0.0f, 1.0f, 0.35f),
+         floatParam("seed", "Seed", 0.0f, 999.0f, 7.0f),
+         floatParam("backdrop_opacity", "Backdrop Alpha", 0.0f, 1.0f, 1.0f)}));
 
 }
 

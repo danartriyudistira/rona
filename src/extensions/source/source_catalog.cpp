@@ -451,7 +451,8 @@ const std::vector<SourceFamily>& sourceFamilies() {
         metaballsFam.section = "video";
         metaballsFam.engine = "nodes";
         metaballsFam.generator = "metaballs";
-        metaballsFam.defaults = json{{"blobs", 7.0f},
+        metaballsFam.defaults = json{{"style", "classic"},
+                                     {"blobs", 7.0f},
                                      {"radius", 0.45f},
                                      {"threshold", 0.52f},
                                      {"spread", 0.55f},
@@ -460,6 +461,8 @@ const std::vector<SourceFamily>& sourceFamilies() {
                                      {"outline_only", false},
                                      {"color_a", "#80FFD2"},
                                      {"color_b", "#B18CFF"},
+                                     {"accent", "#FFE600"},
+                                     {"splat_color", "#FF2E93"},
                                      {"backdrop_opacity", 0.0f}};
         metaballsFam.presets = {
             preset("mint-plasma", "Mint Plasma",
@@ -468,6 +471,12 @@ const std::vector<SourceFamily>& sourceFamilies() {
                    json{{"outline_only", true}, {"blobs", 9.0f}, {"color_a", "#FF9F0A"}}),
             preset("violet-mercury", "Violet Mercury",
                    json{{"color_a", "#E6D8FF"}, {"color_b", "#7A1FA2"}, {"radius", 0.55f}}),
+            preset("liquid-chrome", "Liquid Chrome",
+                   json{{"style", "liquid_chrome"}, {"color_a", "#F4F4F4"},
+                        {"color_b", "#0A0A0C"}, {"accent", "#FFE600"}, {"radius", 0.52f}}),
+            preset("ink-splatter", "Ink Splatter",
+                   json{{"style", "ink_splatter"}, {"color_a", "#FF2E93"},
+                        {"color_b", "#0A0A0C"}, {"accent", "#FFE600"}, {"blobs", 6.0f}}),
         };
         out.push_back(metaballsFam);
 
@@ -717,6 +726,116 @@ const std::vector<SourceFamily>& sourceFamilies() {
         };
         out.push_back(arpSuper);
 
+        // --- Batch 1 pop-art/comic visual presets ------------------------------------
+        SourceFamily popPatternFam;
+        popPatternFam.id = "pop_pattern";
+        popPatternFam.name = "Pop Patterns";
+        popPatternFam.section = "video";
+        popPatternFam.engine = "nodes";
+        popPatternFam.generator = "pop_pattern";
+        popPatternFam.defaults = json{{"mode", "comic_sunburst"},
+                                      {"color_a", "#FFE600"},
+                                      {"color_b", "#FF1E3C"},
+                                      {"color_c", "#2B6BFF"},
+                                      {"ink_color", "#0A0A0C"},
+                                      {"background", "#0A0A0C"},
+                                      {"density", 18.0f},
+                                      {"speed", 0.25f},
+                                      {"angle", 0.0f},
+                                      {"warp", 0.35f},
+                                      {"seed", 7.0f},
+                                      {"backdrop_opacity", 1.0f}};
+        popPatternFam.presets = {
+            preset("spider-sunburst", "Spider-Verse Sunburst",
+                   json{{"mode", "comic_sunburst"}, {"color_a", "#FFE600"},
+                        {"color_b", "#FF1E3C"}, {"color_c", "#2B6BFF"},
+                        {"ink_color", "#0A0A0C"}, {"background", "#0A0A0C"},
+                        {"density", 22.0f}, {"speed", 0.35f}, {"warp", 0.30f}}),
+            preset("seigaiha-ink", "Seigaiha Ink Waves",
+                   json{{"mode", "seigaiha_waves"}, {"color_a", "#F4EFE4"},
+                        {"color_b", "#FF2E93"}, {"color_c", "#FFFFFF"},
+                        {"ink_color", "#0B0B0D"}, {"background", "#0B0B0D"},
+                        {"density", 18.0f}, {"speed", 0.25f}, {"warp", 0.25f}}),
+            preset("acid-hazard", "Acid Hazard Stripes",
+                   json{{"mode", "hazard_stripes"}, {"color_a", "#FFE600"},
+                        {"color_b", "#FF2E93"}, {"color_c", "#FFFFFF"},
+                        {"ink_color", "#0A0A0A"}, {"background", "#FFE600"},
+                        {"density", 16.0f}, {"speed", 0.40f}, {"angle", 45.0f},
+                        {"warp", 0.45f}}),
+            preset("city-bokeh", "Radial City Bokeh",
+                   json{{"mode", "radial_city_bokeh"}, {"color_a", "#1E5BFF"},
+                        {"color_b", "#FF2E93"}, {"color_c", "#66D9FF"},
+                        {"ink_color", "#0B1033"}, {"background", "#F4F0E8"},
+                        {"density", 14.0f}, {"speed", 0.35f}, {"warp", 0.45f}}),
+            preset("warped-pop", "Warped Pop Grid",
+                   json{{"mode", "warped_op_grid"}, {"color_a", "#2B6BFF"},
+                        {"color_b", "#FF2E93"}, {"color_c", "#C9FF3D"},
+                        {"ink_color", "#0A0A0C"}, {"background", "#0A0A0C"},
+                        {"density", 12.0f}, {"speed", 0.35f}, {"warp", 0.48f}}),
+        };
+        out.push_back(popPatternFam);
+
+        SourceFamily spiderPortal;
+        spiderPortal.id = "spider_verse_portal";
+        spiderPortal.name = "Spider-Verse Portal";
+        spiderPortal.section = "video";
+        spiderPortal.engine = "nodes";
+        spiderPortal.generator = "comic_ink";
+        spiderPortal.defaults = json{{"mode", "comic_ink"},
+                                     {"amount", 0.90f},
+                                     {"posterize", 4.0f},
+                                     {"ink", 0.80f},
+                                     {"edge_width", 1.6f},
+                                     {"halftone", 0.60f},
+                                     {"dot_size", 7.0f},
+                                     {"misregistration", 5.0f},
+                                     {"ink_color", "#08080A"},
+                                     {"rim_color", "#FF2E93"},
+                                     {"tint_a", "#120A2A"},
+                                     {"tint_b", "#FFE600"},
+                                     {"threshold", 0.20f}};
+        spiderPortal.presets = {
+            preset("spider-burst", "Spider-Verse Burst",
+                   json{{"ink", 0.85f}, {"halftone", 0.68f}, {"misregistration", 6.0f},
+                        {"rim_color", "#FF2E93"}, {"tint_b", "#FFE600"}}),
+            preset("neon-manga", "Neon Manga Portal",
+                   json{{"ink", 0.75f}, {"halftone", 0.48f}, {"misregistration", 4.0f},
+                        {"posterize", 5.0f}, {"rim_color", "#2B6BFF"},
+                        {"tint_b", "#C9FF3D"}}),
+        };
+        out.push_back(spiderPortal);
+
+        SourceFamily acidChrome;
+        acidChrome.id = "acid_chrome";
+        acidChrome.name = "Acid Chrome Alert";
+        acidChrome.section = "video";
+        acidChrome.engine = "nodes";
+        acidChrome.generator = "metaballs";
+        acidChrome.defaults = json{{"style", "chrome_splatter"},
+                                   {"blobs", 7.0f},
+                                   {"radius", 0.52f},
+                                   {"threshold", 0.50f},
+                                   {"spread", 0.58f},
+                                   {"pulse", 0.25f},
+                                   {"speed", 1.05f},
+                                   {"outline_only", false},
+                                   {"color_a", "#F4F4F4"},
+                                   {"color_b", "#0A0A0C"},
+                                   {"accent", "#FFE600"},
+                                   {"splat_color", "#FF2E93"},
+                                   {"backdrop_opacity", 0.0f}};
+        acidChrome.presets = {
+            preset("acid-alert", "Acid Chrome Alert",
+                   json{{"style", "chrome_splatter"}, {"color_a", "#F4F4F4"},
+                        {"color_b", "#0A0A0C"}, {"accent", "#FFE600"},
+                        {"splat_color", "#FF2E93"}, {"speed", 1.15f}}),
+            preset("hazard-splatter", "Hazard Ink Splatter",
+                   json{{"style", "ink_splatter"}, {"color_a", "#FF2E93"},
+                        {"color_b", "#0A0A0C"}, {"accent", "#FFE600"},
+                        {"splat_color", "#FFE600"}, {"blobs", 6.0f}, {"speed", 0.95f}}),
+        };
+        out.push_back(acidChrome);
+
         return out;
     }();
     return families;
@@ -903,6 +1022,121 @@ json familySettings(const SourceFamily& family, const std::string& presetId, dou
         if (const NodeTypeSpec* s = findNodeType(type)) n.params = defaultParams(*s);
         return n;
     };
+
+    if (family.id == "spider_verse_portal") {
+        const bool neon = presetId == "neon-manga";
+        NodeGraphNode pattern = makeNode(1, "pop_pattern", 40.0f, 60.0f);
+        pattern.params["mode"] = "comic_sunburst";
+        pattern.params["color_a"] = neon ? "#C9FF3D" : "#FFE600";
+        pattern.params["color_b"] = neon ? "#FF2E93" : "#FF1E3C";
+        pattern.params["color_c"] = "#2B6BFF";
+        pattern.params["ink_color"] = "#0A0A0C";
+        pattern.params["background"] = neon ? "#08081A" : "#0A0A0C";
+        pattern.params["density"] = neon ? 18.0f : 20.0f;
+        pattern.params["speed"] = neon ? 0.45f : 0.35f;
+        pattern.params["warp"] = neon ? 0.40f : 0.30f;
+        pattern.params["backdrop_opacity"] = 1.0f;
+
+        NodeGraphNode focal = makeNode(2, "lsystem", 40.0f, 340.0f);
+        focal.params["mode"] = "gielis_supershape";
+        focal.params["iterations"] = 5.0f;
+        focal.params["angle"] = neon ? 28.0f : 34.0f;
+        focal.params["growth"] = 0.92f;
+        focal.params["symmetry"] = neon ? 8.0f : 6.0f;
+        focal.params["speed"] = 0.85f;
+        focal.params["line_width"] = 3.0f;
+        focal.params["color"] = neon ? "#FFE600" : "#FFF4D6";
+        focal.params["tip_color"] = neon ? "#FF2E93" : "#2B6BFF";
+        focal.params["backdrop_opacity"] = 0.0f;
+
+        NodeGraphNode blend = makeNode(3, "blend", 360.0f, 180.0f);
+        blend.params["mode"] = "screen";
+        blend.params["opacity"] = 1.0f;
+
+        NodeGraphNode comic = makeNode(4, "comic_ink", 620.0f, 180.0f);
+        const json comicParams = familyPresetParams(family, presetId);
+        for (const auto& [key, value] : comicParams.items()) comic.params[key] = value;
+
+        NodeGraphNode out = makeNode(5, "output", 900.0f, 180.0f);
+
+        graph.nodes = {pattern, focal, blend, comic, out};
+        graph.cables = {
+            NodeGraphCable{1, "out", 3, "a"},
+            NodeGraphCable{2, "out", 3, "b"},
+            NodeGraphCable{3, "out", 4, "in"},
+            NodeGraphCable{4, "out", 5, "in"},
+        };
+        graph.setExposed(1, "mode", true);
+        graph.setExposed(1, "density", true);
+        graph.setExposed(2, "symmetry", true);
+        graph.setExposed(4, "ink", true);
+        graph.setExposed(4, "halftone", true);
+        graph.setExposed(4, "misregistration", true);
+        return json{{"graph", graph.toJson()},
+                    {"width", width},
+                    {"height", height},
+                    {"bpm", bpm},
+                    {"speed_percent", 100}};
+    }
+
+    if (family.id == "acid_chrome") {
+        const bool splatter = presetId == "hazard-splatter";
+        NodeGraphNode pattern = makeNode(1, "pop_pattern", 40.0f, 60.0f);
+        pattern.params["mode"] = "hazard_stripes";
+        pattern.params["color_a"] = "#FFE600";
+        pattern.params["color_b"] = splatter ? "#FFE600" : "#FF2E93";
+        pattern.params["color_c"] = "#FFFFFF";
+        pattern.params["ink_color"] = "#0A0A0A";
+        pattern.params["background"] = "#FFE600";
+        pattern.params["density"] = 16.0f;
+        pattern.params["speed"] = 0.45f;
+        pattern.params["angle"] = 45.0f;
+        pattern.params["warp"] = 0.48f;
+        pattern.params["backdrop_opacity"] = 1.0f;
+
+        NodeGraphNode blobs = makeNode(2, "metaballs", 40.0f, 340.0f);
+        const json mbParams = familyPresetParams(family, presetId);
+        for (const auto& [key, value] : mbParams.items()) blobs.params[key] = value;
+        blobs.params["backdrop_opacity"] = 0.0f;
+
+        NodeGraphNode blend = makeNode(3, "blend", 400.0f, 180.0f);
+        blend.params["mode"] = "normal";
+        blend.params["opacity"] = 1.0f;
+
+        NodeGraphNode comic = makeNode(4, "comic_ink", 660.0f, 180.0f);
+        comic.params["mode"] = "comic_ink";
+        comic.params["amount"] = 0.86f;
+        comic.params["posterize"] = 5.0f;
+        comic.params["ink"] = splatter ? 0.48f : 0.58f;
+        comic.params["edge_width"] = 1.6f;
+        comic.params["halftone"] = splatter ? 0.55f : 0.40f;
+        comic.params["dot_size"] = 8.0f;
+        comic.params["misregistration"] = splatter ? 3.0f : 4.0f;
+        comic.params["ink_color"] = "#070707";
+        comic.params["rim_color"] = splatter ? "#FF2E93" : "#FFE600";
+        comic.params["tint_a"] = "#0A0A0A";
+        comic.params["tint_b"] = "#FFE600";
+        comic.params["threshold"] = 0.24f;
+
+        NodeGraphNode out = makeNode(5, "output", 940.0f, 180.0f);
+        graph.nodes = {pattern, blobs, blend, comic, out};
+        graph.cables = {
+            NodeGraphCable{1, "out", 3, "a"},
+            NodeGraphCable{2, "out", 3, "b"},
+            NodeGraphCable{3, "out", 4, "in"},
+            NodeGraphCable{4, "out", 5, "in"},
+        };
+        graph.setExposed(1, "angle", true);
+        graph.setExposed(2, "style", true);
+        graph.setExposed(2, "speed", true);
+        graph.setExposed(4, "halftone", true);
+        graph.setExposed(4, "misregistration", true);
+        return json{{"graph", graph.toJson()},
+                    {"width", width},
+                    {"height", height},
+                    {"bpm", bpm},
+                    {"speed_percent", 100}};
+    }
 
     if (family.id == "euclidean_gamelan") {
         // Euclidean Sequencer -> Chorder (Gamelan Kempyung) -> Metallic Resonator -> Freeverb -> Audio Out

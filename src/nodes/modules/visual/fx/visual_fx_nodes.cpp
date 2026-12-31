@@ -165,6 +165,26 @@ void registerVisualFxNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("blue", "Shadow B", 0.0f, 1.0f, 0.0f)}));
 
     out.push_back(visualNode(
+        "comic_ink", "Comic Ink & Halftone",
+        {{"in", NodePortType::Texture},
+         {"amount", NodePortType::Float}},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Print Style",
+                     {"comic_ink", "ben_day_only", "acid_posterize"}, "comic_ink"),
+         floatParam("amount", "Amount", 0.0f, 1.0f, 0.85f),
+         floatParam("posterize", "Posterize Levels", 2.0f, 8.0f, 4.0f),
+         floatParam("ink", "Ink Outline", 0.0f, 1.0f, 0.75f),
+         floatParam("edge_width", "Edge Width", 0.5f, 6.0f, 1.5f),
+         floatParam("halftone", "Ben-Day Dots", 0.0f, 1.0f, 0.55f),
+         floatParam("dot_size", "Dot Spacing", 3.0f, 24.0f, 7.0f),
+         floatParam("misregistration", "RGB Offset", 0.0f, 20.0f, 4.0f),
+         colorParam("ink_color", "Ink Color", "#08080A"),
+         colorParam("rim_color", "Neon Rim", "#FF2E93"),
+         colorParam("tint_a", "Shadow Tint", "#120A2A"),
+         colorParam("tint_b", "Highlight Tint", "#FFE600"),
+         floatParam("threshold", "Ink Threshold", 0.05f, 0.6f, 0.22f)}));
+
+    out.push_back(visualNode(
         "switcher", "Beat Switcher / 4-Layer Stack",
         {{"in1", NodePortType::Texture},
          {"in2", NodePortType::Texture},

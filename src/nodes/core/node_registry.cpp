@@ -41,7 +41,7 @@ void finalizeCategories(std::vector<NodeTypeSpec>& out) {
     assignCategory(out, NodeCategory::VisualEffect,
                    {"transform", "animation_transform", "blend", "bright_contrast", "colorize",
                     "fx_glitch", "trails", "kaleidoscope", "cloner", "audio_displace",
-                    "color_map", "drop_shadow", "switcher"});
+                    "color_map", "drop_shadow", "switcher", "comic_ink"});
     assignCategory(out, NodeCategory::Visual3D,
                    {"mesh_primitive", "gltf_mesh", "material3d", "geo3d", "geo_instancer3d",
                     "camera3d", "light3d", "render3d", "voxelize", "voxel_points",

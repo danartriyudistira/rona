@@ -647,6 +647,29 @@ Keduanya dirancang lebih padat daripada House pada setting Density/Variation yan
 Untuk nuansa tangga nada, pilih **Pelog/Slendro** di dropdown Scale untuk Bali, atau
 **Phrygian/Harmonic Minor** untuk Arabic.
 
+## Node Editor Visual — Batch 1: Pop-Art, Comic Ink & Acid Chrome
+
+Node dan preset visual maximalist (referensi graphic-design pop/street/comic):
+
+- **`Pop Pattern` (`pop_pattern`)** — generator pola penuh vektor tajam:
+  - `comic_sunburst` — ledakan sinar radial dengan warna CMYK/neon + ben-day dot halo dan bintang portal di tengah.
+  - `seigaiha_waves` — gelombang sisik Jepang berlapis dengan cincin konsentris dan scroll animasi.
+  - `hazard_stripes` — pita bahaya diagonal kuning-hitam + zona halftone magenta/cyan + pecahan panah komik.
+  - `radial_city_bokeh` — perspektif kota/baji melingkar + portal inti + lingkaran bokeh warna-warni.
+  - `warped_op_grid` — grid kotak melengkung organik dengan polkadot/eye glyph dan outline tinta.
+  - Parameter: `color_a/color_b/color_c`, `ink_color`, `background`, `density`, `speed`, `angle`, `warp`, `seed`, `backdrop_opacity`.
+- **`Comic Ink & Halftone` (`comic_ink`)** — FX print-processor untuk input texture apa pun (termasuk `render3d`, video, `pop_pattern`, `metaballs`):
+  - Posterize warna (`posterize`), ben-day halftone dots (`halftone`, `dot_size`), Sobel ink outline (`ink`, `edge_width`, `threshold`), RGB misregistration (`misregistration`), neon rim (`rim_color`), ink (`ink_color`), tint shadow/highlight (`tint_a`, `tint_b`).
+  - Mode: `comic_ink`, `ben_day_only`, `acid_posterize`.
+- **`Metaballs / Liquid Blobs`** mendapat `style`: `classic`, `liquid_chrome` (refleksi logam keras hitam/silver/kuning), `ink_splatter` (blob tinta + tetesan satelit), `chrome_splatter` (chrome + cipratan warna). Parameter tambahan: `accent`, `splat_color`.
+
+Source Family / preset siap pakai di panel Sources:
+- **Pop Patterns** (`pop_pattern`): Spider-Verse Sunburst, Seigaiha Ink Waves, Acid Hazard Stripes, Radial City Bokeh, Warped Pop Grid.
+- **Spider-Verse Portal** (`spider_verse_portal`): komposit `pop_pattern comic_sunburst → lsystem gielis_supershape → blend screen → comic_ink` (preset `spider-burst`, `neon-manga`).
+- **Acid Chrome Alert** (`acid_chrome`): komposit `pop_pattern hazard_stripes → blend dengan metaballs chrome/splatter → comic_ink` (preset `acid-alert`, `hazard-splatter`).
+
+Batch 2 (berikutnya): `sticker_cutout`, `collage_patchwork`, `diagram_hud`, dan preset Mural/Sticker Patchwork + Cosmic Astrolabe.
+
 ## MIDI Clip Editor: Scale Arabic, Persian Dastgah & Indian Raga
 
 Dropdown **Scale** di MIDI Clip Editor (dan generator Bass/Pad/Melody/Drum) memuat

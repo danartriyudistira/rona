@@ -2303,6 +2303,101 @@ TEST_CASE("source families describe valid, unique node generators") {
     }
 }
 
+TEST_CASE("Pop-art batch 1 nodes, presets and composite graphs are wired correctly") {
+    const NodeTypeSpec* pop = findNodeType("pop_pattern");
+    REQUIRE(pop != nullptr);
+    CHECK(pop->category == NodeCategory::VisualSource);
+    CHECK_FALSE(pop->hidden);
+    REQUIRE_FALSE(pop->outputs.empty());
+    CHECK(pop->outputs.front().type == NodePortType::Texture);
+    bool hasComicSunburst = false;
+    for (const NodeParamSpec& p : pop->params) {
+        if (p.key == "mode") {
+            for (const std::string& c : p.choices) {
+                if (c == "comic_sunburst") hasComicSunburst = true;
+                CHECK((c == "comic_sunburst" || c == "seigaiha_waves" ||
+                       c == "hazard_stripes" || c == "radial_city_bokeh" ||
+                       c == "warped_op_grid"));
+            }
+        }
+    }
+    CHECK(hasComicSunburst);
+
+    const NodeTypeSpec* ink = findNodeType("comic_ink");
+    REQUIRE(ink != nullptr);
+    CHECK(ink->category == NodeCategory::VisualEffect);
+    CHECK_FALSE(ink->hidden);
+    bool hasInPort = false;
+    for (const NodePortSpec& p : ink->inputs)
+        if (p.name == "in" && p.type == NodePortType::Texture) hasInPort = true;
+    CHECK(hasInPort);
+
+    const NodeTypeSpec* mb = findNodeType("metaballs");
+    REQUIRE(mb != nullptr);
+    bool hasStyle = false;
+    for (const NodeParamSpec& p : mb->params)
+        if (p.key == "style") {
+            hasStyle = true;
+            CHECK(p.choices.size() == 4);
+        }
+    CHECK(hasStyle);
+
+    const SourceFamily* popFam = findSourceFamily("pop_pattern");
+    REQUIRE(popFam != nullptr);
+    CHECK(popFam->generator == "pop_pattern");
+    REQUIRE(popFam->presets.size() >= 5);
+    for (const SourceFamilyPreset& p : popFam->presets) {
+        const json settings = familySettings(*popFam, p.id, 120.0, 1280, 720);
+        const NodeGraph g = NodeGraph::fromJson(settings["graph"]);
+        CompiledGraph compiled;
+        std::string err;
+        REQUIRE(compileNodeGraph(g, compiled, &err));
+        CHECK(err.empty());
+    }
+
+    const SourceFamily* spider = findSourceFamily("spider_verse_portal");
+    REQUIRE(spider != nullptr);
+    REQUIRE(spider->presets.size() >= 2);
+    for (const SourceFamilyPreset& p : spider->presets) {
+        const json settings = familySettings(*spider, p.id, 120.0, 1280, 720);
+        const NodeGraph g = NodeGraph::fromJson(settings["graph"]);
+        bool hasPop = false, hasInk = false;
+        for (const NodeGraphNode& n : g.nodes) {
+            if (n.type == "pop_pattern") hasPop = true;
+            if (n.type == "comic_ink") hasInk = true;
+        }
+        CHECK(hasPop);
+        CHECK(hasInk);
+        CompiledGraph compiled;
+        std::string err;
+        REQUIRE(compileNodeGraph(g, compiled, &err));
+        CHECK(err.empty());
+        CHECK_FALSE(nodeGraphIsStatic(g));
+    }
+
+    const SourceFamily* acid = findSourceFamily("acid_chrome");
+    REQUIRE(acid != nullptr);
+    REQUIRE(acid->presets.size() >= 2);
+    for (const SourceFamilyPreset& p : acid->presets) {
+        const json settings = familySettings(*acid, p.id, 120.0, 1280, 720);
+        const NodeGraph g = NodeGraph::fromJson(settings["graph"]);
+        bool hasHazard = false, hasBlobs = false;
+        for (const NodeGraphNode& n : g.nodes) {
+            if (n.type == "pop_pattern" &&
+                n.params.value("mode", std::string()) == "hazard_stripes")
+                hasHazard = true;
+            if (n.type == "metaballs") hasBlobs = true;
+        }
+        CHECK(hasHazard);
+        CHECK(hasBlobs);
+        CompiledGraph compiled;
+        std::string err;
+        REQUIRE(compileNodeGraph(g, compiled, &err));
+        CHECK(err.empty());
+        CHECK_FALSE(nodeGraphIsStatic(g));
+    }
+}
+
 TEST_CASE("source family settings build a wired generator graph") {
     const SourceFamily* lines = findSourceFamily("lines");
     REQUIRE(lines != nullptr);
@@ -3136,8 +3231,8 @@ TEST_CASE("node types are grouped by category with unique ids") {
     REQUIRE(categories.size() == 7);
     // 26 built-in visual sources minus 6 hidden heavy nodes and 3 legacy fill nodes
     // (solid/gradient/checker unified into the visible color_field module).
-    REQUIRE(visualSources == 19);
-    REQUIRE(visualEffects == 13);
+    REQUIRE(visualSources == 20); // + pop_pattern pop-art generator
+    REQUIRE(visualEffects == 14); // + comic_ink print processor
     REQUIRE(visual3D == 14); // + 6 generative geometry modules (voxelize..mesh_ao)
     REQUIRE(audioInstruments == 12);
     REQUIRE(audioEffects == 8);

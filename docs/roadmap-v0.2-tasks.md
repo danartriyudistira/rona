@@ -1146,3 +1146,15 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   dengan 2 perubahan akor/bar, dan drum padat. Label tool `Random Drum Groove` kini
   menghitung jumlah genre dinamis. Test scale/mode baru + genre ditambahkan. Suite
   **26883 assertions / 281 test cases** lulus.
+
+- **Visual Batch 1: Pop-Art, Comic Ink & Acid Chrome (31 Des, di atas 0.2.11):** node
+  `pop_pattern` (mode `comic_sunburst`, `seigaiha_waves`, `hazard_stripes`,
+  `radial_city_bokeh`, `warped_op_grid`), FX `comic_ink` (posterize + ben-day halftone +
+  Sobel ink outline + RGB misregistration, mode `comic_ink`/`ben_day_only`/
+  `acid_posterize`), upgrade `metaballs` dengan `style` (`classic`, `liquid_chrome`,
+  `ink_splatter`, `chrome_splatter`) + `accent`/`splat_color` + droplet satelit.
+  Source Family/preset baru: `pop_pattern` (5 preset), `spider_verse_portal`
+  (`spider-burst`, `neon-manga`), `acid_chrome` (`acid-alert`, `hazard-splatter`), plus
+  preset metaballs `liquid-chrome`/`ink-splatter`. Test node/preset/graf komposit
+  ditambahkan; suite **27064 assertions / 282 test cases** lulus. Batch 2 menyusul
+  (`sticker_cutout`, `collage_patchwork`, `diagram_hud`).

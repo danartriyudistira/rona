@@ -1312,6 +1312,500 @@ float averageSpectrumBandDb(const std::array<float, media::SpectrumTap::kBandCou
                                          -120.0, 0.0));
 }
 
+// --- Pop-art / comic visual generators + print-processor (Batch 1) ---------------------
+struct PopPatternStyle {
+    QString mode;
+    QColor colorA;
+    QColor colorB;
+    QColor colorC;
+    QColor ink;
+    QColor background;
+    double density = 18.0;
+    double speed = 0.25;
+    double angle = 0.0;
+    double warp = 0.35;
+    double seed = 7.0;
+    double backdrop = 1.0;
+};
+
+double popHash01(uint32_t h) {
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return static_cast<double>(h & 0xFFFFFFu) / 16777215.0;
+}
+
+void paintPopPattern(QPainter& painter, int width, int height, double time,
+                     const PopPatternStyle& s) {
+    if (width <= 0 || height <= 0) return;
+    const double w = static_cast<double>(width);
+    const double h = static_cast<double>(height);
+    const double minDim = std::min(w, h);
+    const double t = time * s.speed;
+    const double angleRad = s.angle * 3.14159265358979 / 180.0;
+    const double tau = 6.28318530717958;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QColor bg = s.background;
+    bg.setAlphaF(bg.alphaF() * std::clamp(s.backdrop, 0.0, 1.0));
+    if (bg.alphaF() > 0.001) painter.fillRect(QRectF(0, 0, w, h), bg);
+
+    if (s.mode == QStringLiteral("seigaiha_waves")) {
+        const double cols = std::clamp(std::round(s.density), 4.0, 36.0);
+        const double cell = w / cols;
+        const double rowStep = cell * 0.5;
+        const double scroll = std::fmod(t * cell * 0.75, cell * 2.0);
+        const int rows = static_cast<int>(std::ceil((h + cell * 4.0) / rowStep)) + 2;
+        const int colStart = -2;
+        const int colEnd = static_cast<int>(std::ceil(w / cell)) + 2;
+        for (int row = -3; row < rows; ++row) {
+            const double y = row * rowStep + scroll;
+            const double drift =
+                ((row & 1) ? cell * 0.5 : 0.0) +
+                std::sin(t * 0.6 + row * 0.73 + s.seed) * s.warp * cell * 0.16;
+            for (int col = colStart; col <= colEnd; ++col) {
+                const double cx = col * cell + drift + cell * 0.5;
+                const double cy = y;
+                const QColor base = ((row & 1) == 0) ? s.colorA : s.colorB;
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(base);
+                painter.drawEllipse(QPointF(cx, cy), cell * 0.64, cell * 0.64);
+                for (int k = 0; k < 4; ++k) {
+                    const double rr = cell * (0.57 - k * 0.125);
+                    const QColor arcColor =
+                        (k == 0) ? s.ink : ((k & 1) ? s.colorC : s.background.lighter(150));
+                    QPen pen(arcColor, std::max(1.0, cell * (k == 0 ? 0.040 : 0.055)));
+                    painter.setPen(pen);
+                    painter.setBrush(Qt::NoBrush);
+                    painter.drawArc(QRectF(cx - rr, cy - rr, 2.0 * rr, 2.0 * rr), 0, 180 * 16);
+                }
+            }
+        }
+    } else if (s.mode == QStringLiteral("hazard_stripes")) {
+        const double stripeW = std::max(14.0, minDim / std::max(4.0, s.density * 0.55));
+        const double span = std::hypot(w, h) * 1.25;
+        const double scroll = std::fmod(t * stripeW * 1.6, stripeW * 2.0);
+        painter.save();
+        painter.translate(w * 0.5, h * 0.5);
+        painter.rotate(s.angle + t * 10.0);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(s.ink);
+        for (double x = -span - scroll; x < span; x += stripeW * 2.0) {
+            painter.drawRect(QRectF(x, -span, stripeW, span * 2.0));
+        }
+        painter.restore();
+
+        // Offset magenta/blue halftone splat zones + hard comic shards.
+        const double spacing = std::max(6.0, minDim / 44.0);
+        const QPointF splat(w * (0.68 + 0.05 * std::sin(t * 0.8 + s.seed)),
+                            h * (0.34 + 0.05 * std::cos(t * 0.6 + s.seed * 0.7)));
+        const double splatR = minDim * (0.22 + 0.08 * s.warp);
+        QPainterPath dotsA;
+        QPainterPath dotsB;
+        const QPointF splat2(w * 0.24, h * 0.76);
+        for (double y = spacing * 0.5; y < h; y += spacing) {
+            const double rowOff = (static_cast<int>(std::round(y / spacing)) & 1) ? spacing * 0.5 : 0.0;
+            for (double x = spacing * 0.5; x < w + spacing; x += spacing) {
+                const QPointF p(x + rowOff, y);
+                const double d1 = std::hypot(p.x() - splat.x(), p.y() - splat.y()) / splatR;
+                if (d1 < 1.0) {
+                    const double rr = spacing * (0.20 + 0.26 * s.warp) * (0.55 + 0.45 * (1.0 - d1));
+                    if (rr > 0.4) dotsA.addEllipse(p, rr, rr);
+                }
+                const double d2 = std::hypot(p.x() - splat2.x(), p.y() - splat2.y()) /
+                                  (minDim * 0.18);
+                if (d2 < 1.0) {
+                    const double rr = spacing * 0.18 * (0.5 + 0.5 * (1.0 - d2));
+                    if (rr > 0.4) dotsB.addEllipse(p, rr, rr);
+                }
+            }
+        }
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(s.colorB);
+        painter.drawPath(dotsA);
+        painter.setBrush(s.colorC);
+        painter.drawPath(dotsB);
+
+        auto shard = [&](double ux, double uy, double su, double sv) {
+            const QPointF c(ux * w, uy * h);
+            const double pulse = 0.9 + 0.1 * std::sin(t * 2.4 + ux * 9.0);
+            QPainterPath p;
+            p.moveTo(c.x(), c.y() - sv * h * 0.5 * pulse);
+            p.lineTo(c.x() + su * w * 0.5, c.y());
+            p.lineTo(c.x(), c.y() + sv * h * 0.5 * pulse);
+            p.closeSubpath();
+            return p;
+        };
+        painter.setBrush(s.ink);
+        const double shift = std::sin(t * 1.4) * minDim * 0.02;
+        painter.drawPath(shard(0.86 + shift / w, 0.16, 0.12, 0.26));
+        painter.drawPath(shard(0.10, 0.92, 0.10, 0.22));
+        painter.setBrush(s.colorC);
+        painter.drawPath(shard(0.90, 0.72, 0.08, 0.20));
+        painter.setBrush(QColor(255, 255, 255, 235));
+        painter.drawPath(shard(0.72, 0.20, 0.16, 0.05));
+        painter.drawPath(shard(0.18, 0.30, 0.20, 0.045));
+    } else if (s.mode == QStringLiteral("radial_city_bokeh")) {
+        const QPointF center(w * 0.5, h * 0.53);
+        const double breathe = 1.0 + 0.025 * std::sin(t * 2.2);
+        const int towers = std::clamp(static_cast<int>(std::lround(s.density)), 6, 24);
+        const double rot = angleRad + t * 0.12;
+        const QColor palette[4] = {s.colorA, s.colorB, s.colorC, s.ink};
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int i = 0; i < towers; ++i) {
+                if ((i & 1) != pass) continue;
+                const double a = rot + tau * static_cast<double>(i) / towers;
+                const double ca = std::cos(a), sa = std::sin(a);
+                const bool big = (i & 1) == 0;
+                const double inner = minDim * (pass == 0 ? 0.10 : 0.08) * breathe;
+                const double outer = minDim * (0.36 + (big ? 0.10 : 0.02)) * breathe;
+                const double halfW = minDim * (big ? 0.060 : 0.040) * (0.85 + 0.25 * popHash01(i * 131u + 7u));
+                auto pt = [&](double r, double side) {
+                    return QPointF(center.x() + ca * r - sa * side, center.y() + sa * r + ca * side);
+                };
+                QPainterPath tower;
+                tower.moveTo(pt(inner, halfW));
+                tower.lineTo(pt(outer, halfW * 0.72));
+                tower.lineTo(pt(outer, -halfW * 0.72));
+                tower.lineTo(pt(inner, -halfW));
+                tower.closeSubpath();
+                painter.setBrush(palette[(i + pass * 2) % 4]);
+                QPen outline(s.ink, std::max(1.5, minDim * 0.007));
+                outline.setJoinStyle(Qt::MiterJoin);
+                painter.setPen(outline);
+                painter.drawPath(tower);
+                // bright spine / window stripes
+                painter.setPen(QPen(QColor(255, 255, 255, 180), std::max(1.0, minDim * 0.003)));
+                painter.drawLine(pt(inner + (outer - inner) * 0.18, 0.0),
+                                 pt(inner + (outer - inner) * 0.88, 0.0));
+            }
+        }
+        // Central portal diamond/figure.
+        QPainterPath portal;
+        const double pr = minDim * 0.16 * breathe;
+        for (int k = 0; k < 4; ++k) {
+            const double a = rot * 1.7 + k * tau / 4.0;
+            const QPointF p(center.x() + std::cos(a) * pr, center.y() + std::sin(a) * pr);
+            if (k == 0) portal.moveTo(p); else portal.lineTo(p);
+        }
+        portal.closeSubpath();
+        painter.setBrush(s.ink);
+        painter.setPen(QPen(s.colorC, std::max(2.0, minDim * 0.010)));
+        painter.drawPath(portal);
+        QPainterPath innerPortal;
+        for (int k = 0; k < 4; ++k) {
+            const double a = -rot * 1.3 + k * tau / 4.0;
+            const QPointF p(center.x() + std::cos(a) * pr * 0.55,
+                            center.y() + std::sin(a) * pr * 0.55);
+            if (k == 0) innerPortal.moveTo(p); else innerPortal.lineTo(p);
+        }
+        innerPortal.closeSubpath();
+        painter.setBrush(s.colorB);
+        painter.setPen(QPen(s.ink, std::max(1.5, minDim * 0.007)));
+        painter.drawPath(innerPortal);
+
+        // Scattered bokeh/confetti discs (deterministic, slowly drifting).
+        const int bubbleCount = 86;
+        for (int i = 0; i < bubbleCount; ++i) {
+            const uint32_t seed = static_cast<uint32_t>(i * 977 + s.seed * 31.0);
+            const double h1 = popHash01(seed + 1u);
+            const double h2 = popHash01(seed + 2u);
+            const double h3 = popHash01(seed + 3u);
+            const double ang = tau * h1 + t * (0.12 + h3 * 0.25);
+            const double rad =
+                minDim * (0.10 + 0.42 * (0.35 + 0.65 * std::fmod(h2 + std::fabs(std::sin(t * 0.4 + i)) * 0.15, 1.0)));
+            const QPointF p(center.x() + std::cos(ang) * rad,
+                            center.y() + std::sin(ang) * rad * 0.86);
+            const double rr = minDim * (0.006 + 0.024 * h3 * h3);
+            const QColor c = palette[(i + 1) % 4];
+            painter.setPen(i % 3 == 0 ? QPen(s.ink, std::max(1.2, minDim * 0.004)) : Qt::NoPen);
+            painter.setBrush(c);
+            painter.drawEllipse(p, rr, rr);
+        }
+    } else if (s.mode == QStringLiteral("warped_op_grid")) {
+        const int cols = std::clamp(static_cast<int>(std::lround(s.density)), 4, 26);
+        const int rows = std::max(4, static_cast<int>(std::lround(cols * h / std::max(1.0, w))));
+        const double cw = w / cols;
+        const double ch = h / rows;
+        const double tphase = t * 1.7;
+        auto warpPoint = [&](double u, double v) {
+            const double baseX = u * cw;
+            const double baseY = v * ch;
+            const double wx =
+                std::sin(v / rows * tau * 1.6 + tphase + s.seed) * s.warp * cw * 0.48 +
+                std::sin((u + v) * 0.7 + tphase * 0.6) * s.warp * cw * 0.14;
+            const double wy =
+                std::cos(u / cols * tau * 1.35 - tphase * 0.8 + s.seed) * s.warp * ch * 0.42 +
+                std::sin((u - v) * 0.6 - tphase * 0.4) * s.warp * ch * 0.14;
+            return QPointF(baseX + wx, baseY + wy);
+        };
+        for (int r = -1; r <= rows; ++r) {
+            for (int c = -1; c <= cols; ++c) {
+                QPainterPath cellPath;
+                cellPath.moveTo(warpPoint(c, r));
+                cellPath.lineTo(warpPoint(c + 1, r));
+                cellPath.lineTo(warpPoint(c + 1, r + 1));
+                cellPath.lineTo(warpPoint(c, r + 1));
+                cellPath.closeSubpath();
+                const int pick = ((c + r) % 5 + 5) % 5;
+                QColor fill = s.colorA;
+                if (pick == 1) fill = s.colorB;
+                else if (pick == 2) fill = s.colorC;
+                else if (pick == 3) fill = s.ink;
+                else if (pick == 4) fill = s.background.lighter(145);
+                painter.setPen(QPen(s.ink, std::max(1.4, minDim * 0.0055)));
+                painter.setBrush(fill);
+                painter.drawPath(cellPath);
+
+                // Dense polka/eye glyphs in alternating cells.
+                if (pick == 0 || pick == 2 || (pick == 4 && ((c / 2 + r / 2) & 1) == 0)) {
+                    const QPointF ctr(
+                        (warpPoint(c, r).x() + warpPoint(c + 1, r + 1).x()) * 0.5,
+                        (warpPoint(c, r).y() + warpPoint(c + 1, r + 1).y()) * 0.5);
+                    const double rr = std::min(cw, ch) * (0.17 + 0.05 * std::sin(t * 2.0 + c + r));
+                    painter.setPen(QPen(s.ink, std::max(1.2, minDim * 0.004)));
+                    painter.setBrush(pick == 0 ? s.ink : (pick == 2 ? s.colorB : s.colorA));
+                    painter.drawEllipse(ctr, rr, rr);
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(pick == 0 ? s.colorC : s.background);
+                    painter.drawEllipse(ctr, rr * 0.42, rr * 0.42);
+                }
+            }
+        }
+    } else {
+        // comic_sunburst
+        const QPointF center(
+            w * 0.5 + std::sin(t * 0.9 + s.seed) * w * 0.035,
+            h * 0.48 + std::cos(t * 0.7 + s.seed) * h * 0.035);
+        const int rays = std::clamp(static_cast<int>(std::lround(s.density)), 4, 48);
+        const double maxR = std::hypot(w, h) * 1.25;
+        const double rot = angleRad + t * 0.30;
+        const QColor rayColors[4] = {s.colorB, s.colorA, s.colorC, s.ink};
+        for (int i = 0; i < rays; ++i) {
+            const double a0 = rot + tau * i / rays;
+            const double wFrac = 0.62 + 0.24 * std::sin(i * 2.3 + s.seed + std::sin(t * 0.4 + i));
+            const double a1 = a0 + (tau / rays) * std::clamp(wFrac, 0.40, 0.96);
+            QPainterPath wedge;
+            wedge.moveTo(center);
+            wedge.lineTo(center.x() + std::cos(a0) * maxR, center.y() + std::sin(a0) * maxR);
+            wedge.lineTo(center.x() + std::cos(a1) * maxR, center.y() + std::sin(a1) * maxR);
+            wedge.closeSubpath();
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(rayColors[(i + static_cast<int>(s.seed)) & 3]);
+            painter.drawPath(wedge);
+        }
+        // Ben-Day dot halo around the burst center.
+        const double spacing = std::max(8.0, minDim / 46.0);
+        QPainterPath dots;
+        for (double y = -spacing; y < h + spacing; y += spacing) {
+            const double rowOff = (static_cast<int>(std::round(y / spacing)) & 1) ? spacing * 0.5 : 0.0;
+            for (double x = -spacing; x < w + spacing; x += spacing) {
+                const QPointF p(x + rowOff, y);
+                const double d = std::hypot(p.x() - center.x(), p.y() - center.y()) / minDim;
+                if (d < 0.15 || d > 0.45) continue;
+                const double band = std::fmod(d * 22.0 - t * 1.6 + s.seed, 2.0);
+                if (band > 1.12) continue;
+                const double rr = spacing * (0.16 + 0.10 * std::sin(d * 38.0 - t * 2.0));
+                if (rr > 0.4) dots.addEllipse(p, rr, rr);
+            }
+        }
+        QColor dotColor = s.ink;
+        dotColor.setAlphaF(0.55);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(dotColor);
+        painter.drawPath(dots);
+
+        // Sharp central comic star / portal.
+        const int starPoints = std::clamp(8 + static_cast<int>(std::lround(s.density * 0.25)), 8, 16);
+        const double outerR = minDim * (0.19 + 0.02 * std::sin(t * 2.1)) * (0.85 + 0.3 * s.warp);
+        const double innerR = outerR * 0.48;
+        QPainterPath star;
+        for (int i = 0; i < starPoints * 2; ++i) {
+            const double a = rot * 1.4 + i * tau / (starPoints * 2);
+            const double r = (i & 1) ? innerR : outerR;
+            const QPointF p(center.x() + std::cos(a) * r, center.y() + std::sin(a) * r);
+            if (i == 0) star.moveTo(p); else star.lineTo(p);
+        }
+        star.closeSubpath();
+        painter.setBrush(s.colorC);
+        painter.setPen(QPen(s.ink, std::max(2.0, minDim * 0.009)));
+        painter.drawPath(star);
+        painter.setBrush(s.ink);
+        painter.setPen(QPen(QColor(255, 255, 255, 220), std::max(1.0, minDim * 0.004)));
+        const double innerStar = innerR * 0.55;
+        painter.drawEllipse(center, innerStar, innerStar);
+    }
+    painter.restore();
+}
+
+void renderComicInkNode(const QImage& src, QImage& output, QImage& scratch, int width,
+                        int height, const QString& mode, double amount, int levels,
+                        double inkAmount, double edgeWidth, double halftone, double dotSize,
+                        int misreg, const QColor& inkColor, const QColor& rimColor,
+                        const QColor& tintA, const QColor& tintB, double threshold) {
+    if (output.format() != QImage::Format_ARGB32_Premultiplied ||
+        output.width() != width || output.height() != height)
+        output = QImage(width, height, QImage::Format_ARGB32_Premultiplied);
+    if (scratch.format() != QImage::Format_ARGB32 || scratch.width() != width ||
+        scratch.height() != height)
+        scratch = QImage(width, height, QImage::Format_ARGB32);
+    if (src.isNull() || src.width() <= 0 || src.height() <= 0 || amount <= 0.001) {
+        output.fill(Qt::transparent);
+        return;
+    }
+    const bool benDay = mode == QStringLiteral("ben_day_only");
+    const bool acid = mode == QStringLiteral("acid_posterize");
+    const double edgeMul = benDay ? 0.18 : (acid ? 0.55 : 1.0);
+    const double dotMul = benDay ? 1.25 : (acid ? 0.25 : 1.0);
+    const int qLevels = std::clamp(levels, 2, 8);
+    const double dotSpacing = std::max(3.0, dotSize);
+    const double ca = std::cos(0.6108652382); // 35 degrees
+    const double sa = std::sin(0.6108652382);
+    const double ht = std::clamp(halftone * dotMul, 0.0, 1.0);
+    const double globalAmount = std::clamp(amount, 0.0, 1.0);
+    const double colorAmt = acid ? 1.0 : globalAmount;
+    const int inkR = inkColor.red(), inkG = inkColor.green(), inkB = inkColor.blue();
+    const int rimR = rimColor.red(), rimG = rimColor.green(), rimB = rimColor.blue();
+    const int tintAR = tintA.red(), tintAG = tintA.green(), tintAB = tintA.blue();
+    const int tintBR = tintB.red(), tintBG = tintB.green(), tintBB = tintB.blue();
+    auto posterize = [&](int c) {
+        const int idx = std::clamp((c * qLevels) / 256, 0, qLevels - 1);
+        return (idx * 255) / (qLevels - 1);
+    };
+
+    // Pass 1: posterize + Ben-Day halftone into straight-ARGB scratch.
+    for (int y = 0; y < height; ++y) {
+        const QRgb* inScan = reinterpret_cast<const QRgb*>(
+            src.constScanLine(std::min(y, src.height() - 1)));
+        QRgb* midScan = reinterpret_cast<QRgb*>(scratch.scanLine(y));
+        for (int x = 0; x < width; ++x) {
+            const QRgb px = inScan[std::min(x, src.width() - 1)];
+            const int a = qAlpha(px);
+            if (a == 0) {
+                midScan[x] = 0;
+                continue;
+            }
+            const int pr = (a == 255) ? qRed(px) : (qRed(px) * 255) / a;
+            const int pg = (a == 255) ? qGreen(px) : (qGreen(px) * 255) / a;
+            const int pb = (a == 255) ? qBlue(px) : (qBlue(px) * 255) / a;
+            const double luma = (77 * pr + 150 * pg + 29 * pb) / (255.0 * 256.0);
+            int nr = posterize(pr);
+            int ng = posterize(pg);
+            int nb = posterize(pb);
+            if (acid) {
+                // Acid posterize: push saturated midtones toward ink/yellow contrast.
+                const double boost = 1.45;
+                nr = std::clamp(static_cast<int>(128.0 + (nr - 128.0) * boost), 0, 255);
+                ng = std::clamp(static_cast<int>(128.0 + (ng - 128.0) * boost), 0, 255);
+                nb = std::clamp(static_cast<int>(128.0 + (nb - 128.0) * boost), 0, 255);
+                if (luma < 0.32) {
+                    nr = tintAR;
+                    ng = tintAG;
+                    nb = tintAB;
+                } else if (luma > 0.78) {
+                    nr = tintBR;
+                    ng = tintBG;
+                    nb = tintBB;
+                }
+            }
+            if (ht > 0.01) {
+                const double u = (x * ca + y * sa) / dotSpacing;
+                const double v = (-x * sa + y * ca) / dotSpacing;
+                const double fx = u - std::floor(u) - 0.5;
+                const double fy = v - std::floor(v) - 0.5;
+                const double dist = std::hypot(fx, fy);
+                const double dotR = 0.46 * (1.0 - luma) * ht;
+                if (dist < dotR) {
+                    const double mix = std::clamp(0.62 * globalAmount, 0.0, 0.85);
+                    const QColor dotColor = (luma > 0.58 && !acid) ? rimColor : inkColor;
+                    const int dr = dotColor.red(), dg = dotColor.green(), db = dotColor.blue();
+                    nr = static_cast<int>(nr + (dr - nr) * mix);
+                    ng = static_cast<int>(ng + (dg - ng) * mix);
+                    nb = static_cast<int>(nb + (db - nb) * mix);
+                }
+            }
+            if (globalAmount < 0.999 && !acid) {
+                nr = static_cast<int>(pr + (nr - pr) * globalAmount);
+                ng = static_cast<int>(pg + (ng - pg) * globalAmount);
+                nb = static_cast<int>(pb + (nb - pb) * globalAmount);
+            }
+            midScan[x] = qRgba(std::clamp(nr, 0, 255), std::clamp(ng, 0, 255),
+                               std::clamp(nb, 0, 255), 255);
+        }
+    }
+
+    // Pass 2: misregistration channel split + Sobel ink outline + alpha expansion.
+    const int off = std::clamp(static_cast<int>(std::lround(edgeWidth)), 1, 4);
+    const int dx = std::clamp(misreg, 0, 20);
+    const double edgeNorm = 1.0 / 700.0;
+    const double thresh = std::clamp(threshold, 0.0, 0.6);
+    for (int y = 0; y < height; ++y) {
+        const int y0 = std::clamp(y - off, 0, src.height() - 1);
+        const int y1 = std::clamp(y + off, 0, src.height() - 1);
+        const QRgb* rowC = reinterpret_cast<const QRgb*>(src.constScanLine(std::min(y, src.height() - 1)));
+        const QRgb* rowU = reinterpret_cast<const QRgb*>(src.constScanLine(y0));
+        const QRgb* rowD = reinterpret_cast<const QRgb*>(src.constScanLine(y1));
+        const QRgb* midScan = reinterpret_cast<const QRgb*>(scratch.constScanLine(y));
+        QRgb* outScan = reinterpret_cast<QRgb*>(output.scanLine(y));
+        for (int x = 0; x < width; ++x) {
+            const int xc = std::min(x, src.width() - 1);
+            const int xl = std::clamp(x - off, 0, src.width() - 1);
+            const int xr = std::clamp(x + off, 0, src.width() - 1);
+            auto lumaPx = [](QRgb p) {
+                return static_cast<double>(77 * qRed(p) + 150 * qGreen(p) + 29 * qBlue(p)) /
+                       (255.0 * 256.0);
+            };
+            const double tl = lumaPx(rowU[xl]), tc = lumaPx(rowU[xc]), tr = lumaPx(rowU[xr]);
+            const double ml = lumaPx(rowC[xl]), mr = lumaPx(rowC[xr]);
+            const double bl = lumaPx(rowD[xl]), bc = lumaPx(rowD[xc]), brr = lumaPx(rowD[xr]);
+            const double gx = (tr + 2.0 * mr + brr) - (tl + 2.0 * ml + bl);
+            const double gy = (bl + 2.0 * bc + brr) - (tl + 2.0 * tc + tr);
+            const double mag = std::sqrt(gx * gx + gy * gy);
+            double edge = std::clamp((mag * edgeNorm) * inkAmount * 2.4 * edgeMul - thresh * 0.5,
+                                     0.0, 1.0);
+            const QRgb centerPx = rowC[xc];
+            const int centerA = qAlpha(centerPx);
+            const int xshiftL = std::clamp(x + dx, 0, width - 1);
+            const int xshiftR = std::clamp(x - dx, 0, width - 1);
+            const QRgb mL = midScan[xshiftL];
+            const QRgb mC = midScan[x];
+            const QRgb mR = midScan[xshiftR];
+            int nr = (dx > 0) ? qRed(mL) : qRed(mC);
+            int ng = qGreen(mC);
+            int nb = (dx > 0) ? qBlue(mR) : qBlue(mC);
+            // Neon rim on medium edges, hard ink on strong edges.
+            if (edge > 0.28) {
+                const double mix = std::clamp((edge - 0.28) * 1.35, 0.0, 0.95);
+                nr = static_cast<int>(nr + (inkR - nr) * mix);
+                ng = static_cast<int>(ng + (inkG - ng) * mix);
+                nb = static_cast<int>(nb + (inkB - nb) * mix);
+            } else if (edge > 0.06 && misreg > 0) {
+                const double mix = std::clamp(edge * 1.8, 0.0, 0.5);
+                nr = static_cast<int>(nr + (rimR - nr) * mix);
+                ng = static_cast<int>(ng + (rimG - ng) * mix);
+                nb = static_cast<int>(nb + (rimB - nb) * mix);
+            }
+            int outA = centerA;
+            if (edge > 0.30) outA = std::max(outA, static_cast<int>(edge * 255.0));
+            if (outA <= 0) {
+                outScan[x] = 0;
+                continue;
+            }
+            nr = std::clamp(nr, 0, 255);
+            ng = std::clamp(ng, 0, 255);
+            nb = std::clamp(nb, 0, 255);
+            if (outA < 255) {
+                nr = (nr * outA) / 255;
+                ng = (ng * outA) / 255;
+                nb = (nb * outA) / 255;
+            }
+            outScan[x] = qRgba(nr, ng, nb, outA);
+        }
+    }
+}
+
 const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion, double time,
                            double beat, int width, int height, const QImage& noiseTile,
                            VisualRenderPool& pool, const ClipVectorTransform& clipTransform = {},
@@ -2786,6 +3280,25 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 }
             }
             producedPtr = &output;
+        } else if (node.type == "comic_ink") {
+            QImage& output = pool.slotImages[index];
+            const QImage& src = inputImage("in");
+            renderComicInkNode(
+                src, output, pool.subGrids[index], width, height,
+                paramString(params, "mode", "comic_ink"),
+                clamp(evalParam("amount", 0.85f), 0.0f, 1.0f),
+                std::clamp(static_cast<int>(std::lround(evalParam("posterize", 4.0f))), 2, 8),
+                clamp(evalParam("ink", 0.75f), 0.0f, 1.0f),
+                clamp(evalParam("edge_width", 1.5f), 0.5f, 6.0f),
+                clamp(evalParam("halftone", 0.55f), 0.0f, 1.0f),
+                clamp(evalParam("dot_size", 7.0f), 3.0f, 24.0f),
+                std::clamp(static_cast<int>(std::lround(evalParam("misregistration", 4.0f))), 0, 20),
+                paramColor(params, "ink_color", "#08080A"),
+                paramColor(params, "rim_color", "#FF2E93"),
+                paramColor(params, "tint_a", "#120A2A"),
+                paramColor(params, "tint_b", "#FFE600"),
+                clamp(evalParam("threshold", 0.22f), 0.0f, 0.6f));
+            producedPtr = &output;
         } else if (node.type == "drop_shadow") {
             QImage& output = pool.slotImages[index];
             const QImage& src = inputImage("in");
@@ -3501,6 +4014,21 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                                          color);
                     }
                 }
+            } else if (node.type == "pop_pattern") {
+                PopPatternStyle ps;
+                ps.mode = paramString(params, "mode", "comic_sunburst");
+                ps.colorA = paramColor(params, "color_a", "#FFE600");
+                ps.colorB = paramColor(params, "color_b", "#FF2E93");
+                ps.colorC = paramColor(params, "color_c", "#2B6BFF");
+                ps.ink = paramColor(params, "ink_color", "#0A0A0C");
+                ps.background = paramColor(params, "background", "#0A0A0C");
+                ps.density = clamp(evalParam("density", 18.0f), 2.0f, 48.0f);
+                ps.speed = clamp(evalParam("speed", 0.25f), 0.0f, 4.0f);
+                ps.angle = evalParam("angle", 0.0f);
+                ps.warp = clamp(evalParam("warp", 0.35f), 0.0f, 1.0f);
+                ps.seed = evalParam("seed", 7.0f);
+                ps.backdrop = clamp(evalParam("backdrop_opacity", 1.0f), 0.0f, 1.0f);
+                paintPopPattern(painter, width, height, time, ps);
             } else if (node.type == "pattern") {
                 paintVectorPattern(painter, output.rect(), index, params, spec, 0.0, 0.0, 1.0, 1.0,
                                    0.0);
@@ -4664,6 +5192,13 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 const double backdrop = clamp(evalParam("backdrop_opacity", 0.0f), 0.0f, 1.0f);
                 const QColor colA = paramColor(params, "color_a", "#80FFD2");
                 const QColor colB = paramColor(params, "color_b", "#B18CFF");
+                const QColor accent = paramColor(params, "accent", "#FFE600");
+                const QColor splatCol = paramColor(params, "splat_color", "#FF2E93");
+                const QString style = paramString(params, "style", "classic");
+                const bool chromeStyle = (style == QStringLiteral("liquid_chrome") ||
+                                          style == QStringLiteral("chrome_splatter"));
+                const bool splatterStyle = (style == QStringLiteral("ink_splatter") ||
+                                            style == QStringLiteral("chrome_splatter"));
                 if (backdrop > 0.001) {
                     painter.fillRect(output.rect(), QColor(8, 9, 12, static_cast<int>(backdrop * 255)));
                 }
@@ -4706,6 +5241,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 const int dColR = colA.red() - colBR;
                 const int dColG = colA.green() - colBG;
                 const int dColB = colA.blue() - colBB;
+                const int accR = accent.red(), accG = accent.green(), accB = accent.blue();
 
                 std::array<double, 244> pxTab{};
                 for (int x = 0; x < gridW; ++x) {
@@ -4732,20 +5268,102 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                             continue;
                         }
                         const double norm = std::clamp((field - invThresh) * 0.65, 0.0, 1.0);
+                        int r = 0, g = 0, b = 0;
                         double alpha = std::clamp(norm * 3.5, 0.0, 1.0);
-                        if (outlineOnly) {
-                            const double ring = std::fabs(std::sin(norm * 12.0));
-                            alpha *= (norm < 0.22 || ring > 0.85) ? 1.0 : 0.08;
+                        if (chromeStyle) {
+                            // Hard-banded liquid-metal reflection: black ink edge, bright
+                            // silver ridges, acid-yellow chrome bands.
+                            alpha = std::clamp(norm * 9.0, 0.0, 1.0);
+                            if (outlineOnly) {
+                                const double ring = std::fabs(std::sin(norm * 12.0));
+                                alpha *= (norm < 0.22 || ring > 0.85) ? 1.0 : 0.06;
+                            }
+                            const double ridge =
+                                std::sin(norm * 17.0 + px * 11.0 - py * 8.0 + time * speed * 2.3);
+                            const double bands =
+                                0.5 + 0.5 * std::sin(norm * 36.0 + px * 7.0 + py * 6.0 -
+                                                    time * speed * 1.7);
+                            if (norm < 0.16) {
+                                r = 8; g = 8; b = 10;
+                            } else if (ridge > 0.62) {
+                                r = 255; g = 255; b = 255;
+                            } else if (bands > 0.64) {
+                                r = colA.red(); g = colA.green(); b = colA.blue();
+                            } else if (bands < 0.22) {
+                                r = accR; g = accG; b = accB;
+                            } else if (bands > 0.44) {
+                                r = std::min(255, colA.red() + 55);
+                                g = std::min(255, colA.green() + 55);
+                                b = std::min(255, colA.blue() + 55);
+                            } else {
+                                r = colBR; g = colBG; b = colBB;
+                            }
+                        } else if (splatterStyle) {
+                            if (outlineOnly) {
+                                const double ring = std::fabs(std::sin(norm * 12.0));
+                                alpha *= (norm < 0.22 || ring > 0.85) ? 1.0 : 0.08;
+                            }
+                            const double t = std::clamp(norm * 1.45, 0.0, 1.0);
+                            r = static_cast<int>(colBR + (colA.red() - colBR) * t);
+                            g = static_cast<int>(colBG + (colA.green() - colBG) * t);
+                            b = static_cast<int>(colBB + (colA.blue() - colBB) * t);
+                            // Ink rim around the blob edge.
+                            if (norm < 0.20) {
+                                r = 8; g = 8; b = 10;
+                                alpha = 1.0;
+                            }
+                        } else {
+                            if (outlineOnly) {
+                                const double ring = std::fabs(std::sin(norm * 12.0));
+                                alpha *= (norm < 0.22 || ring > 0.85) ? 1.0 : 0.08;
+                            }
+                            r = static_cast<int>(colBR + dColR * norm);
+                            g = static_cast<int>(colBG + dColG * norm);
+                            b = static_cast<int>(colBB + dColB * norm);
                         }
-                        const int a = static_cast<int>(alpha * 255.0);
-                        const int r = static_cast<int>(((colBR + dColR * norm) * a) / 255.0);
-                        const int g = static_cast<int>(((colBG + dColG * norm) * a) / 255.0);
-                        const int b = static_cast<int>(((colBB + dColB * norm) * a) / 255.0);
-                        scan[x] = qRgba(r, g, b, a);
+                        const int a = static_cast<int>(std::clamp(alpha, 0.0, 1.0) * 255.0);
+                        scan[x] = qRgba(std::clamp((r * a) / 255, 0, 255),
+                                        std::clamp((g * a) / 255, 0, 255),
+                                        std::clamp((b * a) / 255, 0, 255), a);
                     }
                 }
                 painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
                 painter.drawImage(output.rect(), mbImg);
+
+                if (splatterStyle) {
+                    // Satellite ink droplets around each liquid blob (deterministic).
+                    const QColor dropColor = (style == QStringLiteral("chrome_splatter")) ? splatCol : colA;
+                    const double minDim = static_cast<double>(std::min(width, height));
+                    const int dropsPerBlob = style == QStringLiteral("chrome_splatter") ? 5 : 7;
+                    for (int bi = 0; bi < numBlobs; ++bi) {
+                        const BlobCenter& bc = blobs[static_cast<size_t>(bi)];
+                        const double bx =
+                            (0.5 + (bc.x / aspect) * sx + clipXform.posXNorm) * width;
+                        const double by = (0.5 + bc.y * sy + clipXform.posYNorm) * height;
+                        const double baseR = std::sqrt(bc.r2) * height;
+                        for (int k = 0; k < dropsPerBlob; ++k) {
+                            const uint32_t hsh = static_cast<uint32_t>(
+                                bi * 977u + k * 131u + static_cast<uint32_t>(std::fabs(
+                                    std::sin(time * speed * (0.6 + k * 0.17) + k)) * 1000.0));
+                            const double ang = 6.2831853 * popHash01(hsh + 11u) +
+                                               time * speed * (0.25 + 0.1 * k);
+                            const double dist = baseR * (1.25 + 0.85 * popHash01(hsh + 23u));
+                            const double rr = minDim * (0.008 + 0.022 * popHash01(hsh + 37u));
+                            const QPointF p(bx + std::cos(ang) * dist, by + std::sin(ang) * dist);
+                            QColor dc = dropColor;
+                            dc.setAlphaF(0.92);
+                            painter.setBrush(dc);
+                            painter.setPen(QPen(QColor(8, 8, 10), std::max(1.5, minDim * 0.0045)));
+                            painter.drawEllipse(p, rr, rr);
+                            if (k % 2 == 0) {
+                                painter.setPen(Qt::NoPen);
+                                painter.setBrush(QColor(255, 255, 255, 210));
+                                painter.drawEllipse(QPointF(p.x() - rr * 0.25, p.y() - rr * 0.25),
+                                                    rr * 0.28, rr * 0.28);
+                            }
+                        }
+                    }
+                }
             } else if (node.type == "switcher") {
                 const QString mode = paramString(params, "mode", "bpm_cycle");
                 const float opacity = clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f);
