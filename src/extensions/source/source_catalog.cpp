@@ -734,8 +734,11 @@ const std::vector<SourceFamily>& sourceFamilies() {
         popPatternFam.engine = "nodes";
         popPatternFam.generator = "pop_pattern";
         popPatternFam.defaults = json{{"mode", "comic_sunburst"},
+                                      {"color_a_mode", "solid"},
                                       {"color_a", "#FFE600"},
+                                      {"color_b_mode", "solid"},
                                       {"color_b", "#FF1E3C"},
+                                      {"color_c_mode", "solid"},
                                       {"color_c", "#2B6BFF"},
                                       {"ink_color", "#0A0A0C"},
                                       {"background", "#0A0A0C"},

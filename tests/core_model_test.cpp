@@ -29,6 +29,7 @@
 #include "nodes/modules/midi/midi_file.h"
 #include "nodes/modules/midi/midi_sequencer.h"
 #include "nodes/core/node_graph.h"
+#include "nodes/modules/visual/source/pop_pattern.h"
 #include "nodes/modules/utility/utility_control.h"
 #include "rona/domain/playback.h"
 #include "rona/project/project.h"
@@ -2395,6 +2396,143 @@ TEST_CASE("Pop-art batch 1 nodes, presets and composite graphs are wired correct
         REQUIRE(compileNodeGraph(g, compiled, &err));
         CHECK(err.empty());
         CHECK_FALSE(nodeGraphIsStatic(g));
+    }
+}
+
+TEST_CASE("Pop Pattern renders all modes and swaps palette slots to texture inputs") {
+    using rona::visual::PopPatternStyle;
+    using rona::visual::paintPopPattern;
+
+    // The spec exposes three optional Texture ports and a solid/texture switch per slot.
+    const NodeTypeSpec* pop = findNodeType("pop_pattern");
+    REQUIRE(pop != nullptr);
+    std::set<std::string> texPorts;
+    for (const NodePortSpec& p : pop->inputs)
+        if (p.type == NodePortType::Texture) texPorts.insert(p.name);
+    CHECK(texPorts.count("color_a_tex") == 1);
+    CHECK(texPorts.count("color_b_tex") == 1);
+    CHECK(texPorts.count("color_c_tex") == 1);
+    std::set<std::string> modeParams;
+    for (const NodeParamSpec& p : pop->params) {
+        if (p.key == "color_a_mode" || p.key == "color_b_mode" || p.key == "color_c_mode") {
+            modeParams.insert(p.key);
+            REQUIRE(p.choices.size() == 2);
+            CHECK(p.choices[0] == "solid");
+            CHECK(p.choices[1] == "texture");
+        }
+    }
+    CHECK(modeParams.size() == 3);
+
+    auto render = [](const PopPatternStyle& style, double time) {
+        QImage img(480, 270, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::black);
+        QPainter painter(&img);
+        paintPopPattern(painter, img.width(), img.height(), time, style);
+        painter.end();
+        return img;
+    };
+    auto stats = [](const QImage& img, int* distinct, int* nonBlack) {
+        std::set<QRgb> colors;
+        int lit = 0;
+        for (int y = 0; y < img.height(); y += 2) {
+            const QRgb* scan = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+            for (int x = 0; x < img.width(); x += 2) {
+                const QRgb px = scan[x];
+                colors.insert(px & 0xFFFFFF);
+                if ((qRed(px) + qGreen(px) + qBlue(px)) > 24) ++lit;
+            }
+        }
+        *distinct = static_cast<int>(colors.size());
+        *nonBlack = lit;
+    };
+
+    const char* modes[] = {"comic_sunburst", "seigaiha_waves", "hazard_stripes",
+                           "radial_city_bokeh", "warped_op_grid"};
+    for (const char* mode : modes) {
+        INFO("mode " << mode);
+        PopPatternStyle style;
+        style.mode = QString::fromLatin1(mode);
+        style.colorA = QColor("#FFE600");
+        style.colorB = QColor("#FF2E93");
+        style.colorC = QColor("#2B6BFF");
+        style.ink = QColor("#0A0A0C");
+        style.background = QColor("#101018");
+        style.density = 14.0;
+        style.speed = 0.4;
+        const QImage img = render(style, 1.25);
+        int distinct = 0, lit = 0;
+        stats(img, &distinct, &lit);
+        CHECK(distinct >= 3);
+        CHECK(lit > 500);
+
+        // Animation advances the frame (except pure background) and seed changes layout.
+        const QImage later = render(style, 2.75);
+        CHECK(later != img);
+
+        if (const char* dir = std::getenv("RONA_POP_PREVIEW_DIR")) {
+            const QString path = QString::fromLocal8Bit(dir) + "/pop_" +
+                                 QString::fromLatin1(mode) + ".png";
+            CHECK(img.save(path));
+        }
+    }
+
+    // Texture-fed palette: the primary slot samples a colourful texture instead of yellow.
+    QImage tex(32, 32, QImage::Format_ARGB32_Premultiplied);
+    for (int y = 0; y < tex.height(); ++y)
+        for (int x = 0; x < tex.width(); ++x)
+            tex.setPixel(x, y, qRgba((x * 255) / 31, (y * 255) / 31, 180, 255));
+
+    PopPatternStyle solid;
+    solid.mode = QStringLiteral("comic_sunburst");
+    solid.colorA = QColor("#FFE600");
+    solid.colorB = QColor("#FF2E93");
+    solid.colorC = QColor("#2B6BFF");
+    solid.ink = QColor("#0A0A0C");
+    solid.background = QColor("#000000");
+    solid.density = 14.0;
+    const QImage solidImg = render(solid, 0.8);
+
+    PopPatternStyle textured = solid;
+    textured.useTextureA = true;
+    textured.textureA = tex;
+    const QImage texturedImg = render(textured, 0.8);
+    CHECK(texturedImg != solidImg);
+    int distinct = 0, lit = 0;
+    stats(texturedImg, &distinct, &lit);
+    CHECK(distinct > 20);
+    CHECK(lit > 500);
+
+    // A texture switch without a connected image safely falls back to the solid colour.
+    PopPatternStyle unwired = solid;
+    unwired.useTextureA = true;
+    const QImage fallbackImg = render(unwired, 0.8);
+    CHECK(fallbackImg == solidImg);
+
+    // All three slots can be texture driven at once.
+    PopPatternStyle allTex = solid;
+    allTex.useTextureA = allTex.useTextureB = allTex.useTextureC = true;
+    allTex.textureA = tex;
+    QImage texB = tex;
+    for (int y = 0; y < texB.height(); ++y)
+        for (int x = 0; x < texB.width(); ++x)
+            texB.setPixel(x, y, qRgba(180, (x * 255) / 31, (y * 255) / 31, 255));
+    allTex.textureB = texB;
+    allTex.textureC = texB.mirrored(true, false);
+    const QImage allTexImg = render(allTex, 0.8);
+    CHECK(allTexImg != solidImg);
+    stats(allTexImg, &distinct, &lit);
+    CHECK(distinct > 20);
+
+    if (const char* dir = std::getenv("RONA_POP_PREVIEW_DIR")) {
+        const QString base = QString::fromLocal8Bit(dir) + "/";
+        CHECK(texturedImg.save(base + "pop_textured_slot.png"));
+        CHECK(allTexImg.save(base + "pop_all_texture_slots.png"));
+        // Hazard mode should show the textured primary ground between ink stripes.
+        PopPatternStyle hazardTex = solid;
+        hazardTex.mode = QStringLiteral("hazard_stripes");
+        hazardTex.useTextureA = true;
+        hazardTex.textureA = tex;
+        CHECK(render(hazardTex, 0.8).save(base + "pop_hazard_textured.png"));
     }
 }
 

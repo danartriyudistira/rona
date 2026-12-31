@@ -658,6 +658,7 @@ Node dan preset visual maximalist (referensi graphic-design pop/street/comic):
   - `radial_city_bokeh` — perspektif kota/baji melingkar + portal inti + lingkaran bokeh warna-warni.
   - `warped_op_grid` — grid kotak melengkung organik dengan polkadot/eye glyph dan outline tinta.
   - Parameter: `color_a/color_b/color_c`, `ink_color`, `background`, `density`, `speed`, `angle`, `warp`, `seed`, `backdrop_opacity`.
+  - **Slot warna bisa di-switch ke tekstur dari node lain**: tiap slot (Primary/Secondary/Accent) punya switch `color_a_mode`, `color_b_mode`, `color_c_mode` dengan pilihan `solid` (warna solid) atau `texture` (mengambil gambar dari port input `color_a_tex`, `color_b_tex`, `color_c_tex` yang dihubungkan ke output Texture node lain — mis. `gradient`, `noise`, `voronoi`, video, atau `render3d`). Tekstur dipetakan memenuhi kanvas sehingga tiap bentuk pola menampilkan potongan tekstur di posisinya; bila mode `texture` aktif tapi port belum terhubung, otomatis fallback ke warna solid.
 - **`Comic Ink & Halftone` (`comic_ink`)** — FX print-processor untuk input texture apa pun (termasuk `render3d`, video, `pop_pattern`, `metaballs`):
   - Posterize warna (`posterize`), ben-day halftone dots (`halftone`, `dot_size`), Sobel ink outline (`ink`, `edge_width`, `threshold`), RGB misregistration (`misregistration`), neon rim (`rim_color`), ink (`ink_color`), tint shadow/highlight (`tint_a`, `tint_b`).
   - Mode: `comic_ink`, `ben_day_only`, `acid_posterize`.

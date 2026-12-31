@@ -1158,3 +1158,12 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   preset metaballs `liquid-chrome`/`ink-splatter`. Test node/preset/graf komposit
   ditambahkan; suite **27064 assertions / 282 test cases** lulus. Batch 2 menyusul
   (`sticker_cutout`, `collage_patchwork`, `diagram_hud`).
+
+- **Pop Pattern finalisasi ? texture slot switch (31 Des, di atas 0.2.11):** renderer `pop_pattern`
+  dipisah ke modul Qt `src/nodes/modules/visual/source/pop_pattern.{h,cpp}` + test render
+  nyata 5 mode dan preview PNG opsional (`RONA_POP_PREVIEW_DIR`). Tiap slot Primary/Secondary/
+  Accent kini punya switch mode `solid`/`texture` (`color_a_mode`, `color_b_mode`,
+  `color_c_mode`) dan port input Texture `color_a_tex`, `color_b_tex`, `color_c_tex`; gambar
+  dari node Texture lain di-map ke kanvas sebagai warna slot, fallback ke warna solid bila
+  belum terhubung. Mode `hazard_stripes` memakai slot Primary sebagai ground. Suite
+  **27099 assertions / 283 test cases** lulus.

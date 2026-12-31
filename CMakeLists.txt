@@ -234,6 +234,8 @@ qt_add_executable(rona WIN32    src/main.cpp
     src/rona/engine/native_audio.h
     src/nodes/runtime/node_graph_source.cpp
     src/nodes/runtime/node_graph_source.h
+    src/nodes/modules/visual/source/pop_pattern.cpp
+    src/nodes/modules/visual/source/pop_pattern.h
     src/nodes/runtime/svg_animation.cpp
     src/nodes/runtime/svg_animation.h
     src/nodes/runtime/audio_runtime.cpp
@@ -461,6 +463,8 @@ add_subdirectory(packages/stage-mapping)
 target_link_libraries(rona PRIVATE rona-stage-core rona-stage-ui rona-stage-embedded)
 
 set(RONA_TEST_SOURCES
+    src/nodes/modules/visual/source/pop_pattern.cpp
+    src/nodes/modules/visual/source/pop_pattern.h
     tests/core_model_test.cpp
     tests/audio_stretch_test.cpp
     tests/syntetika_media_test.cpp
