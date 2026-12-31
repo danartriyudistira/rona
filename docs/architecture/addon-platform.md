@@ -1,9 +1,9 @@
 # Arsitektur — RONA Add-on Platform
 
-Status: **Phase 1 terimplementasi (v0.2.10–v0.2.11)** — 30 Des 2026 · target platform penuh: v0.4.0
+Status: **Phase 1 terimplementasi (v0.2.10–v0.2.12)** — 30 Des 2026 · target platform penuh: v0.4.0
 Phase 1 menghadirkan Add-on Manager dasar di **Preferences > Add-ons** dengan katalog
 bundled, verifikasi SHA-256, ekstrak per-pengguna, uninstall, dan add-on pertama
-**P0RT4L v3.1** (ditambah **Source Grid** + install ZIP lokal di v0.2.11); kontrak
+**P0RT4L v3.1** (ditambah **Source Grid** + install ZIP lokal di v0.2.12); kontrak
 `addon-content`/`addon-service`/`addon-native` di bawah tetap menjadi target v0.4.0.
 Rujukan: `docs/roadmap-master.md`, `docs/architecture/module-system.md`,
 `docs/architecture/v1-basic-template.md`.

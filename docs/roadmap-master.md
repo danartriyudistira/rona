@@ -1,4 +1,4 @@
-# RONA — Roadmap Rilis Induk (v0.2.11 → v1.0.0)
+# RONA — Roadmap Rilis Induk (v0.2.12 → v1.0.0)
 
 Status: **arah resmi** — 30 Desember 2026
 Pemilik: Owner RONA · Dirumuskan: R&D RONA
@@ -27,7 +27,7 @@ Rujukan: `docs/division-directive-2026-12-30.md`, `docs/roadmap-v0.2-tasks.md`,
    mutu terpenuhi.
 
 ```text
-v0.2.11 (patch lini v0.2, sekarang)  →  v0.3.0 Basic VJ  →  v0.4.0 Add-on Platform
+v0.2.12 (patch lini v0.2, sekarang)  →  v0.3.0 Basic VJ  →  v0.4.0 Add-on Platform
         →  v0.5.0 Ekosistem & RC  →  v1.0.0 Rilis Resmi  →  v1.x
         (semua 0.x & RC = pre-release; v1.0.0 = stable)
 ```
@@ -44,8 +44,8 @@ v0.2.11 (patch lini v0.2, sekarang)  →  v0.3.0 Basic VJ  →  v0.4.0 Add-on Pl
   melompat. Semua 0.x ditandai **Pre-release** di GitHub.
 - **Rilis bertahap untuk milestone besar:** `vX.Y.0-alpha.N` → `-beta.N` → `-rc.N` →
   `vX.Y.0` (semua pre-release sampai v1.0.0).
-- **Versi beku selama pengembangan milestone.** v0.2.11 adalah patch rilis lini v0.2 di
-  atas final v0.2.10; setelah v0.2.11 beku, tidak ada bump versi/tag/rilis sampai v0.3.0
+- **Versi beku selama pengembangan milestone.** v0.2.12 adalah patch rilis lini v0.2 di
+  atas final v0.2.10; setelah v0.2.12 beku, tidak ada bump versi/tag/rilis sampai v0.3.0
   disetujui bersama. Versi satu sumber: CMake → generate
   `Info.plist`, `rona.rc`, `RONA_VERSION`, `createdBy`, MCP, default script.
 - **Zero-Hardcode / Node-First.** Kernel generik; fitur = modul + kontribusi registry
