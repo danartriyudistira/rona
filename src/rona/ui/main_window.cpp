@@ -22,6 +22,7 @@
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDirIterator>
 #include <QDialog>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
@@ -15824,46 +15825,211 @@ void MainWindow::cleanupCookCacheNow() {
 }
 
 void MainWindow::on_actionRelink_Missing_Media_triggered() {
-    // 1) Prompt for a new base folder where the media files now live.
-    QString newBase = QFileDialog::getExistingDirectory(
-        this, QStringLiteral("Pilih folder baru untuk media RONA"),
-        QString(), QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
-    if (newBase.isEmpty()) return;
+    // Full Relink: the user points at the folder the media was moved to. We index that
+    // tree, locate every missing composition resource by file name, rewrite the paths
+    // inside the composition (clips + ClipGraph nodes + HTML/SVG refs), then bump the
+    // engine generations so FFmpeg/media sources are recreated from the new files.
+    if (projectMedia_.resources.empty())
+        projectMedia_.resources = core::scanCompositionMedia(comp_, nullptr);
+    if (projectMedia_.resources.empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Relink Missing Media"),
+            QStringLiteral("Project ini belum memiliki referensi media."));
+        return;
+    }
 
-    int relinked = 0;
-    int stillMissing = 0;
-    QStringList summaryLines;
+    const QString startDir = projectPath_.empty()
+        ? QDir::homePath()
+        : QFileInfo(QString::fromStdString(projectPath_)).absolutePath();
+    const QString chosen = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("Pilih folder basis baru tempat media dipindahkan"), startDir,
+        QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+    if (chosen.isEmpty()) return;
 
-    // 2) Iterate over all tracked media resources in the open project.
-    for (const core::MediaResourceInfo& res : projectMedia_.resources) {
-        if (!res.missing) continue; // skip already-present files
+    QProgressDialog busy(QStringLiteral("Memindai folder media..."), QString(), 0, 0, this);
+    busy.setWindowTitle(QStringLiteral("Relink Missing Media"));
+    busy.setWindowModality(Qt::WindowModal);
+    busy.setCancelButton(nullptr);
+    busy.setMinimumDuration(200);
+    busy.show();
+    QCoreApplication::processEvents();
 
-        // Derive the original folder and file name from originalPath.
-        QString oldFileName = QFileInfo(res.originalPath.c_str()).fileName();
-        QString newPath = QDir(newBase).filePath(oldFileName);
+    auto lowerKey = [](std::string s) -> std::string {
+        return QString::fromStdString(s).toLower().toStdString();
+    };
+    auto baseNameOf = [](const std::string& p) -> std::string {
+        return QFileInfo(QString::fromStdString(p)).fileName().toStdString();
+    };
+    auto fileExists = [](const std::string& p) -> bool {
+        if (p.empty()) return false;
+        return QFileInfo(QString::fromStdString(p)).isFile();
+    };
+    // Exact-map lookup is slash-sensitive; register both orientations for every key.
+    auto addPathKey = [](std::map<std::string, std::string>& m,
+                         const std::string& key, const std::string& value) {
+        if (key.empty()) return;
+        m[key] = value;
+        std::string fwd = key, back = key;
+        std::replace(fwd.begin(), fwd.end(), '\\', '/');
+        std::replace(back.begin(), back.end(), '/', '\\');
+        m[fwd] = value;
+        m[back] = value;
+    };
+    // Prefer a duplicate file whose trailing parent folders match the old location.
+    auto scoreCandidate = [](const std::string& oldPath, const QString& candAbs) -> int {
+        const QStringList oldParts =
+            QDir::fromNativeSeparators(QString::fromStdString(oldPath))
+                .split('/', Qt::SkipEmptyParts);
+        const QStringList newParts =
+            QDir::fromNativeSeparators(candAbs).split('/', Qt::SkipEmptyParts);
+        int score = 0;
+        int oi = static_cast<int>(oldParts.size()) - 2; // skip the file name itself
+        int ni = static_cast<int>(newParts.size()) - 2;
+        while (oi >= 0 && ni >= 0 &&
+               oldParts[oi].compare(newParts[ni], Qt::CaseInsensitive) == 0) {
+            ++score;
+            --oi;
+            --ni;
+        }
+        return score;
+    };
 
-        // 3) Check whether the file actually exists at the new location.
-        if (QFile::exists(newPath)) {
-            // TODO: persist the new path into the project's manifest / resolvedPath
-            // so RONA can find the file on next load. For now we just count it.
-            relinked++;
-            summaryLines << QString("✓ %1").arg(oldFileName);
-        } else {
-            stillMissing++;
-            summaryLines << QString("✗ %1 (still not found)").arg(oldFileName);
+    // 1) Recursively index every file under the chosen folder by lower-case file name.
+    std::unordered_map<std::string, std::vector<QString>> index;
+    {
+        QDirIterator it(chosen, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            it.next();
+            const QFileInfo fi = it.fileInfo();
+            const QString abs = QDir::toNativeSeparators(fi.absoluteFilePath());
+            index[fi.fileName().toLower().toStdString()].push_back(abs);
         }
     }
 
-    // 4) Build a summary and show it.
-    QString summaryText = QStringLiteral("Relink Missing Media\n\n")
-        + summaryLines.join(QStringLiteral("\n"))
-        + QStringLiteral("\n\nKlik OK untuk tutup.");
-    QMessageBox::information(this, QStringLiteral("Relink Missing Media"), summaryText);
+    // 2) Fresh scan: resolvedPath is the exact path string stored in the composition.
+    const std::vector<core::MediaResourceInfo> current =
+        core::scanCompositionMedia(comp_, &projectMedia_);
 
-    // 5) If any files were found, refresh the UI so the project re‑evaluates paths.
-    if (relinked > 0) {
-        refreshTimelinePanel();
+    struct RelinkRow { QString file; QString target; bool ok = false; };
+    std::vector<RelinkRow> rows;
+    std::map<std::string, std::string> mapping;
+    int foundCount = 0;
+    int missingCount = 0;
+
+    for (const core::MediaResourceInfo& res : current) {
+        if (!res.missing && fileExists(res.resolvedPath)) continue; // healthy
+
+        const std::string name = baseNameOf(
+            !res.originalPath.empty() ? res.originalPath : res.resolvedPath);
+        if (name.empty()) {
+            ++missingCount;
+            rows.push_back({QString(), QString(), false});
+            continue;
+        }
+
+        QString target;
+        const auto it = index.find(lowerKey(name));
+        if (it != index.end() && !it->second.empty()) {
+            const std::vector<QString>& cands = it->second;
+            if (cands.size() == 1) {
+                target = cands.front();
+            } else {
+                const std::string hint =
+                    !res.originalPath.empty() ? res.originalPath : res.resolvedPath;
+                int bestScore = -1;
+                size_t best = 0;
+                for (size_t i = 0; i < cands.size(); ++i) {
+                    const int s = scoreCandidate(hint, cands[i]);
+                    if (s > bestScore) { bestScore = s; best = i; }
+                }
+                target = cands[best];
+            }
+        }
+
+        const QString qname = QString::fromStdString(name);
+        if (target.isEmpty()) {
+            ++missingCount;
+            rows.push_back({qname, QString(), false});
+            continue;
+        }
+
+        const std::string newPath = target.toStdString();
+        addPathKey(mapping, res.resolvedPath, newPath);
+        if (!res.originalPath.empty() && res.originalPath != res.resolvedPath)
+            addPathKey(mapping, res.originalPath, newPath);
+
+        ++foundCount;
+        rows.push_back({qname, target, true});
     }
+
+    busy.close();
+
+    if (mapping.empty()) {
+        const QString msg = missingCount > 0
+            ? QStringLiteral("Tidak menemukan berkas media yang cocok di folder tersebut.\n"
+                             "Pastikan nama berkas tidak diubah. (%1 berkas masih hilang)")
+                  .arg(missingCount)
+            : QStringLiteral("Tidak ada media yang hilang pada project ini.");
+        QMessageBox::information(this, QStringLiteral("Relink Missing Media"), msg);
+        return;
+    }
+
+    // 3) Rewrite composition paths, refresh the resource table, and recreate sources.
+    {
+        std::lock_guard<std::recursive_mutex> lock(mix_.mutex);
+        core::rewriteCompositionMediaPaths(comp_, mapping);
+        projectMedia_.resources = core::scanCompositionMedia(comp_, &projectMedia_);
+        mix_.resetGeneration++;
+        mix_.preview.generation++;
+    }
+    commitUndo(true);
+    refreshGrid();
+    rebuildInspector();
+    applyPreviewSource();
+    refreshTimelinePanel();
+
+    // 4) Persist the new reference paths when the project file already exists.
+    bool saved = false;
+    if (!projectPath_.empty() &&
+        QFile::exists(QString::fromStdString(projectPath_))) {
+        const bool autoPack = projectAutoPack_;
+        projectAutoPack_ = false; // relink keeps external references
+        saveProject(false);
+        projectAutoPack_ = autoPack;
+        saved = true;
+    }
+
+    // 5) Summary with a full per-file detailed list.
+    QString summary = QStringLiteral("Berhasil me-relink %1 berkas media%2.")
+                          .arg(foundCount)
+                          .arg(missingCount > 0
+                                   ? QStringLiteral("; %1 masih tidak ditemukan").arg(missingCount)
+                                   : QString());
+    summary += saved
+        ? QStringLiteral("\nProject tersimpan dengan referensi path baru.")
+        : QStringLiteral("\nProject belum tersimpan — tekan Ctrl+S untuk menyimpan path baru.");
+
+    QString detail;
+    for (const RelinkRow& r : rows) {
+        if (r.file.isEmpty()) continue;
+        detail += r.ok ? QStringLiteral("✓ %1 → %2\n").arg(r.file, r.target)
+                       : QStringLiteral("✗ %1 (tidak ditemukan)\n").arg(r.file);
+    }
+
+    QMessageBox box(this);
+    box.setIcon(missingCount > 0 ? QMessageBox::Warning : QMessageBox::Information);
+    box.setWindowTitle(QStringLiteral("Relink Missing Media"));
+    box.setText(summary);
+    box.setDetailedText(detail.trimmed());
+    box.setStandardButtons(QMessageBox::Ok);
+    box.exec();
+
+    setStatusNotice(
+        QStringLiteral("Relink: %1 media terhubung%2")
+            .arg(foundCount)
+            .arg(missingCount > 0 ? QStringLiteral(", %1 hilang").arg(missingCount)
+                                  : QString()),
+        6.0);
 }
 
 void MainWindow::showBatchOptimizeDialog() {
