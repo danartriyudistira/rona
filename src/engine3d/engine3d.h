@@ -232,6 +232,12 @@ struct RenderRequest {
 bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& outWidth,
             int& outHeight);
 
+/// Whether the active GPU backend implements the HDR post chain (SSAO, bloom, depth of
+/// field, colour grade). The D3D11 backend does; the Metal backend currently provides
+/// fog, shadows, MSAA/SSAA and tonemapping but not the multi-pass post chain, so callers
+/// and tests can distinguish "effect unsupported" from "effect broken".
+bool postProcessingSupported();
+
 /// Builds the CPU triangle mesh for a MeshDesc (primitive, glTF rest mesh or custom mesh).
 /// Used by generative geometry nodes (voxelize/AO) that need vertices rather than GPU buffers.
 bool buildCpuMesh(const MeshDesc& desc, CustomMesh& out);

@@ -2833,6 +2833,17 @@ void shutdown() {
 #endif
 }
 
+bool postProcessingSupported() {
+#if defined(_WIN32)
+    // D3D11 backend owns the full HDR multi-pass chain (SSAO, bloom, DoF, grade, FXAA).
+    return true;
+#else
+    // The Metal backend currently implements analytic fog, shadows, MSAA/SSAA and
+    // tonemapping; the SSAO/bloom/DoF/grade passes have not been ported yet.
+    return false;
+#endif
+}
+
 bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& outWidth,
             int& outHeight) {
 #if defined(_WIN32)

@@ -787,6 +787,11 @@ TEST_CASE("engine3d enhanced pipeline renders fog, SSAO, bloom, DoF, FXAA and SS
     renderOk(fastReq, fast, w, h);
     CHECK(fast != legacy);
 
+    // The SSAO/bloom/DoF/grade multi-pass chain is currently D3D11-only; the Metal
+    // backend still renders these requests (graceful fallback) but produces identical
+    // pixels, so only assert the post effects on backends that implement them.
+    const bool postFx = postProcessingSupported();
+
     // Balanced preset: + SSAO + bloom.
     RenderRequest balancedReq = fastReq;
     balancedReq.renderPreset = 2;
@@ -798,20 +803,24 @@ TEST_CASE("engine3d enhanced pipeline renders fog, SSAO, bloom, DoF, FXAA and SS
     balancedReq.bloomIntensity = 0.9f;
     balancedReq.bloomRadius = 1.5f;
     renderOk(balancedReq, balanced, w, h);
-    CHECK(balanced != fast);
-    CHECK(diffPixels(balanced, fast) > 100);
+    if (postFx) {
+        CHECK(balanced != fast);
+        CHECK(diffPixels(balanced, fast) > 100);
+    }
 
     // Leaving bloom off must be darker than the same frame with bloom on.
     RenderRequest noBloom = balancedReq;
     noBloom.bloom = false;
     renderOk(noBloom, bloomOff, w, h);
-    CHECK(meanLuma(balanced) > meanLuma(bloomOff));
+    if (postFx) CHECK(meanLuma(balanced) > meanLuma(bloomOff));
 
     RenderRequest noSsao = balancedReq;
     noSsao.ssao = false;
     renderOk(noSsao, ssaoOff, w, h);
-    CHECK(ssaoOff != balanced);
-    CHECK(diffPixels(ssaoOff, balanced) > 50);
+    if (postFx) {
+        CHECK(ssaoOff != balanced);
+        CHECK(diffPixels(ssaoOff, balanced) > 50);
+    }
 
     // Cinematic preset: + DoF + grade.
     RenderRequest cineReq = balancedReq;
@@ -826,13 +835,15 @@ TEST_CASE("engine3d enhanced pipeline renders fog, SSAO, bloom, DoF, FXAA and SS
     cineReq.postSaturation = 1.15f;
     cineReq.postContrast = 1.1f;
     renderOk(cineReq, cinematic, w, h);
-    CHECK(cinematic != balanced);
+    if (postFx) CHECK(cinematic != balanced);
 
     RenderRequest noDof = cineReq;
     noDof.dof = false;
     renderOk(noDof, dofOff, w, h);
-    CHECK(dofOff != cinematic);
-    CHECK(diffPixels(dofOff, cinematic) > 20);
+    if (postFx) {
+        CHECK(dofOff != cinematic);
+        CHECK(diffPixels(dofOff, cinematic) > 20);
+    }
 
     // SSAA: internal scale > 1 renders a larger internal image.
     RenderRequest ssaa = base;

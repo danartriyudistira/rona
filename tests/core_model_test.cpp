@@ -55,6 +55,28 @@
 
 using namespace rona::core;
 
+// Catch2's amalgamated main() creates no Qt application, but several cases paint text
+// with QPainter/QFontDatabase. On macOS the CoreText font engine aborts unless a
+// QGuiApplication exists. Create one for the whole binary before main(); the add-on
+// tests' own QCoreApplication helper then reuses this instance instead of creating a
+// second one. Offscreen keeps the suite headless. Other platforms keep their upstream
+// behaviour (their CI already passes with the QCoreApplication helper).
+#if defined(__APPLE__)
+namespace {
+struct GlobalTestGuiApplication {
+    int argc = 1;
+    char* argv[2] = {const_cast<char*>("rona-tests"), nullptr};
+    QGuiApplication* app = nullptr;
+    GlobalTestGuiApplication() {
+        if (QCoreApplication::instance() != nullptr) return;
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+        app = new QGuiApplication(argc, argv);
+    }
+};
+static GlobalTestGuiApplication s_globalTestGuiApplication;
+} // namespace
+#endif
+
 TEST_CASE("undo snapshot shares unchanged clips and materializes edits") {
     Composition comp = Composition::create_default();
     while (comp.layers.size() < 2) comp.layers.push_back(Layer{});
