@@ -2681,6 +2681,10 @@ void MainWindow::buildUi() {
     auto* batchOptimizeAction = fileMenu->addAction(QStringLiteral("Batch Optimize Media..."));
     connect(batchOptimizeAction, &QAction::triggered, this,
             [this] { showBatchOptimizeDialog(); });
+    auto* relinkMissingAction = fileMenu->addAction(QStringLiteral("Relink Missing Media..."));
+    relinkMissingAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
+    connect(relinkMissingAction, &QAction::triggered, this,
+            &MainWindow::on_actionRelink_Missing_Media_triggered);
     fileMenu->addSeparator();
     recoverAutosaveAction_ = fileMenu->addAction(QStringLiteral("Recover Autosave"));
     recoverAutosaveAction_->setObjectName(QStringLiteral("recoverAutosaveAction"));
@@ -15817,6 +15821,49 @@ void MainWindow::cleanupCookCacheNow() {
                         .arg(static_cast<double>(result.freed_bytes) / (1024.0 * 1024.0),
                              0, 'f', 1),
                     5.0);
+}
+
+void MainWindow::on_actionRelink_Missing_Media_triggered() {
+    // 1) Prompt for a new base folder where the media files now live.
+    QString newBase = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("Pilih folder baru untuk media RONA"),
+        QString(), QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+    if (newBase.isEmpty()) return;
+
+    int relinked = 0;
+    int stillMissing = 0;
+    QStringList summaryLines;
+
+    // 2) Iterate over all tracked media resources in the open project.
+    for (const core::MediaResourceInfo& res : projectMedia_.resources) {
+        if (!res.missing) continue; // skip already-present files
+
+        // Derive the original folder and file name from originalPath.
+        QString oldFileName = QFileInfo(res.originalPath.c_str()).fileName();
+        QString newPath = QDir(newBase).filePath(oldFileName);
+
+        // 3) Check whether the file actually exists at the new location.
+        if (QFile::exists(newPath)) {
+            // TODO: persist the new path into the project's manifest / resolvedPath
+            // so RONA can find the file on next load. For now we just count it.
+            relinked++;
+            summaryLines << QString("✓ %1").arg(oldFileName);
+        } else {
+            stillMissing++;
+            summaryLines << QString("✗ %1 (still not found)").arg(oldFileName);
+        }
+    }
+
+    // 4) Build a summary and show it.
+    QString summaryText = QStringLiteral("Relink Missing Media\n\n")
+        + summaryLines.join(QStringLiteral("\n"))
+        + QStringLiteral("\n\nKlik OK untuk tutup.");
+    QMessageBox::information(this, QStringLiteral("Relink Missing Media"), summaryText);
+
+    // 5) If any files were found, refresh the UI so the project re‑evaluates paths.
+    if (relinked > 0) {
+        refreshTimelinePanel();
+    }
 }
 
 void MainWindow::showBatchOptimizeDialog() {

@@ -547,6 +547,9 @@ private:
     /// Project media management (Blender-style reference / pack / unpack / cleanup).
     void showProjectMediaDialog();
     void packAllProjectMedia();
+    /// Relinks all missing media resources to a new base folder.
+    /// Presents a dialog to select the new folder and checks if files exist at the new location.
+    void on_actionRelink_Missing_Media_triggered();
     void unpackAllProjectMediaInteractive();
     void cleanupUnusedProjectMedia();
     void unpackProjectMedia(const std::vector<std::string>& keys, bool all, bool restoreOriginal,

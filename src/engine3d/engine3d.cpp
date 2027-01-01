@@ -1068,7 +1068,7 @@ std::shared_ptr<GltfAsset> loadGltfAsset(const std::string& path) {
         if (gm->has_pbr_metallic_roughness) {
             const cgltf_pbr_metallic_roughness& pbr = gm->pbr_metallic_roughness;
             m.baseColor = {pbr.base_color_factor[0], pbr.base_color_factor[1],
-                           pbr.base_color_factor[2], 1.0f};
+                           pbr.base_color_factor[2], pbr.base_color_factor[3]};
             factorAlpha = pbr.base_color_factor[3];
             m.metallic = std::clamp(pbr.metallic_factor, 0.0f, 1.0f);
             m.roughness = std::clamp(pbr.roughness_factor, 0.04f, 1.0f);
