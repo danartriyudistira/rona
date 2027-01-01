@@ -961,9 +961,13 @@ Image StageCompositor::renderScreen(const StageProject& project, const Image& st
                 const float localV = local.y;
                 // Tab 2 input mask in slice-local UV.
                 if (!maskVisible(slice.input.mask, localU, localV)) continue;
+                // Warp offsets are the forward displacement of the content: the editor
+                // draws grid node (u,v) at (u+off), so the pixel shown at `local` must
+                // sample the source at (local-off). Otherwise the image slides opposite
+                // to the grid handles the user drags.
                 const Point2f meshOff = warpOffset(slice.output.mesh, localU, localV);
-                float su = localU + meshOff.x;
-                float sv = localV + meshOff.y;
+                float su = localU - meshOff.x;
+                float sv = localV - meshOff.y;
                 if (slice.output.flipH) su = 1.0f - su;
                 if (slice.output.flipV) sv = 1.0f - sv;
                 if (su < 0.0f || su > 1.0f || sv < 0.0f || sv > 1.0f) continue;

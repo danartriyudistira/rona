@@ -1601,28 +1601,59 @@ protected:
                         selectedMeshNode_ = mh.node;
                         hoverMeshNode_ = mh.node;
                         hoverMeshSlice_ = ms->id;
-                        dragKind_ = 5;
-                        dragMeshNode_ = mh.node;
+                        hoverMeshDrag_ = !mh.bezier;
                         dragStartUv_ = localUv(ms->screenId);
+                        if (mh.bezier) {
+                            // Bezier cage point: select only. Never fall through to a
+                            // body translate — that is the accidental "screen transform".
+                            dragKind_ = 0;
+                            dragMeshNode_ = -1;
+                        } else {
+                            dragKind_ = 5;
+                            dragMeshNode_ = mh.node;
+                        }
                         update();
                         notifyPointChanged();
                         return;
                     }
                 }
             }
-            // 2. Any slice corner/body across all screen shapes (topmost first).
+            // 2. Nearest perspective corner across ALL slices: a point handle must win over
+            //    the body translate sitting underneath it, whichever slice is on top.
             const SliceDef* found = nullptr;
             int foundCorner = -1;
-            for (auto it = project_->slices.rbegin(); it != project_->slices.rend(); ++it) {
-                const SliceDef& s = *it;
+            double bestCornerDist = kGrabRadius;
+            for (const SliceDef& s : project_->slices) {
                 if (!s.enabled) continue;
                 int c = -1;
                 double d = 0.0;
-                if (hitOutputCorner(s, c, d)) {
+                if (hitOutputCorner(s, c, d) && d < bestCornerDist) {
+                    bestCornerDist = d;
                     found = &s;
                     foundCorner = c;
-                    break;
                 }
+            }
+            if (found) {
+                if (found->screenId != screenId_) {
+                    screenId_ = found->screenId;
+                    if (onSelectScreen) onSelectScreen(found->screenId);
+                }
+                if (onSelectSlice) onSelectSlice(found->id);
+                sliceId_ = found->id;
+                dragStartUv_ = localUv(found->screenId);
+                selectedPointIndex_ = foundCorner;
+                dragCorner_ = foundCorner;
+                dragKind_ = 2;
+                update();
+                notifyPointChanged();
+                return;
+            }
+            // 3. Slice body across all screen shapes (topmost first) -> translate the
+            //    output placement (the "screen transform").
+            found = nullptr;
+            for (auto it = project_->slices.rbegin(); it != project_->slices.rend(); ++it) {
+                const SliceDef& s = *it;
+                if (!s.enabled) continue;
                 const QRectF sr = shapeForScreen(s.screenId);
                 if (sr.width() <= 0.0 || sr.height() <= 0.0) continue;
                 const Point2f luv = widgetToUv(event->position(), sr);
@@ -1646,14 +1677,14 @@ protected:
                 dragStartUv_ = localUv(found->screenId);
                 dragStartOutX_ = found->output.x;
                 dragStartOutY_ = found->output.y;
-                selectedPointIndex_ = foundCorner;
-                dragCorner_ = foundCorner;
-                dragKind_ = foundCorner >= 0 ? 2 : 1;
+                selectedPointIndex_ = -1;
+                dragCorner_ = -1;
+                dragKind_ = 1;
                 update();
                 notifyPointChanged();
                 return;
             }
-            // 3. Click on a screen shape body selects that screen (no slice drag).
+            // 4. Click on a screen shape body selects that screen (no slice drag).
             const uint64_t hitScreen = outputScreenAt(event->position());
             if (hitScreen != 0) {
                 if (hitScreen != screenId_) {
@@ -1819,25 +1850,31 @@ protected:
                 }
                 int meshHoverNode = -1;
                 uint64_t meshHoverSlice = 0;
+                bool meshHoverDrag = false;
                 if (calibration_ && newHover < 0) {
                     const MeshNodeHit mh = outputMeshNodeAt(event->position());
                     if (mh.node >= 0) {
                         meshHoverNode = mh.node;
                         meshHoverSlice = mh.sliceId;
+                        meshHoverDrag = !mh.bezier;
                     }
                 }
                 if (newHover < 0 && meshHoverNode < 0 &&
                     activeShape.contains(event->position()))
                     overBody = true;
                 meshHoverChanged = meshHoverNode != hoverMeshNode_ ||
-                                   meshHoverSlice != hoverMeshSlice_;
+                                   meshHoverSlice != hoverMeshSlice_ ||
+                                   meshHoverDrag != hoverMeshDrag_;
                 hoverMeshNode_ = meshHoverNode;
                 hoverMeshSlice_ = meshHoverSlice;
+                hoverMeshDrag_ = meshHoverDrag;
             }
             const bool overMeshNode = mode_ == Mode::Output && hoverMeshNode_ >= 0;
-            setCursor(newHover >= 0 ? Qt::CrossCursor
-                                    : (overMeshNode ? Qt::PointingHandCursor
-                                    : (overBody ? Qt::SizeAllCursor : Qt::ArrowCursor)));
+            setCursor(newHover >= 0
+                          ? Qt::CrossCursor
+                          : (overMeshNode && hoverMeshDrag_ ? Qt::PointingHandCursor
+                                                            : (overBody ? Qt::SizeAllCursor
+                                                                        : Qt::ArrowCursor)));
             if (newHover != hoveredPointIndex_) {
                 hoveredPointIndex_ = newHover;
                 update();
@@ -2404,6 +2441,8 @@ private:
     void showAllOutputScreens() { resetView(); }
 
     // --- Output warp-mesh node handles ------------------------------------
+    /// Widget-space grab radius for mesh point handles on the Output canvas.
+    static constexpr double kNodeGrabRadius = 14.0;
     // Widget-space position of every warp node for one slice inside its screen shape rect.
     // Single source of truth shared by painting, hit-testing and dragging.
     std::vector<QPointF> outputMeshNodePositions(const SliceDef& slice,
@@ -2435,17 +2474,19 @@ private:
         uint64_t sliceId = 0;
         int node = -1;
         QPointF pos;
+        /// Bezier cage points are not 1:1 surface handles: selectable, never draggable.
+        bool bezier = false;
     };
-    /// Nearest draggable mesh node across all screen shapes. Only linear control grids are
-    /// direct-draggable: Bezier control points do not lie on the evaluated surface, so their
-    /// handles would not track the cursor 1:1.
-    MeshNodeHit outputMeshNodeAt(const QPointF& pos, double radius = 8.0) const {
+    /// Nearest warp-mesh node across all screen shapes. Bezier control grids are included
+    /// so clicking a dim cage point selects the slice instead of falling through to a body
+    /// (screen) translate; only linear grids are direct-draggable.
+    MeshNodeHit outputMeshNodeAt(const QPointF& pos, double radius = kNodeGrabRadius) const {
         MeshNodeHit best;
         double bestDist = radius;
         if (!project_) return best;
         const std::vector<OutputShape> shapes = outputLayouts();
         for (const SliceDef& s : project_->slices) {
-            if (!s.enabled || s.output.mesh.bezier) continue;
+            if (!s.enabled) continue;
             QRectF sr;
             for (const OutputShape& sh : shapes)
                 if (sh.screenId == s.screenId) {
@@ -2455,10 +2496,14 @@ private:
             if (sr.width() <= 0.0) continue;
             const std::vector<QPointF> nodes = outputMeshNodePositions(s, sr);
             for (int i = 0; i < static_cast<int>(nodes.size()); ++i) {
+                // The selected node is easier to re-grab than an untouched neighbour.
+                const double r =
+                    (s.id == sliceId_ && i == selectedMeshNode_) ? radius + 8.0 : radius;
                 const double d = QLineF(nodes[static_cast<size_t>(i)], pos).length();
-                if (d < bestDist) {
+                if (d < r && d < bestDist) {
                     bestDist = d;
-                    best = MeshNodeHit{s.id, i, nodes[static_cast<size_t>(i)]};
+                    best = MeshNodeHit{s.id, i, nodes[static_cast<size_t>(i)],
+                                       s.output.mesh.bezier};
                 }
             }
         }
@@ -2892,6 +2937,7 @@ private:
     int dragMeshNode_ = -1;
     int hoverMeshNode_ = -1;
     uint64_t hoverMeshSlice_ = 0;
+    bool hoverMeshDrag_ = false;
     int selectedMeshNode_ = -1;
     bool hasFrozenStageArea_ = false;
     QRectF frozenStageArea_;

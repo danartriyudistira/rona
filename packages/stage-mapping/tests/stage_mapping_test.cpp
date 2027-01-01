@@ -953,6 +953,58 @@ TEST_CASE("Subdivide bakes a Bezier warp into a surface-preserving linear mesh")
     CHECK(maxError < 0.06f);
 }
 
+TEST_CASE("Warp mesh offset moves content together with the editor grid") {
+    // The Output canvas draws grid node (u,v) at (u+off), so the offset is the forward
+    // displacement of the content. The renderer must therefore sample the source at
+    // (local-off): dragging a node to the right has to move the image to the right,
+    // never opposite to the handle the user is holding.
+    StageProject project = makeDefaultProject();
+    normalizeProject(project);
+    project.displays.clear();
+    ScreenDef screen;
+    screen.id = project.nextId++;
+    screen.name = "S";
+    screen.width = 64;
+    screen.height = 64;
+    project.displays.push_back(screen);
+    project.slices.clear();
+    SliceDef slice;
+    slice.id = project.nextId++;
+    slice.screenId = screen.id;
+    slice.output.mesh.cols = 2;
+    slice.output.mesh.rows = 2;
+    slice.output.mesh.offsets = {Point2f{0.1f, 0.0f}, Point2f{0.1f, 0.0f},
+                                 Point2f{0.1f, 0.0f}, Point2f{0.1f, 0.0f}};
+    project.slices.push_back(slice);
+
+    // White 16x16 block centred on the Stage at (0.5, 0.5), black elsewhere.
+    Image stage;
+    stage.allocate(64, 64, 0, 0, 0);
+    for (int y = 24; y < 40; ++y)
+        for (int x = 24; x < 40; ++x) {
+            uint8_t* p = &stage.rgba[(static_cast<size_t>(y) * 64 + x) * 4];
+            p[0] = 255;
+            p[1] = 255;
+            p[2] = 255;
+            p[3] = 255;
+        }
+
+    StageCompositor compositor;
+    Image out = compositor.renderScreen(project, stage, screen, false);
+    double sumX = 0.0;
+    int count = 0;
+    for (int y = 0; y < out.height; ++y)
+        for (int x = 0; x < out.width; ++x)
+            if (channelAt(out, x, y, 0) > 128) {
+                sumX += x;
+                ++count;
+            }
+    REQUIRE(count > 100);
+    const double centroid = (sumX / count + 0.5) / out.width;
+    INFO("warped centroid u = " << centroid);
+    CHECK(centroid == Catch::Approx(0.6).margin(0.04));
+}
+
 TEST_CASE("Stage base input (Rona default / Test Card) stretches to Stage canvas") {
     StageProject project = makeDefaultProject();
     normalizeProject(project);

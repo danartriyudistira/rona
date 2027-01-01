@@ -166,8 +166,14 @@ Tes:
   rapat. Pada mesh **linear**, titik-titik node interior/subdivisi di kanvas Output dapat
   langsung **di-drag** (handle biru kecil; 4 sudut grid tetap memakai handle perspektif
   C1–C4); posisi pointer di-inverse melalui transform Output + homografi perspektif menjadi
-  offset node screen-local. Node mesh **Bezier** ditampilkan sebagai titik redup dan belum
-  di-drag 1:1 (titik kontrolnya tidak berada pada permukaan evaluasi). Output masks
+  offset node screen-local. **Offset = perpindahan konten ke depan**: grid digambar di
+  `(u+off)` dan renderer mengambil sampel di `(local-off)`, sehingga gambar bergerak searah
+  dengan titik yang di-drag (tidak pernah terbalik). Prioritas klik di kanvas: handle
+  C1–C4 → titik mesh (radius 14 px, titik terpilih lebih longgar) → badan slice
+  (geser placement) → badan Screen; titik selalu menang agar edit point tidak pernah
+  tersasar ke screen transform. Node mesh **Bezier** ditampilkan sebagai titik redup:
+  klik hanya memilih slice/tanpa menggeser (titik kontrolnya tidak berada pada permukaan
+  evaluasi, jadi belum bisa di-drag 1:1). Output masks
   (polygon/bezier + invert), flip H/V, color correction RGB/brightness/contrast,
   **Soft Edge** (edge blend kiri/kanan/atas/bawah manual, atau **Auto Overlap** yang
   menghitung lebar fade dari overlap region Input antar-slice memakai kurva Paul Bourke

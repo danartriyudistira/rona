@@ -339,7 +339,9 @@ float4 PSSlice(VertData v_in) : TARGET
     }
     float2 wuv = float2(lu, lv);
     if (has_warp != 0)
-        wuv = wuv + sampleWarp(wuv);
+        // Forward displacement: grid node (u,v) is drawn at (u+off), so the pixel at
+        // `lu` samples the source at (lu-off) — content moves together with the grid.
+        wuv = wuv - sampleWarp(wuv);
     if (flip_h != 0) wuv.x = 1.0 - wuv.x;
     if (flip_v != 0) wuv.y = 1.0 - wuv.y;
     if (wuv.x < 0.0 || wuv.x > 1.0 || wuv.y < 0.0 || wuv.y > 1.0)
