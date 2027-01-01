@@ -178,6 +178,50 @@ struct RenderRequest {
     bool msaa = false;
     /// 0 = ACES filmic, 1 = Reinhard, 2 = linear (legacy gamma only).
     int toneMap = 0;
+
+    // --- Enhanced real-time pipeline (all defaults keep the legacy look) ----------------
+    /// false = legacy forward pass with in-shader tone mapping (fastest, current look).
+    /// true  = linear HDR scene target + optional SSAO / bloom / DoF / FXAA / post grade.
+    bool hdrPipeline = false;
+    /// Informational preset identifier (0 legacy, 1 fast, 2 balanced, 3 cinematic, 4 custom).
+    int renderPreset = 0;
+
+    /// Analytic fog (works in both legacy and enhanced pipeline). 0 off, 1 linear, 2 exp, 3 exp2.
+    int fogMode = 0;
+    Color fogColor{0.55f, 0.65f, 0.80f, 1.0f};
+    float fogDensity = 0.015f;
+    float fogStart = 2.0f;
+    float fogEnd = 40.0f;
+    /// Optional height attenuation: factor = exp(-falloff * max(0, worldY - base)).
+    float fogHeightFalloff = 0.0f;
+    float fogHeightBase = 0.0f;
+
+    /// Screen-space ambient occlusion (enhanced pipeline, disabled while MSAA is active).
+    bool ssao = false;
+    float ssaoStrength = 0.75f;
+    float ssaoRadius = 0.5f;
+
+    /// Bloom / glare (enhanced pipeline).
+    bool bloom = false;
+    float bloomThreshold = 0.8f;
+    float bloomIntensity = 0.5f;
+    float bloomRadius = 1.0f;
+
+    /// Depth of field (enhanced pipeline, disabled while MSAA is active).
+    bool dof = false;
+    float dofFocusDistance = 3.5f;
+    float dofFocusRange = 3.0f;
+    float dofStrength = 0.6f;
+
+    /// FXAA on the final LDR image (enhanced pipeline).
+    bool fxaa = false;
+
+    /// Post colour finish (enhanced pipeline).
+    float postVignette = 0.0f;
+    float postGrain = 0.0f;
+    float postChromatic = 0.0f;
+    float postSaturation = 1.0f;
+    float postContrast = 1.0f;
 };
 
 /// Renders the scene off-screen with the standalone GPU device (D3D11 or Metal) and

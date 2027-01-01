@@ -1401,6 +1401,9 @@ struct alignas(16) CBData {
     float shadowParams[4]; // enabled, bias, strength, lightIndex
     float envParams[4]; // hasEnv, intensity, rotationRad, background
     float toneParams[4]; // toneMapMode, unused...
+    float fogColor[4]; // linear-ish source colour (converted in shader)
+    float fogParams[4]; // mode, density, start, end
+    float fogHeight[4]; // falloff, base, hdrLinearFlag, unused
     float lightPosType[8][4];
     float lightDirRange[8][4];
     float lightColorIntensity[8][4];
@@ -1408,6 +1411,19 @@ struct alignas(16) CBData {
 };
 
 static_assert(sizeof(CBData) % 16 == 0, "CBData must stay 16-byte aligned");
+
+struct alignas(16) PostCBData {
+    float invViewProj[16];
+    float cameraPos[4]; // xyz, near
+    float viewport[4];  // 1/w, 1/h, w, h
+    float bloom[4];     // enabled, threshold, intensity, radius
+    float ssao[4];      // enabled, strength, radius, unused
+    float dof[4];       // enabled, focusDistance, focusRange, strength
+    float grade[4];     // vignette, grain, chromatic, time
+    float colorAdj[4];  // saturation, contrast, exposure, toneMode
+    float extra[4];     // pass-specific (blur step)
+};
+static_assert(sizeof(PostCBData) % 16 == 0, "PostCBData must stay 16-byte aligned");
 
 #if defined(_WIN32)
 const char* kShaderSource = R"(
@@ -1427,6 +1443,9 @@ cbuffer CB : register(b0) {
     float4 ShadowParams;
     float4 EnvParams;
     float4 ToneParams;
+    float4 FogColor;
+    float4 FogParams;
+    float4 FogHeight;
     float4 LightPosType[8];
     float4 LightDirRange[8];
     float4 LightColorIntensity[8];
@@ -1493,13 +1512,47 @@ float shadowVisibility(float4 lightClip) {
     float bias = ShadowParams.y;
     float2 texel = float2(1.0 / 1024.0, 1.0 / 1024.0);
     float sum = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            // Soft tent weighting across a 5x5 kernel (25 taps).
+            float w = (3.0 - abs(float(x))) * (3.0 - abs(float(y)));
             float d = shadowTex.Sample(samp, uv + float2(x, y) * texel).r;
-            sum += (ndc.z - bias <= d) ? 1.0 : 0.0;
+            sum += w * ((ndc.z - bias <= d) ? 1.0 : 0.0);
         }
     }
-    return sum / 9.0;
+    return sum / 81.0;
+}
+
+float3 fogColorLinear() { return pow(max(FogColor.rgb, 0.0001), 2.2); }
+
+float fogFactorAt(float3 wpos) {
+    if (FogParams.x < 0.5) return 0.0;
+    float dist = length(wpos - CameraPos.xyz);
+    float f = 0.0;
+    if (FogParams.x < 1.5) {
+        f = saturate((dist - FogParams.z) / max(FogParams.w - FogParams.z, 0.0001));
+    } else if (FogParams.x < 2.5) {
+        f = 1.0 - exp(-FogParams.y * dist);
+    } else {
+        float x = FogParams.y * dist;
+        f = 1.0 - exp(-x * x);
+    }
+    if (FogHeight.x > 0.0001)
+        f *= exp(-FogHeight.x * max(0.0, wpos.y - FogHeight.y));
+    return saturate(f);
+}
+
+float4 finalizeColor(float3 lin, float alpha, float3 wpos) {
+    if (FogParams.x > 0.5) {
+        float ff = fogFactorAt(wpos);
+        lin = lerp(lin, fogColorLinear(), ff);
+    }
+    if (FogHeight.z > 0.5) {
+        // HDR pipeline: output linear premultiplied colour; post pass tonemaps.
+        return float4(lin * alpha, alpha);
+    }
+    lin = toneMapColor(lin * FrameParams.x);
+    return float4(lin.b * alpha, lin.g * alpha, lin.r * alpha, alpha);
 }
 
 VSOut VS(VSIn v) {
@@ -1561,6 +1614,7 @@ float4 PS(VSOut i) : SV_TARGET {
     emissive += base * TextureParams.z;
 
     if (MatParams.w > 0.5) {
+        if (FogHeight.z > 0.5) return finalizeColor(base, alpha, i.wpos);
         float3 unlit = pow(max(base, 0.0), 1.0 / 2.2);
         return float4(unlit.b * alpha, unlit.g * alpha, unlit.r * alpha, alpha);
     }
@@ -1636,8 +1690,7 @@ float4 PS(VSOut i) : SV_TARGET {
         color += diffuseColor * irr * EnvParams.y * ao;
         color += Fenv * refl * EnvParams.y * ao;
     }
-    color = toneMapColor(color * FrameParams.x);
-    return float4(color.b * alpha, color.g * alpha, color.r * alpha, alpha);
+    return finalizeColor(color, alpha, i.wpos);
 }
 
 SkyVSOut SkyVS(uint vid : SV_VertexID) {
@@ -1654,10 +1707,218 @@ float4 SkyPS(SkyVSOut i) : SV_TARGET {
     float4 wp = mul(clip, InvViewProj);
     float3 dir = normalize(wp.xyz / wp.w - CameraPos.xyz);
     float3 c = sampleEnv(dir) * EnvParams.y;
+    if (FogHeight.z > 0.5) {
+        float ff = 0.0;
+        if (FogParams.x > 0.5) {
+            if (FogParams.x < 1.5) ff = 0.65;
+            else if (FogParams.x < 2.5) ff = 1.0 - exp(-FogParams.y * 12.0);
+            else { float x = FogParams.y * 12.0; ff = 1.0 - exp(-x * x); }
+        }
+        c = lerp(c, fogColorLinear(), saturate(ff));
+        return float4(c, 1.0);
+    }
     c = toneMapColor(c * FrameParams.x);
     return float4(c.b, c.g, c.r, 1.0);
 }
 
+)";
+
+const char* kPostShaderSource = R"(
+cbuffer PostCB : register(b0) {
+    row_major float4x4 InvViewProj;
+    float4 CameraPos; // xyz, near
+    float4 Viewport;  // 1/w, 1/h, w, h
+    float4 Bloom;     // enabled, threshold, intensity, radius
+    float4 Ssao;      // enabled, strength, radius, unused
+    float4 Dof;       // enabled, focusDistance, focusRange, strength
+    float4 Grade;     // vignette, grain, chromatic, time
+    float4 ColorAdj;  // saturation, contrast, exposure, toneMode
+    float4 Extra;     // pass-specific (blur step xy)
+};
+
+Texture2D sceneTex : register(t0);
+Texture2D bloomTex : register(t1);
+Texture2D dofTex : register(t2);
+Texture2D aoTex : register(t3);
+Texture2D depthTex : register(t4);
+SamplerState samp : register(s0);
+
+struct PostVSOut {
+    float4 pos : SV_POSITION;
+    float2 uv : TEXCOORD0;
+};
+
+PostVSOut FullVS(uint vid : SV_VertexID) {
+    float2 p = float2((vid == 1) ? 3.0 : -1.0, (vid == 2) ? 3.0 : -1.0);
+    PostVSOut o;
+    o.pos = float4(p, 0.0, 1.0);
+    o.uv = float2((p.x + 1.0) * 0.5, 1.0 - (p.y + 1.0) * 0.5);
+    return o;
+}
+
+float3 ReconstructWorld(float2 uv, float depth) {
+    float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    float4 wp = mul(clip, InvViewProj);
+    return wp.xyz / wp.w;
+}
+
+float4 AoPS(PostVSOut i) : SV_TARGET {
+    float2 uv = i.uv;
+    float depth = depthTex.Sample(samp, uv).r;
+    if (depth >= 0.9999) return float4(1.0, 1.0, 1.0, 1.0);
+    float3 pw = ReconstructWorld(uv, depth);
+    float3 n = normalize(cross(ddx(pw), ddy(pw)));
+    if (dot(n, CameraPos.xyz - pw) < 0.0) n = -n;
+    float radius = max(Ssao.z, 0.01);
+    float2 texel = max(Viewport.xy, 1e-5);
+    float worldPerPx = max(length(ddx(pw)), 1e-4);
+    float2 radiusUv = (radius / worldPerPx) * texel;
+    // Clamp the sampling footprint so near-plane pixels stay bounded.
+    float footprint = length(radiusUv / texel);
+    if (footprint > 48.0) radiusUv *= 48.0 / footprint;
+    float hash = frac(sin(dot(floor(uv / texel), float2(12.9898, 78.233))) * 43758.5453);
+    float ang0 = hash * 6.2831853;
+    float occ = 0.0;
+    const int N = 12;
+    for (int k = 0; k < N; ++k) {
+        float ang = ang0 + float(k) * 2.3999632;
+        float rr = (float(k) + 1.0) / float(N);
+        float2 off = float2(cos(ang), sin(ang)) * radiusUv * rr;
+        float2 suv = uv + off;
+        if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
+        float sd = depthTex.Sample(samp, suv).r;
+        if (sd >= 0.9999) continue;
+        float3 sp = ReconstructWorld(suv, sd);
+        float3 diff = sp - pw;
+        float d = length(diff);
+        if (d > 0.0005 && d < radius) {
+            occ += saturate(dot(n, diff / d)) * saturate(1.0 - d / radius);
+        }
+    }
+    float ao = saturate(1.0 - (occ / float(N)) * 2.2);
+    return float4(ao, ao, ao, 1.0);
+}
+
+float4 BlurPS(PostVSOut i) : SV_TARGET {
+    float2 stepUv = Extra.xy;
+    float3 c = sceneTex.Sample(samp, i.uv).rgb * 0.227027;
+    c += (sceneTex.Sample(samp, i.uv + stepUv).rgb +
+          sceneTex.Sample(samp, i.uv - stepUv).rgb) * 0.1945946;
+    c += (sceneTex.Sample(samp, i.uv + stepUv * 2.0).rgb +
+          sceneTex.Sample(samp, i.uv - stepUv * 2.0).rgb) * 0.1216216;
+    c += (sceneTex.Sample(samp, i.uv + stepUv * 3.0).rgb +
+          sceneTex.Sample(samp, i.uv - stepUv * 3.0).rgb) * 0.054054;
+    c += (sceneTex.Sample(samp, i.uv + stepUv * 4.0).rgb +
+          sceneTex.Sample(samp, i.uv - stepUv * 4.0).rgb) * 0.016216;
+    float a = sceneTex.Sample(samp, i.uv).a;
+    return float4(c, a);
+}
+
+float4 BlurAoPS(PostVSOut i) : SV_TARGET {
+    float2 stepUv = Extra.xy;
+    float c = aoTex.Sample(samp, i.uv).r * 0.227027;
+    c += (aoTex.Sample(samp, i.uv + stepUv).r +
+          aoTex.Sample(samp, i.uv - stepUv).r) * 0.1945946;
+    c += (aoTex.Sample(samp, i.uv + stepUv * 2.0).r +
+          aoTex.Sample(samp, i.uv - stepUv * 2.0).r) * 0.1216216;
+    c += (aoTex.Sample(samp, i.uv + stepUv * 3.0).r +
+          aoTex.Sample(samp, i.uv - stepUv * 3.0).r) * 0.054054;
+    c += (aoTex.Sample(samp, i.uv + stepUv * 4.0).r +
+          aoTex.Sample(samp, i.uv - stepUv * 4.0).r) * 0.016216;
+    return float4(c, c, c, 1.0);
+}
+
+float4 BrightPS(PostVSOut i) : SV_TARGET {
+    float3 c = sceneTex.Sample(samp, i.uv).rgb;
+    float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float k = max(luma - Bloom.y, 0.0) / max(luma, 1e-4);
+    return float4(c * k, 1.0);
+}
+
+float4 CompositePS(PostVSOut i) : SV_TARGET {
+    float2 uv = i.uv;
+    float rawDepth = depthTex.Sample(samp, uv).r;
+    float4 sc = sceneTex.Sample(samp, uv);
+    float alpha = saturate(sc.a);
+    float3 color = alpha > 0.001 ? sc.rgb / alpha : float3(0.0, 0.0, 0.0);
+    if (Grade.z > 0.0001) {
+        float2 dir = uv - 0.5;
+        float2 ca = dir * Grade.z * 0.02;
+        float3 r = sceneTex.Sample(samp, uv + ca).rgb;
+        float3 b = sceneTex.Sample(samp, uv - ca).rgb;
+        if (alpha > 0.001) color = float3(r.r, sc.g, b.b) / alpha;
+    }
+    if (Dof.x > 0.5 && rawDepth < 0.9999 && alpha > 0.001) {
+        float3 pw = ReconstructWorld(uv, rawDepth);
+        float dist = length(pw - CameraPos.xyz);
+        float coc = saturate(abs(dist - Dof.y) / max(Dof.z, 0.01)) * Dof.w;
+        float4 bl = dofTex.Sample(samp, uv);
+        float3 blStraight = bl.a > 0.001 ? bl.rgb / bl.a : float3(0.0, 0.0, 0.0);
+        color = lerp(color, blStraight, saturate(coc));
+    }
+    if (Ssao.x > 0.5) {
+        float ao = aoTex.Sample(samp, uv).r;
+        color *= lerp(1.0, ao, saturate(Ssao.y));
+    }
+    color *= ColorAdj.z;
+    int mode = (int)(ColorAdj.w + 0.5);
+    if (mode == 1) {
+        color = color / (1.0 + color);
+    } else if (mode == 2) {
+        color = saturate(color);
+    } else {
+        color = (color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14);
+        color = saturate(color);
+    }
+    color = pow(max(color, 0.0), 1.0 / 2.2);
+    float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
+    color = lerp(float3(luma, luma, luma), color, ColorAdj.x);
+    color = saturate((color - 0.5) * ColorAdj.y + 0.5);
+    float2 q = uv - 0.5;
+    color *= saturate(1.0 - Grade.x * dot(q, q) * 1.7);
+    if (Grade.y > 0.0001) {
+        float n = frac(sin(dot(uv * Viewport.zw + Grade.w * 61.0,
+                               float2(12.9898, 78.233))) * 43758.5453) - 0.5;
+        color += float3(n, n, n) * Grade.y;
+    }
+    color = saturate(color);
+    float3 premul = color * alpha;
+    if (Bloom.x > 0.5) premul += bloomTex.Sample(samp, uv).rgb * Bloom.z;
+    return float4(premul.b, premul.g, premul.r, alpha);
+}
+
+float4 FxaaPS(PostVSOut i) : SV_TARGET {
+    float2 uv = i.uv;
+    float2 px = Viewport.xy;
+    float3 nw = sceneTex.Sample(samp, uv + float2(-1.0, -1.0) * px).bgr;
+    float3 ne = sceneTex.Sample(samp, uv + float2(1.0, -1.0) * px).bgr;
+    float3 sw = sceneTex.Sample(samp, uv + float2(-1.0, 1.0) * px).bgr;
+    float3 se = sceneTex.Sample(samp, uv + float2(1.0, 1.0) * px).bgr;
+    float3 m = sceneTex.Sample(samp, uv).bgr;
+    float lNW = dot(nw, float3(0.299, 0.587, 0.114));
+    float lNE = dot(ne, float3(0.299, 0.587, 0.114));
+    float lSW = dot(sw, float3(0.299, 0.587, 0.114));
+    float lSE = dot(se, float3(0.299, 0.587, 0.114));
+    float lM = dot(m, float3(0.299, 0.587, 0.114));
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    float alpha = sceneTex.Sample(samp, uv).a;
+    if (lMax - lMin < max(0.0312, lMax * 0.125))
+        return float4(m.b, m.g, m.r, alpha);
+    float2 dir = float2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+    float dirReduce = max((lNW + lNE + lSW + lSE) * 0.25 * 0.125, 1.0 / 128.0);
+    float rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcp, -8.0, 8.0) * px;
+    float3 a = 0.5 * (
+        sceneTex.Sample(samp, uv + dir * (1.0 / 3.0 - 0.5)).bgr +
+        sceneTex.Sample(samp, uv + dir * (2.0 / 3.0 - 0.5)).bgr);
+    float3 b = a * 0.5 + 0.5 * (
+        sceneTex.Sample(samp, uv + dir * -0.5).bgr +
+        sceneTex.Sample(samp, uv + dir * 0.5).bgr);
+    float lB = dot(b, float3(0.299, 0.587, 0.114));
+    float3 c = (lB < lMin || lB > lMax) ? a : b;
+    return float4(c.b, c.g, c.r, alpha);
+}
 )";
 
 struct MeshGpu {
@@ -1681,6 +1942,14 @@ struct EngineState {
     ID3D11Texture2D* shadowTex = nullptr;
     ID3D11DepthStencilView* shadowDsv = nullptr;
     ID3D11ShaderResourceView* shadowSrv = nullptr;
+    ID3D11VertexShader* postVS = nullptr;
+    ID3D11PixelShader* aoPS = nullptr;
+    ID3D11PixelShader* blurPS = nullptr;
+    ID3D11PixelShader* blurAoPS = nullptr;
+    ID3D11PixelShader* brightPS = nullptr;
+    ID3D11PixelShader* compositePS = nullptr;
+    ID3D11PixelShader* fxaaPS = nullptr;
+    ID3D11Buffer* postCb = nullptr;
     ID3D11InputLayout* layout = nullptr;
     ID3D11Buffer* cb = nullptr;
     ID3D11RasterizerState* raster = nullptr;
@@ -1689,6 +1958,31 @@ struct EngineState {
     ID3D11SamplerState* sampler = nullptr;
     ID3D11Texture2D* whiteTex = nullptr;
     ID3D11ShaderResourceView* whiteSrv = nullptr;
+    struct PostTarget {
+        ID3D11Texture2D* tex = nullptr;
+        ID3D11RenderTargetView* rtv = nullptr;
+        ID3D11ShaderResourceView* srv = nullptr;
+    };
+    struct PostResources {
+        int w = 0;
+        int h = 0;
+        bool msaa = false;
+        PostTarget hdr;
+        PostTarget depth; // color-style target wrapper: rtv unused, stores tex+srv
+        ID3D11DepthStencilView* depthDsv = nullptr;
+        ID3D11Texture2D* hdrMsaaTex = nullptr;
+        ID3D11RenderTargetView* hdrMsaaRtv = nullptr;
+        ID3D11Texture2D* depthMsaaTex = nullptr;
+        ID3D11DepthStencilView* depthMsaaDsv = nullptr;
+        PostTarget ao;
+        PostTarget aoBlur;
+        PostTarget bloomA;
+        PostTarget bloomB;
+        PostTarget dofA;
+        PostTarget dofB;
+        PostTarget ldr;
+    };
+    PostResources postRes;
     struct RenderTarget {
         ID3D11Texture2D* rt = nullptr;
         ID3D11RenderTargetView* rtv = nullptr;
@@ -1802,6 +2096,51 @@ struct EngineState {
             return false;
         }
 
+        // Post-processing shaders (fullscreen triangle + AO/blur/bright/composite/FXAA).
+        auto compilePost = [&](const char* entry, const char* target, ID3DBlob** blobOut) {
+            ID3DBlob* errBlob = nullptr;
+            HRESULT phr = D3DCompile(kPostShaderSource, std::strlen(kPostShaderSource),
+                                     "rona3d_post.hlsl", nullptr, nullptr, entry, target, 0, 0,
+                                     blobOut, &errBlob);
+            if (FAILED(phr) && errBlob) {
+                std::fprintf(stderr, "rona-3d: post %s compile failed: %s\n", entry,
+                             static_cast<const char*>(errBlob->GetBufferPointer()));
+            }
+            if (errBlob) errBlob->Release();
+            return SUCCEEDED(phr);
+        };
+        ID3DBlob* pb = nullptr;
+        hr = S_OK;
+        if (!compilePost("FullVS", "vs_5_0", &pb)) hr = E_FAIL;
+        if (SUCCEEDED(hr)) hr = dev->CreateVertexShader(pb->GetBufferPointer(), pb->GetBufferSize(),
+                                                         nullptr, &postVS);
+        if (pb) { pb->Release(); pb = nullptr; }
+        auto compilePostPs = [&](const char* entry, ID3D11PixelShader** outPs) {
+            if (FAILED(hr)) return;
+            ID3DBlob* b = nullptr;
+            if (!compilePost(entry, "ps_5_0", &b)) { hr = E_FAIL; return; }
+            hr = dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, outPs);
+            b->Release();
+        };
+        compilePostPs("AoPS", &aoPS);
+        compilePostPs("BlurPS", &blurPS);
+        compilePostPs("BlurAoPS", &blurAoPS);
+        compilePostPs("BrightPS", &brightPS);
+        compilePostPs("CompositePS", &compositePS);
+        compilePostPs("FxaaPS", &fxaaPS);
+        if (FAILED(hr)) {
+            std::fprintf(stderr, "rona-3d: post shader pipeline creation failed\n");
+            release();
+            return false;
+        }
+
+        D3D11_BUFFER_DESC pcb{};
+        pcb.ByteWidth = sizeof(PostCBData);
+        pcb.Usage = D3D11_USAGE_DYNAMIC;
+        pcb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        pcb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(dev->CreateBuffer(&pcb, nullptr, &postCb))) { release(); return false; }
+
         D3D11_BUFFER_DESC cbd{};
         cbd.ByteWidth = sizeof(CBData);
         cbd.Usage = D3D11_USAGE_DEFAULT;
@@ -1862,9 +2201,12 @@ struct EngineState {
         if (FAILED(dev->CreateBlendState(&bd, &blend))) { release(); return false; }
 
         D3D11_SAMPLER_DESC sd{};
-        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.Filter = D3D11_FILTER_ANISOTROPIC;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.MaxAnisotropy = 8;
+        sd.MinLOD = 0.0f;
         sd.MaxLOD = D3D11_FLOAT32_MAX;
+        sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
         if (FAILED(dev->CreateSamplerState(&sd, &sampler))) { release(); return false; }
 
         const uint32_t white = 0xFFFFFFFFu;
@@ -1903,6 +2245,142 @@ struct EngineState {
     void releaseTargets() {
         for (auto& [key, t] : targets) releaseTarget(t);
         targets.clear();
+    }
+
+    void releasePostTarget(PostTarget& t) {
+        if (t.rtv) { t.rtv->Release(); t.rtv = nullptr; }
+        if (t.srv) { t.srv->Release(); t.srv = nullptr; }
+        if (t.tex) { t.tex->Release(); t.tex = nullptr; }
+    }
+
+    void releasePostResources() {
+        releasePostTarget(postRes.hdr);
+        releasePostTarget(postRes.depth);
+        releasePostTarget(postRes.ao);
+        releasePostTarget(postRes.aoBlur);
+        releasePostTarget(postRes.bloomA);
+        releasePostTarget(postRes.bloomB);
+        releasePostTarget(postRes.dofA);
+        releasePostTarget(postRes.dofB);
+        releasePostTarget(postRes.ldr);
+        if (postRes.depthDsv) { postRes.depthDsv->Release(); postRes.depthDsv = nullptr; }
+        if (postRes.hdrMsaaRtv) { postRes.hdrMsaaRtv->Release(); postRes.hdrMsaaRtv = nullptr; }
+        if (postRes.hdrMsaaTex) { postRes.hdrMsaaTex->Release(); postRes.hdrMsaaTex = nullptr; }
+        if (postRes.depthMsaaDsv) { postRes.depthMsaaDsv->Release(); postRes.depthMsaaDsv = nullptr; }
+        if (postRes.depthMsaaTex) { postRes.depthMsaaTex->Release(); postRes.depthMsaaTex = nullptr; }
+        postRes.w = postRes.h = 0;
+        postRes.msaa = false;
+    }
+
+    bool createPostTarget(PostTarget& t, int w, int h, DXGI_FORMAT format) {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = static_cast<UINT>(w);
+        td.Height = static_cast<UINT>(h);
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = format;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &t.tex))) return false;
+        if (FAILED(dev->CreateRenderTargetView(t.tex, nullptr, &t.rtv))) {
+            releasePostTarget(t);
+            return false;
+        }
+        if (FAILED(dev->CreateShaderResourceView(t.tex, nullptr, &t.srv))) {
+            releasePostTarget(t);
+            return false;
+        }
+        return true;
+    }
+
+    bool ensurePostResources(int w, int h, bool wantMsaa) {
+        UINT q = 0;
+        const bool msaaSupported = wantMsaa &&
+            SUCCEEDED(dev->CheckMultisampleQualityLevels(DXGI_FORMAT_R16G16B16A16_FLOAT, 4, &q)) &&
+            q > 0;
+        if (postRes.w == w && postRes.h == h && postRes.msaa == msaaSupported) return true;
+        releasePostResources();
+        if (!createPostTarget(postRes.hdr, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT)) return false;
+        // Depth target with SRV so SSAO / DoF can reconstruct world positions.
+        {
+            D3D11_TEXTURE2D_DESC dd{};
+            dd.Width = static_cast<UINT>(w);
+            dd.Height = static_cast<UINT>(h);
+            dd.MipLevels = 1;
+            dd.ArraySize = 1;
+            dd.Format = DXGI_FORMAT_R32_TYPELESS;
+            dd.SampleDesc.Count = 1;
+            dd.Usage = D3D11_USAGE_DEFAULT;
+            dd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(dev->CreateTexture2D(&dd, nullptr, &postRes.depth.tex))) {
+                releasePostResources();
+                return false;
+            }
+            D3D11_DEPTH_STENCIL_VIEW_DESC dv{};
+            dv.Format = DXGI_FORMAT_D32_FLOAT;
+            dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+            if (FAILED(dev->CreateDepthStencilView(postRes.depth.tex, &dv, &postRes.depthDsv))) {
+                releasePostResources();
+                return false;
+            }
+            D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+            sv.Format = DXGI_FORMAT_R32_FLOAT;
+            sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            sv.Texture2D.MipLevels = 1;
+            if (FAILED(dev->CreateShaderResourceView(postRes.depth.tex, &sv, &postRes.depth.srv))) {
+                releasePostResources();
+                return false;
+            }
+        }
+        if (msaaSupported) {
+            D3D11_TEXTURE2D_DESC md{};
+            md.Width = static_cast<UINT>(w);
+            md.Height = static_cast<UINT>(h);
+            md.MipLevels = 1;
+            md.ArraySize = 1;
+            md.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            md.SampleDesc.Count = 4;
+            md.Usage = D3D11_USAGE_DEFAULT;
+            md.BindFlags = D3D11_BIND_RENDER_TARGET;
+            if (FAILED(dev->CreateTexture2D(&md, nullptr, &postRes.hdrMsaaTex)) ||
+                FAILED(dev->CreateRenderTargetView(postRes.hdrMsaaTex, nullptr,
+                                                   &postRes.hdrMsaaRtv))) {
+                releasePostResources();
+                return false;
+            }
+            D3D11_TEXTURE2D_DESC dd = md;
+            dd.Format = DXGI_FORMAT_R32_TYPELESS;
+            dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+            if (FAILED(dev->CreateTexture2D(&dd, nullptr, &postRes.depthMsaaTex))) {
+                releasePostResources();
+                return false;
+            }
+            D3D11_DEPTH_STENCIL_VIEW_DESC dv{};
+            dv.Format = DXGI_FORMAT_D32_FLOAT;
+            dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
+            if (FAILED(dev->CreateDepthStencilView(postRes.depthMsaaTex, &dv,
+                                                   &postRes.depthMsaaDsv))) {
+                releasePostResources();
+                return false;
+            }
+        }
+        const int hw = std::max(1, (w + 1) / 2);
+        const int hh = std::max(1, (h + 1) / 2);
+        if (!createPostTarget(postRes.ao, hw, hh, DXGI_FORMAT_R8_UNORM) ||
+            !createPostTarget(postRes.aoBlur, hw, hh, DXGI_FORMAT_R8_UNORM) ||
+            !createPostTarget(postRes.bloomA, hw, hh, DXGI_FORMAT_R16G16B16A16_FLOAT) ||
+            !createPostTarget(postRes.bloomB, hw, hh, DXGI_FORMAT_R16G16B16A16_FLOAT) ||
+            !createPostTarget(postRes.dofA, hw, hh, DXGI_FORMAT_R16G16B16A16_FLOAT) ||
+            !createPostTarget(postRes.dofB, hw, hh, DXGI_FORMAT_R16G16B16A16_FLOAT) ||
+            !createPostTarget(postRes.ldr, w, h, DXGI_FORMAT_R8G8B8A8_UNORM)) {
+            releasePostResources();
+            return false;
+        }
+        postRes.w = w;
+        postRes.h = h;
+        postRes.msaa = msaaSupported;
+        return true;
     }
 
     RenderTarget* ensureTarget(int w, int h, bool wantMsaa = false) {
@@ -2086,6 +2564,15 @@ struct EngineState {
 
     void release() {
         releaseTargets();
+        releasePostResources();
+        if (postCb) { postCb->Release(); postCb = nullptr; }
+        if (fxaaPS) { fxaaPS->Release(); fxaaPS = nullptr; }
+        if (compositePS) { compositePS->Release(); compositePS = nullptr; }
+        if (brightPS) { brightPS->Release(); brightPS = nullptr; }
+        if (blurAoPS) { blurAoPS->Release(); blurAoPS = nullptr; }
+        if (blurPS) { blurPS->Release(); blurPS = nullptr; }
+        if (aoPS) { aoPS->Release(); aoPS = nullptr; }
+        if (postVS) { postVS->Release(); postVS = nullptr; }
         if (dynVb) {
             dynVb->Release();
             dynVb = nullptr;
@@ -2140,6 +2627,34 @@ bool createTextureFromDesc(const TextureDesc& td, ID3D11Texture2D** outTex,
                            ID3D11ShaderResourceView** outSrv) {
     EngineState& s = state();
     if (!s.dev || td.width <= 0 || td.height <= 0 || !td.bgra) return false;
+    const UINT pitch = static_cast<UINT>(td.stride > 0 ? td.stride : td.width * 4);
+    // Preferred path: full mip chain generated on the GPU (reduces shimmer/aliasing).
+    {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(td.width);
+        desc.Height = static_cast<UINT>(td.height);
+        desc.MipLevels = 0;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        if (SUCCEEDED(s.dev->CreateTexture2D(&desc, nullptr, outTex))) {
+            s.ctx->UpdateSubresource(*outTex, 0, nullptr, td.bgra, pitch, 0);
+            D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+            sv.Format = desc.Format;
+            sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            sv.Texture2D.MipLevels = static_cast<UINT>(-1);
+            if (SUCCEEDED(s.dev->CreateShaderResourceView(*outTex, &sv, outSrv))) {
+                s.ctx->GenerateMips(*outSrv);
+                return true;
+            }
+            (*outTex)->Release();
+            *outTex = nullptr;
+        }
+    }
+    // Fallback: immutable single-mip texture.
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = static_cast<UINT>(td.width);
     desc.Height = static_cast<UINT>(td.height);
@@ -2151,7 +2666,7 @@ bool createTextureFromDesc(const TextureDesc& td, ID3D11Texture2D** outTex,
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     D3D11_SUBRESOURCE_DATA init{};
     init.pSysMem = td.bgra;
-    init.SysMemPitch = static_cast<UINT>(td.stride > 0 ? td.stride : td.width * 4);
+    init.SysMemPitch = pitch;
     if (FAILED(s.dev->CreateTexture2D(&desc, &init, outTex))) return false;
     if (FAILED(s.dev->CreateShaderResourceView(*outTex, nullptr, outSrv))) {
         (*outTex)->Release();
@@ -2326,10 +2841,12 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
     EngineState& s = state();
     if (!s.createDevice()) return false;
 
-    const float scale = std::clamp(request.internalScale, 0.25f, 1.0f);
+    const float scale = std::clamp(request.internalScale, 0.25f, 2.0f);
     const int rw = std::clamp(static_cast<int>(std::lround(request.width * scale)), 16, 4096);
     const int rh = std::clamp(static_cast<int>(std::lround(request.height * scale)), 16, 4096);
-    EngineState::RenderTarget* target = s.ensureTarget(rw, rh, request.msaa);
+    bool useHdr = false;
+    if (request.hdrPipeline && s.ensurePostResources(rw, rh, request.msaa)) useHdr = true;
+    EngineState::RenderTarget* target = s.ensureTarget(rw, rh, useHdr ? false : request.msaa);
     if (!target) return false;
 
     ID3D11Texture2D* envTex = nullptr;
@@ -2342,8 +2859,20 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
         if (envTex) { envTex->Release(); envTex = nullptr; }
     };
 
-    ID3D11RenderTargetView* rtv = target->samples > 1 ? target->msaaRtv : target->rtv;
-    ID3D11DepthStencilView* activeDsv = target->samples > 1 ? target->msaaDsv : target->dsv;
+    ID3D11RenderTargetView* rtv = target->rtv;
+    ID3D11DepthStencilView* activeDsv = target->dsv;
+    if (useHdr) {
+        if (s.postRes.msaa) {
+            rtv = s.postRes.hdrMsaaRtv;
+            activeDsv = s.postRes.depthMsaaDsv;
+        } else {
+            rtv = s.postRes.hdr.rtv;
+            activeDsv = s.postRes.depthDsv;
+        }
+    } else if (target->samples > 1) {
+        rtv = target->msaaRtv;
+        activeDsv = target->msaaDsv;
+    }
     s.ctx->OMSetRenderTargets(1, &rtv, activeDsv);
     D3D11_VIEWPORT vp{};
     vp.Width = static_cast<float>(rw);
@@ -2353,9 +2882,13 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
     s.ctx->RSSetViewports(1, &vp);
 
     const float ca = std::clamp(request.clearColor.a, 0.0f, 1.0f);
-    const float clear[4] = {std::clamp(request.clearColor.b, 0.0f, 1.0f) * ca,
-                            std::clamp(request.clearColor.g, 0.0f, 1.0f) * ca,
-                            std::clamp(request.clearColor.r, 0.0f, 1.0f) * ca, ca};
+    auto toLinearClear = [&](float v) {
+        v = std::clamp(v, 0.0f, 1.0f);
+        return useHdr ? std::pow(v, 2.2f) : v;
+    };
+    const float clear[4] = {toLinearClear(request.clearColor.b) * ca,
+                            toLinearClear(request.clearColor.g) * ca,
+                            toLinearClear(request.clearColor.r) * ca, ca};
     s.ctx->ClearRenderTargetView(rtv, clear);
     s.ctx->ClearDepthStencilView(activeDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
 
@@ -2551,6 +3084,18 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
         skyCb.envParams[3] = 1.0f;
         skyCb.toneParams[0] = static_cast<float>(std::clamp(request.toneMap, 0, 2));
         skyCb.frameParams[0] = std::clamp(request.exposure, 0.05f, 8.0f);
+        skyCb.fogColor[0] = request.fogColor.r;
+        skyCb.fogColor[1] = request.fogColor.g;
+        skyCb.fogColor[2] = request.fogColor.b;
+        skyCb.fogColor[3] = 1.0f;
+        skyCb.fogParams[0] = static_cast<float>(std::clamp(request.fogMode, 0, 3));
+        skyCb.fogParams[1] = std::max(0.0f, request.fogDensity);
+        skyCb.fogParams[2] = request.fogStart;
+        skyCb.fogParams[3] = std::max(request.fogStart + 0.01f, request.fogEnd);
+        skyCb.fogHeight[0] = std::max(0.0f, request.fogHeightFalloff);
+        skyCb.fogHeight[1] = request.fogHeightBase;
+        skyCb.fogHeight[2] = useHdr ? 1.0f : 0.0f;
+        skyCb.fogHeight[3] = 0.0f;
         s.ctx->UpdateSubresource(s.cb, 0, nullptr, &skyCb, 0, 0);
         ID3D11Buffer* cbs[1] = {s.cb};
         s.ctx->VSSetConstantBuffers(0, 1, cbs);
@@ -2721,6 +3266,18 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
         baseCb.envParams[2] = request.environmentRotationDeg * 0.01745329252f;
         baseCb.envParams[3] = (hasEnv && request.environmentBackground) ? 1.0f : 0.0f;
         baseCb.toneParams[0] = static_cast<float>(std::clamp(request.toneMap, 0, 2));
+        baseCb.fogColor[0] = request.fogColor.r;
+        baseCb.fogColor[1] = request.fogColor.g;
+        baseCb.fogColor[2] = request.fogColor.b;
+        baseCb.fogColor[3] = 1.0f;
+        baseCb.fogParams[0] = static_cast<float>(std::clamp(request.fogMode, 0, 3));
+        baseCb.fogParams[1] = std::max(0.0f, request.fogDensity);
+        baseCb.fogParams[2] = request.fogStart;
+        baseCb.fogParams[3] = std::max(request.fogStart + 0.01f, request.fogEnd);
+        baseCb.fogHeight[0] = std::max(0.0f, request.fogHeightFalloff);
+        baseCb.fogHeight[1] = request.fogHeightBase;
+        baseCb.fogHeight[2] = useHdr ? 1.0f : 0.0f;
+        baseCb.fogHeight[3] = 0.0f;
         std::memcpy(baseCb.lightPosType, lightPosType, sizeof(lightPosType));
         std::memcpy(baseCb.lightDirRange, lightDirRange, sizeof(lightDirRange));
         std::memcpy(baseCb.lightColorIntensity, lightColorIntensity, sizeof(lightColorIntensity));
@@ -2881,10 +3438,180 @@ bool render(const RenderRequest& request, std::vector<uint8_t>& outBgra, int& ou
     }
 
     {
-        ID3D11ShaderResourceView* nullSrvs[2] = {nullptr, nullptr};
-        s.ctx->PSSetShaderResources(5, 2, nullSrvs);
+        ID3D11ShaderResourceView* nullSrvs[7] = {nullptr, nullptr, nullptr, nullptr,
+                                                 nullptr, nullptr, nullptr};
+        s.ctx->PSSetShaderResources(0, 7, nullSrvs);
     }
-    if (target->samples > 1) {
+    if (useHdr) {
+        const int hw = std::max(1, (rw + 1) / 2);
+        const int hh = std::max(1, (rh + 1) / 2);
+        if (s.postRes.msaa) {
+            s.ctx->ResolveSubresource(s.postRes.hdr.tex, 0, s.postRes.hdrMsaaTex, 0,
+                                      DXGI_FORMAT_R16G16B16A16_FLOAT);
+        }
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        s.ctx->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+        auto bindPostCb = [&](const PostCBData& data) {
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (SUCCEEDED(s.ctx->Map(s.postCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+                std::memcpy(mapped.pData, &data, sizeof(data));
+                s.ctx->Unmap(s.postCb, 0);
+            }
+            ID3D11Buffer* pcbs[1] = {s.postCb};
+            s.ctx->PSSetConstantBuffers(0, 1, pcbs);
+            s.ctx->VSSetConstantBuffers(0, 1, pcbs);
+        };
+        auto bindPostSrvs = [&](ID3D11ShaderResourceView* t0, ID3D11ShaderResourceView* t1,
+                                ID3D11ShaderResourceView* t2, ID3D11ShaderResourceView* t3,
+                                ID3D11ShaderResourceView* t4) {
+            // Unbind any previous post render target first so its SRV is not dropped by the
+            // D3D11 RTV/SRV hazard rule when it becomes the next pass's input.
+            ID3D11RenderTargetView* none[1] = {nullptr};
+            s.ctx->OMSetRenderTargets(1, none, nullptr);
+            ID3D11ShaderResourceView* srvs[5] = {t0 ? t0 : s.whiteSrv, t1 ? t1 : s.whiteSrv,
+                                                 t2 ? t2 : s.whiteSrv, t3 ? t3 : s.whiteSrv,
+                                                 t4 ? t4 : s.whiteSrv};
+            s.ctx->PSSetShaderResources(0, 5, srvs);
+        };
+        auto drawPost = [&](ID3D11RenderTargetView* outRtv, int vw, int vh,
+                            ID3D11PixelShader* ps) {
+            ID3D11RenderTargetView* targetsOut[1] = {outRtv};
+            s.ctx->OMSetRenderTargets(1, targetsOut, nullptr);
+            D3D11_VIEWPORT pv{};
+            pv.Width = static_cast<float>(vw);
+            pv.Height = static_cast<float>(vh);
+            pv.MaxDepth = 1.0f;
+            s.ctx->RSSetViewports(1, &pv);
+            s.ctx->IASetInputLayout(nullptr);
+            s.ctx->VSSetShader(s.postVS, nullptr, 0);
+            s.ctx->PSSetShader(ps, nullptr, 0);
+            ID3D11SamplerState* postSamp = s.sampler;
+            s.ctx->PSSetSamplers(0, 1, &postSamp);
+            s.ctx->RSSetState(s.raster);
+            s.ctx->OMSetDepthStencilState(s.skyDepthState, 0);
+            s.ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+            s.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            s.ctx->Draw(3, 0);
+        };
+
+        PostCBData pcb{};
+        const Mat4 invViewProj = invert4(viewProj);
+        std::memcpy(pcb.invViewProj, invViewProj.m, sizeof(invViewProj.m));
+        pcb.cameraPos[0] = camPos.x;
+        pcb.cameraPos[1] = camPos.y;
+        pcb.cameraPos[2] = camPos.z;
+        pcb.cameraPos[3] = request.camera.nearZ;
+        pcb.viewport[0] = 1.0f / static_cast<float>(rw);
+        pcb.viewport[1] = 1.0f / static_cast<float>(rh);
+        pcb.viewport[2] = static_cast<float>(rw);
+        pcb.viewport[3] = static_cast<float>(rh);
+        pcb.bloom[0] = request.bloom ? 1.0f : 0.0f;
+        pcb.bloom[1] = std::max(0.0f, request.bloomThreshold);
+        pcb.bloom[2] = std::max(0.0f, request.bloomIntensity);
+        pcb.bloom[3] = std::max(0.05f, request.bloomRadius);
+        pcb.ssao[0] = request.ssao ? 1.0f : 0.0f;
+        pcb.ssao[1] = std::clamp(request.ssaoStrength, 0.0f, 1.0f);
+        pcb.ssao[2] = std::max(0.01f, request.ssaoRadius);
+        pcb.ssao[3] = 0.0f;
+        pcb.dof[0] = request.dof ? 1.0f : 0.0f;
+        pcb.dof[1] = std::max(0.01f, request.dofFocusDistance);
+        pcb.dof[2] = std::max(0.01f, request.dofFocusRange);
+        pcb.dof[3] = std::clamp(request.dofStrength, 0.0f, 1.0f);
+        pcb.grade[0] = std::clamp(request.postVignette, 0.0f, 1.0f);
+        pcb.grade[1] = std::clamp(request.postGrain, 0.0f, 1.0f);
+        pcb.grade[2] = std::clamp(request.postChromatic, 0.0f, 1.0f);
+        pcb.grade[3] = static_cast<float>(std::fmod(std::max(0.0, request.time), 1000.0));
+        pcb.colorAdj[0] = std::clamp(request.postSaturation, 0.0f, 3.0f);
+        pcb.colorAdj[1] = std::clamp(request.postContrast, 0.0f, 3.0f);
+        pcb.colorAdj[2] = std::clamp(request.exposure, 0.05f, 8.0f);
+        pcb.colorAdj[3] = static_cast<float>(std::clamp(request.toneMap, 0, 2));
+
+        // SSAO (half-res, skipped while MSAA is active because MSAA depth is not sampleable).
+        const bool doSsao = request.ssao && !s.postRes.msaa;
+        if (doSsao) {
+            PostCBData aoCb = pcb;
+            aoCb.extra[0] = 0.0f;
+            bindPostCb(aoCb);
+            bindPostSrvs(nullptr, nullptr, nullptr, nullptr, s.postRes.depth.srv);
+            drawPost(s.postRes.ao.rtv, hw, hh, s.aoPS);
+            // Separable blur of the AO buffer.
+            const float aoStep = 1.0f / static_cast<float>(hw);
+            PostCBData hCb = pcb;
+            hCb.extra[0] = aoStep;
+            hCb.extra[1] = 0.0f;
+            bindPostCb(hCb);
+            bindPostSrvs(nullptr, nullptr, nullptr, s.postRes.ao.srv, nullptr);
+            drawPost(s.postRes.aoBlur.rtv, hw, hh, s.blurAoPS);
+            PostCBData vCb = pcb;
+            vCb.extra[0] = 0.0f;
+            vCb.extra[1] = 1.0f / static_cast<float>(hh);
+            bindPostCb(vCb);
+            bindPostSrvs(nullptr, nullptr, nullptr, s.postRes.aoBlur.srv, nullptr);
+            drawPost(s.postRes.ao.rtv, hw, hh, s.blurAoPS);
+            pcb.ssao[0] = 1.0f;
+        }
+
+        // Bloom: bright-pass + separable blur at half resolution.
+        const bool doBloom = request.bloom;
+        if (doBloom) {
+            bindPostCb(pcb);
+            bindPostSrvs(s.postRes.hdr.srv, nullptr, nullptr, nullptr, nullptr);
+            drawPost(s.postRes.bloomA.rtv, hw, hh, s.brightPS);
+            const float br = pcb.bloom[3];
+            PostCBData hCb = pcb;
+            hCb.extra[0] = br / static_cast<float>(hw);
+            hCb.extra[1] = 0.0f;
+            bindPostCb(hCb);
+            bindPostSrvs(s.postRes.bloomA.srv, nullptr, nullptr, nullptr, nullptr);
+            drawPost(s.postRes.bloomB.rtv, hw, hh, s.blurPS);
+            PostCBData vCb = pcb;
+            vCb.extra[0] = 0.0f;
+            vCb.extra[1] = br / static_cast<float>(hh);
+            bindPostCb(vCb);
+            bindPostSrvs(s.postRes.bloomB.srv, nullptr, nullptr, nullptr, nullptr);
+            drawPost(s.postRes.bloomA.rtv, hw, hh, s.blurPS);
+            pcb.bloom[0] = 1.0f;
+        }
+
+        // DoF: blur a half-res copy, composite blends by CoC from depth.
+        const bool doDof = request.dof && !s.postRes.msaa;
+        if (doDof) {
+            PostCBData hCb = pcb;
+            hCb.extra[0] = 1.5f / static_cast<float>(hw);
+            hCb.extra[1] = 0.0f;
+            bindPostCb(hCb);
+            bindPostSrvs(s.postRes.hdr.srv, nullptr, nullptr, nullptr, nullptr);
+            drawPost(s.postRes.dofA.rtv, hw, hh, s.blurPS);
+            PostCBData vCb = pcb;
+            vCb.extra[0] = 0.0f;
+            vCb.extra[1] = 1.5f / static_cast<float>(hh);
+            bindPostCb(vCb);
+            bindPostSrvs(s.postRes.dofA.srv, nullptr, nullptr, nullptr, nullptr);
+            drawPost(s.postRes.dofB.rtv, hw, hh, s.blurPS);
+            pcb.dof[0] = 1.0f;
+        } else {
+            pcb.dof[0] = 0.0f;
+        }
+
+        // Composite to LDR (and optional FXAA into the final output target).
+        bindPostCb(pcb);
+        bindPostSrvs(s.postRes.hdr.srv,
+                     doBloom ? s.postRes.bloomA.srv : nullptr,
+                     doDof ? s.postRes.dofB.srv : nullptr,
+                     doSsao ? s.postRes.ao.srv : nullptr,
+                     s.postRes.depth.srv);
+        ID3D11RenderTargetView* compositeOut = request.fxaa ? s.postRes.ldr.rtv : target->rtv;
+        drawPost(compositeOut, rw, rh, s.compositePS);
+        if (request.fxaa) {
+            bindPostCb(pcb);
+            bindPostSrvs(s.postRes.ldr.srv, nullptr, nullptr, nullptr, nullptr);
+            drawPost(target->rtv, rw, rh, s.fxaaPS);
+        }
+        ID3D11ShaderResourceView* nullSrvs[7] = {nullptr, nullptr, nullptr, nullptr,
+                                                 nullptr, nullptr, nullptr};
+        s.ctx->PSSetShaderResources(0, 7, nullSrvs);
+    } else if (target->samples > 1) {
         s.ctx->ResolveSubresource(target->rt, 0, target->msaaRt, 0,
                                   DXGI_FORMAT_R8G8B8A8_UNORM);
     }

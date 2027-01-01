@@ -76,13 +76,33 @@ static inline float shadowVisibility(float4 lightClip, depth2d<float> shadowTex,
         return 1.0f;
     float2 texel = float2(1.0f / 1024.0f, 1.0f / 1024.0f);
     float sum = 0.0f;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            float w = (3.0f - abs(float(x))) * (3.0f - abs(float(y)));
             float d = shadowTex.sample(samp, uv + float2(x, y) * texel);
-            sum += (ndc.z - bias <= d) ? 1.0f : 0.0f;
+            sum += w * ((ndc.z - bias <= d) ? 1.0f : 0.0f);
         }
     }
-    return sum / 9.0f;
+    return sum / 81.0f;
+}
+static inline float3 fogColorLinear(constant CB& cb) {
+    return pow(max(cb.FogColor.rgb, float3(0.0001f)), float3(2.2f));
+}
+static inline float fogFactorAt(constant CB& cb, float3 wpos) {
+    if (cb.FogParams.x < 0.5f) return 0.0f;
+    float dist = length(wpos - cb.CameraPos.xyz);
+    float f = 0.0f;
+    if (cb.FogParams.x < 1.5f) {
+        f = saturatef((dist - cb.FogParams.z) / max(cb.FogParams.w - cb.FogParams.z, 0.0001f));
+    } else if (cb.FogParams.x < 2.5f) {
+        f = 1.0f - exp(-cb.FogParams.y * dist);
+    } else {
+        float x = cb.FogParams.y * dist;
+        f = 1.0f - exp(-x * x);
+    }
+    if (cb.FogHeight.x > 0.0001f)
+        f *= exp(-cb.FogHeight.x * max(0.0f, wpos.y - cb.FogHeight.y));
+    return saturatef(f);
 }
 vertex VSOut vsMain(uint vid [[vertex_id]],
                     constant CB& cb [[buffer(0)]],
@@ -227,6 +247,9 @@ fragment float4 fsMain(VSOut in [[stage_in]],
         color += diffuseColor * irr * cb.EnvParams.y * ao;
         color += Fenv * refl * cb.EnvParams.y * ao;
     }
+    if (cb.FogParams.x > 0.5f) {
+        color = mix(color, fogColorLinear(cb), fogFactorAt(cb, in.wpos));
+    }
     int mode = int(cb.ToneParams.x + 0.5f);
     color = toneMapColor(color * cb.FrameParams.x, mode);
     return float4(color.r * alpha, color.g * alpha, color.b * alpha, alpha);
@@ -248,6 +271,13 @@ fragment float4 skyPS(SkyVSOut i [[stage_in]],
     float4 wp = rowMul(clip, cb.InvViewProj);
     float3 dir = normalize(wp.xyz / wp.w - cb.CameraPos.xyz);
     float3 c = sampleEnv(dir, envTex, samp, cb.EnvParams.z) * cb.EnvParams.y;
+    if (cb.FogParams.x > 0.5f) {
+        float ff = 0.0f;
+        if (cb.FogParams.x < 1.5f) ff = 0.65f;
+        else if (cb.FogParams.x < 2.5f) ff = 1.0f - exp(-cb.FogParams.y * 12.0f);
+        else { float x = cb.FogParams.y * 12.0f; ff = 1.0f - exp(-x * x); }
+        c = mix(c, fogColorLinear(cb), saturatef(ff));
+    }
     int mode = int(cb.ToneParams.x + 0.5f);
     c = toneMapColor(c * cb.FrameParams.x, mode);
     return float4(c.r, c.g, c.b, 1.0f);
@@ -435,7 +465,8 @@ struct MetalEngineState {
             MTLSamplerDescriptor* sd = [[MTLSamplerDescriptor alloc] init];
             sd.minFilter = MTLSamplerMinMagFilterLinear;
             sd.magFilter = MTLSamplerMinMagFilterLinear;
-            sd.mipFilter = MTLSamplerMipFilterNotMipmapped;
+            sd.mipFilter = MTLSamplerMipFilterLinear;
+            sd.maxAnisotropy = 8;
             sd.sAddressMode = MTLSamplerAddressModeClampToEdge;
             sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
             sampler = [device newSamplerStateWithDescriptor:sd];
@@ -552,7 +583,7 @@ struct MetalEngineState {
                 texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                              width:static_cast<NSUInteger>(td.width)
                                             height:static_cast<NSUInteger>(td.height)
-                                         mipmapped:NO];
+                                         mipmapped:YES];
             d.usage = MTLTextureUsageShaderRead;
             d.storageMode = MTLStorageModeShared;
             tex = [device newTextureWithDescriptor:d];
@@ -561,6 +592,14 @@ struct MetalEngineState {
                        mipmapLevel:0
                          withBytes:td.bgra
                        bytesPerRow:static_cast<NSUInteger>(stride)];
+                id<MTLCommandBuffer> cb = [queue commandBuffer];
+                id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+                if (blit) {
+                    [blit generateMipmapsForTexture:tex];
+                    [blit endEncoding];
+                }
+                [cb commit];
+                [cb waitUntilCompleted];
             }
         }
         return tex;
@@ -728,7 +767,7 @@ bool renderMetal(const RenderRequest& request, std::vector<uint8_t>& outBgra, in
         MetalEngineState& s = metalState();
         if (!s.createDevice()) return false;
 
-        const float scale = std::clamp(request.internalScale, 0.25f, 1.0f);
+        const float scale = std::clamp(request.internalScale, 0.25f, 2.0f);
         const int rw =
             std::clamp(static_cast<int>(std::lround(request.width * scale)), 16, 4096);
         const int rh =
@@ -967,6 +1006,18 @@ bool renderMetal(const RenderRequest& request, std::vector<uint8_t>& outBgra, in
             skyCb.envParams[3] = 1.0f;
             skyCb.toneParams[0] = static_cast<float>(std::clamp(request.toneMap, 0, 2));
             skyCb.frameParams[0] = std::clamp(request.exposure, 0.05f, 8.0f);
+            skyCb.fogColor[0] = request.fogColor.r;
+            skyCb.fogColor[1] = request.fogColor.g;
+            skyCb.fogColor[2] = request.fogColor.b;
+            skyCb.fogColor[3] = 1.0f;
+            skyCb.fogParams[0] = static_cast<float>(std::clamp(request.fogMode, 0, 3));
+            skyCb.fogParams[1] = std::max(0.0f, request.fogDensity);
+            skyCb.fogParams[2] = request.fogStart;
+            skyCb.fogParams[3] = std::max(request.fogStart + 0.01f, request.fogEnd);
+            skyCb.fogHeight[0] = std::max(0.0f, request.fogHeightFalloff);
+            skyCb.fogHeight[1] = request.fogHeightBase;
+            skyCb.fogHeight[2] = 0.0f;
+            skyCb.fogHeight[3] = 0.0f;
             [enc setRenderPipelineState:msaa ? s.skyPipelineMsaa : s.skyPipeline];
             [enc setDepthStencilState:s.skyDepthState];
             [enc setVertexBytes:&skyCb length:sizeof(CBData) atIndex:0];
@@ -1122,6 +1173,18 @@ bool renderMetal(const RenderRequest& request, std::vector<uint8_t>& outBgra, in
             baseCb.envParams[2] = request.environmentRotationDeg * 0.01745329252f;
             baseCb.envParams[3] = (hasEnv && request.environmentBackground) ? 1.0f : 0.0f;
             baseCb.toneParams[0] = static_cast<float>(std::clamp(request.toneMap, 0, 2));
+            baseCb.fogColor[0] = request.fogColor.r;
+            baseCb.fogColor[1] = request.fogColor.g;
+            baseCb.fogColor[2] = request.fogColor.b;
+            baseCb.fogColor[3] = 1.0f;
+            baseCb.fogParams[0] = static_cast<float>(std::clamp(request.fogMode, 0, 3));
+            baseCb.fogParams[1] = std::max(0.0f, request.fogDensity);
+            baseCb.fogParams[2] = request.fogStart;
+            baseCb.fogParams[3] = std::max(request.fogStart + 0.01f, request.fogEnd);
+            baseCb.fogHeight[0] = std::max(0.0f, request.fogHeightFalloff);
+            baseCb.fogHeight[1] = request.fogHeightBase;
+            baseCb.fogHeight[2] = 0.0f;
+            baseCb.fogHeight[3] = 0.0f;
             std::memcpy(baseCb.lightPosType, lightPosType, sizeof(lightPosType));
             std::memcpy(baseCb.lightDirRange, lightDirRange, sizeof(lightDirRange));
             std::memcpy(baseCb.lightColorIntensity, lightColorIntensity,

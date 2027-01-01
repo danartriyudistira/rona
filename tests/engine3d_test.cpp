@@ -5,6 +5,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <cstdlib>
+
+#include <QImage>
 #include <string>
 #include <vector>
 
@@ -685,4 +689,209 @@ TEST_CASE("engine3d stays stable across combined MSAA, shadows, environment and 
     CHECK(countVisible(again, w, h) > static_cast<size_t>(w) * h / 2);
     CHECK(std::fabs(meanLuma(again, w, h) - firstLuma) < 2.0);
     shutdown();
+}
+
+TEST_CASE("engine3d enhanced pipeline renders fog, SSAO, bloom, DoF, FXAA and SSAA") {
+    auto makeScene = []() {
+        RenderRequest req;
+        req.width = 192;
+        req.height = 192;
+        req.ambient = 0.35f;
+        req.exposure = 1.0f;
+        req.clearColor = {0.0f, 0.0f, 0.0f, 0.0f};
+        req.camera.position[2] = 4.0f;
+
+        GeometryDesc floor;
+        floor.mesh.shape = MeshShape::Plane;
+        floor.mesh.size = 3.0f;
+        floor.position[1] = -0.42f;
+        floor.material.baseColor = {0.6f, 0.6f, 0.65f, 1.0f};
+        floor.material.metallic = 0.0f;
+        floor.material.roughness = 0.85f;
+        floor.material.useTexture = false;
+        req.geometries.push_back(floor);
+
+        GeometryDesc sphere;
+        sphere.mesh.shape = MeshShape::Sphere;
+        sphere.mesh.size = 0.8f;
+        sphere.material.baseColor = {0.9f, 0.25f, 0.1f, 1.0f};
+        sphere.material.metallic = 0.1f;
+        sphere.material.roughness = 0.4f;
+        sphere.material.emission = 1.2f;
+        sphere.material.useTexture = false;
+        req.geometries.push_back(sphere);
+
+        LightDesc light;
+        light.type = LightType::Directional;
+        light.intensity = 2.2f;
+        light.direction[0] = -0.4f;
+        light.direction[1] = -1.0f;
+        light.direction[2] = -0.5f;
+        light.castShadow = true;
+        req.lights.push_back(light);
+        return req;
+    };
+    auto renderOk = [](const RenderRequest& req, std::vector<uint8_t>& bgra, int& w, int& h) {
+        bgra.clear();
+        const bool ok = render(req, bgra, w, h);
+        REQUIRE(ok);
+        REQUIRE(w == static_cast<int>(std::lround(req.width *
+                                                  std::clamp(req.internalScale, 0.25f, 2.0f))));
+        REQUIRE(h == static_cast<int>(std::lround(req.height *
+                                                  std::clamp(req.internalScale, 0.25f, 2.0f))));
+        REQUIRE(bgra.size() == static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+        size_t lit = 0;
+        for (size_t i = 0; i + 3 < bgra.size(); i += 4)
+            if (bgra[i] || bgra[i + 1] || bgra[i + 2] || bgra[i + 3]) ++lit;
+        REQUIRE(lit > 1000);
+    };
+    auto diffPixels = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+        if (a.size() != b.size()) return std::numeric_limits<size_t>::max();
+        size_t diff = 0;
+        for (size_t i = 0; i + 3 < a.size(); i += 4) {
+            const int d = std::abs(int(a[i]) - int(b[i])) + std::abs(int(a[i + 1]) - int(b[i + 1])) +
+                          std::abs(int(a[i + 2]) - int(b[i + 2])) + std::abs(int(a[i + 3]) - int(b[i + 3]));
+            if (d > 8) ++diff;
+        }
+        return diff;
+    };
+    auto meanLuma = [](const std::vector<uint8_t>& bgra) {
+        double sum = 0.0;
+        for (size_t i = 0; i + 3 < bgra.size(); i += 4)
+            sum += 0.114 * bgra[i] + 0.587 * bgra[i + 1] + 0.299 * bgra[i + 2];
+        return sum / static_cast<double>(bgra.size() / 4);
+    };
+
+    std::vector<uint8_t> legacy, fast, balanced, cinematic, bloomOff, ssaoOff, dofOff, fogOff;
+    int w = 0, h = 0;
+
+    RenderRequest base = makeScene();
+    base.shadows = true;
+    renderOk(base, legacy, w, h);
+
+    // Legacy pipeline also supports analytic fog.
+    RenderRequest legacyFog = base;
+    legacyFog.fogMode = 2;
+    legacyFog.fogDensity = 0.12f;
+    renderOk(legacyFog, fogOff, w, h);
+    CHECK(fogOff != legacy);
+    CHECK(diffPixels(fogOff, legacy) > 500);
+
+    // Fast preset: HDR + FXAA + fog only.
+    RenderRequest fastReq = base;
+    fastReq.hdrPipeline = true;
+    fastReq.renderPreset = 1;
+    fastReq.fxaa = true;
+    fastReq.fogMode = 2;
+    fastReq.fogDensity = 0.12f;
+    renderOk(fastReq, fast, w, h);
+    CHECK(fast != legacy);
+
+    // Balanced preset: + SSAO + bloom.
+    RenderRequest balancedReq = fastReq;
+    balancedReq.renderPreset = 2;
+    balancedReq.ssao = true;
+    balancedReq.ssaoStrength = 0.85f;
+    balancedReq.ssaoRadius = 0.8f;
+    balancedReq.bloom = true;
+    balancedReq.bloomThreshold = 0.4f;
+    balancedReq.bloomIntensity = 0.9f;
+    balancedReq.bloomRadius = 1.5f;
+    renderOk(balancedReq, balanced, w, h);
+    CHECK(balanced != fast);
+    CHECK(diffPixels(balanced, fast) > 100);
+
+    // Leaving bloom off must be darker than the same frame with bloom on.
+    RenderRequest noBloom = balancedReq;
+    noBloom.bloom = false;
+    renderOk(noBloom, bloomOff, w, h);
+    CHECK(meanLuma(balanced) > meanLuma(bloomOff));
+
+    RenderRequest noSsao = balancedReq;
+    noSsao.ssao = false;
+    renderOk(noSsao, ssaoOff, w, h);
+    CHECK(ssaoOff != balanced);
+    CHECK(diffPixels(ssaoOff, balanced) > 50);
+
+    // Cinematic preset: + DoF + grade.
+    RenderRequest cineReq = balancedReq;
+    cineReq.renderPreset = 3;
+    cineReq.dof = true;
+    cineReq.dofFocusDistance = 3.2f;
+    cineReq.dofFocusRange = 1.2f;
+    cineReq.dofStrength = 0.9f;
+    cineReq.postVignette = 0.3f;
+    cineReq.postGrain = 0.05f;
+    cineReq.postChromatic = 0.4f;
+    cineReq.postSaturation = 1.15f;
+    cineReq.postContrast = 1.1f;
+    renderOk(cineReq, cinematic, w, h);
+    CHECK(cinematic != balanced);
+
+    RenderRequest noDof = cineReq;
+    noDof.dof = false;
+    renderOk(noDof, dofOff, w, h);
+    CHECK(dofOff != cinematic);
+    CHECK(diffPixels(dofOff, cinematic) > 20);
+
+    // SSAA: internal scale > 1 renders a larger internal image.
+    RenderRequest ssaa = base;
+    ssaa.internalScale = 1.5f;
+    renderOk(ssaa, legacy, w, h);
+    CHECK(w == 288);
+    CHECK(h == 288);
+
+    // Enhanced pipeline with MSAA 4x alongside post-processing.
+    RenderRequest msaaHdr = fastReq;
+    msaaHdr.msaa = true;
+    msaaHdr.bloom = true;
+    msaaHdr.ssao = true; // skipped internally while MSAA depth is active
+    msaaHdr.dof = true;
+    renderOk(msaaHdr, legacy, w, h);
+
+    // Custom mode with every post toggle enabled and linear fog.
+    RenderRequest custom = base;
+    custom.hdrPipeline = true;
+    custom.renderPreset = 4;
+    custom.fogMode = 1;
+    custom.fogStart = 1.0f;
+    custom.fogEnd = 12.0f;
+    custom.fogHeightFalloff = 0.2f;
+    custom.ssao = true;
+    custom.bloom = true;
+    custom.dof = true;
+    custom.fxaa = true;
+    custom.postVignette = 0.2f;
+    custom.postGrain = 0.02f;
+    custom.postChromatic = 0.25f;
+    custom.postSaturation = 1.1f;
+    custom.postContrast = 1.05f;
+    std::vector<uint8_t> customOut;
+    renderOk(custom, customOut, w, h);
+
+    if (const char* dir = std::getenv("RONA_ENGINE3D_PREVIEW_DIR")) {
+        auto save = [&](const char* name, const std::vector<uint8_t>& px) {
+            const QImage img(px.data(), w, h, w * 4, QImage::Format_ARGB32_Premultiplied);
+            img.save(QString::fromLocal8Bit(dir) + "/engine3d_" + name + ".png");
+        };
+        save("legacy", legacy);
+        save("fast", fast);
+        save("balanced", balanced);
+        save("cinematic", cinematic);
+        save("custom", customOut);
+    }
+}
+
+TEST_CASE("engine3d 3D Render node exposes render pipeline presets and quality controls") {
+    // The node spec is validated through the registry in core_model_test; here we just make
+    // sure the new fields have sane defaults when RenderRequest is value-initialised.
+    RenderRequest req;
+    CHECK_FALSE(req.hdrPipeline);
+    CHECK(req.fogMode == 0);
+    CHECK(req.shadowBias == Catch::Approx(0.002f));
+    CHECK_FALSE(req.ssao);
+    CHECK_FALSE(req.bloom);
+    CHECK_FALSE(req.dof);
+    CHECK_FALSE(req.fxaa);
+    CHECK(req.postSaturation == Catch::Approx(1.0f));
 }
