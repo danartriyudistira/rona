@@ -28,6 +28,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTabWidget>
@@ -433,6 +434,26 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
         "visual effects and 3D keep running. Saved projects are left untouched."));
     featuresLayout->addSpacing(6);
 
+    mainPanelPosition_ = new QCheckBox(
+        QStringLiteral("Dock main panels (Dashboard / Timeline) at the bottom (footer)"),
+        featuresPage_);
+    mainPanelPosition_->setObjectName(QStringLiteral("mainPanelPositionCheck"));
+    mainPanelPosition_->setToolTip(QStringLiteral(
+        "Off (default): Dashboard and Timeline dock at the top of the window. "
+        "On: they dock at the bottom as a footer. Applied when Preferences closes."));
+    {
+        QSettings layoutSettings(
+            QDir(rona::Paths::settingsDir()).filePath(QStringLiteral("layout.ini")),
+            QSettings::IniFormat);
+        mainPanelPosition_->setChecked(
+            layoutSettings.value(QStringLiteral("mainPanelPosition"), 0).toInt() == 1);
+    }
+    featuresLayout->addWidget(mainPanelPosition_);
+    addFeatureNote(QStringLiteral(
+        "Move the Dashboard and Timeline panels between the top and bottom dock areas; "
+        "the choice is remembered in layout.ini."));
+    featuresLayout->addSpacing(6);
+
     addFeatureSectionTitle(QStringLiteral("Performance & Add-ons"));
     addFeatureNote(QStringLiteral(
         "System analysis (CPU, RAM, GPU and audio device) and add-on/plugin management will "
@@ -656,7 +677,9 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     auto* dialogButtons = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Apply, this);
     connect(dialogButtons, &QDialogButtonBox::accepted, this, [this] {
-        if (apply()) accept();
+        if (apply()) {
+            accept();
+        }
     });
     connect(dialogButtons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     if (QPushButton* applyButton = dialogButtons->button(QDialogButtonBox::Apply))
@@ -1336,6 +1359,14 @@ bool PreferencesDialog::apply() {
             preferences.nodeEditor.enabled = enabled;
             preferences.save();
         }
+    }
+    if (mainPanelPosition_) {
+        // Dock placement is a layout concern stored in layout.ini (see MainWindow).
+        QSettings layoutSettings(
+            QDir(rona::Paths::settingsDir()).filePath(QStringLiteral("layout.ini")),
+            QSettings::IniFormat);
+        layoutSettings.setValue(QStringLiteral("mainPanelPosition"),
+                               mainPanelPosition_->isChecked() ? 1 : 0);
     }
     if (stageOutputEnabled_) {
         preferences.video.stageOutputEnabled = stageOutputEnabled_->isChecked();

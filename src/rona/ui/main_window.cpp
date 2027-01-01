@@ -5446,11 +5446,17 @@ void MainWindow::applyDefaultDockLayout() {
     tabifyDockWidget(sourcesDock_, effectsDock_);
     tabifyDockWidget(effectsDock_, filesDock_);
 
+    // Posisi panel main: 0 = atas, 1 = bawah (footer)
+    // Baca dari setting yang tersimpan
+    Qt::DockWidgetArea mainArea = (mainPanelPosition_ == 0)
+        ? Qt::TopDockWidgetArea
+        : Qt::BottomDockWidgetArea;
+
     if (dashboardDock_) {
-        addDockWidget(Qt::BottomDockWidgetArea, dashboardDock_);
+        addDockWidget(mainArea, dashboardDock_);
     }
     if (timelineDock_) {
-        addDockWidget(Qt::BottomDockWidgetArea, timelineDock_);
+        addDockWidget(mainArea, timelineDock_);
         if (dashboardDock_) tabifyDockWidget(dashboardDock_, timelineDock_);
     }
 
@@ -5465,6 +5471,21 @@ void MainWindow::applyDefaultDockLayout() {
     }
     compositionDock_->raise();
     sourcesDock_->raise();
+    refreshDockHeaders();
+}
+
+void MainWindow::applyMainPanelDockPosition() {
+    if (!dashboardDock_ && !timelineDock_) return;
+    const Qt::DockWidgetArea area = (mainPanelPosition_ == 1)
+                                        ? Qt::BottomDockWidgetArea
+                                        : Qt::TopDockWidgetArea;
+    // addDockWidget moves an already docked widget into the chosen area.
+    if (dashboardDock_) addDockWidget(area, dashboardDock_);
+    if (timelineDock_) {
+        addDockWidget(area, timelineDock_);
+        if (dashboardDock_) tabifyDockWidget(dashboardDock_, timelineDock_);
+    }
+    if (timelineDock_ && timelineDock_->isVisible()) timelineDock_->raise();
     refreshDockHeaders();
 }
 
@@ -6104,6 +6125,7 @@ void MainWindow::saveLayout() {
                       layerShowLeft_ && layerShowRight_);
     settings.setValue(QStringLiteral("layerControl/compact"),
                       layerShowSliders_ && !layerShowLeft_ && !layerShowRight_);
+    settings.setValue(QStringLiteral("mainPanelPosition"), mainPanelPosition_);
     settings.sync();
 }
 
@@ -6121,6 +6143,10 @@ void MainWindow::restoreLayout() {
         // Older layout files predate the per-panel docks; restoring them would hide the
         // new panels, so fall back to the factory arrangement.
         if (restoreState(state, kLayoutStateVersion)) layoutRestored_ = true;
+    }
+    // Baca setting posisi panel main (0 = atas, 1 = bawah)
+    if (settings.contains(QStringLiteral("mainPanelPosition"))) {
+        mainPanelPosition_ = settings.value(QStringLiteral("mainPanelPosition")).toInt();
     }
     refreshDockHeaders();
 }
@@ -16290,6 +16316,7 @@ void MainWindow::openPreferences() {
     const bool before = core::midiDawEnabled();
     const bool timelineBefore = Preferences::instance().timeline.editorEnabled;
     const bool nodeEditorBefore = Preferences::instance().nodeEditor.enabled;
+    const int panelPositionBefore = mainPanelPosition_;
     PreferencesDialog dialog(
         this, [this](const QString& themeId) { applyAppTheme(themeId); },
         [this](int width, int height) { setCanvasSize(width, height); },
@@ -16301,6 +16328,21 @@ void MainWindow::openPreferences() {
     if (timelineAfter != timelineBefore) applyTimelineEditorEnabled(timelineAfter);
     const bool nodeEditorAfter = Preferences::instance().nodeEditor.enabled;
     if (nodeEditorAfter != nodeEditorBefore) applyNodeEditorEnabled(nodeEditorAfter);
+
+    QSettings layoutSettings(QString::fromStdString(
+                                 (std::filesystem::path(rona::Paths::settingsDir().toStdString()) /
+                                  "layout.ini")
+                                     .string()),
+                             QSettings::IniFormat);
+    const int panelPositionAfter =
+        layoutSettings
+            .value(QStringLiteral("mainPanelPosition"), panelPositionBefore)
+            .toInt();
+    if (panelPositionAfter != panelPositionBefore) {
+        mainPanelPosition_ = panelPositionAfter;
+        applyMainPanelDockPosition();
+        saveLayout();
+    }
 }
 
 void MainWindow::applyNodeEditorEnabled(bool enabled) {

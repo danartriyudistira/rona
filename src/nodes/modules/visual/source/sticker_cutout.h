@@ -5,6 +5,8 @@
 #include <QColor>
 #include <QImage>
 
+class QPainter;
+
 namespace rona::visual {
 
 /// Style parameters for the sticker cutout pattern generator.
@@ -22,8 +24,13 @@ struct StickerCutoutStyle {
     QImage textureB;       // texture slot B (sticker border)
     double spacing = 20.0; // spacing between stickers (pixels)
     double size = 30.0;    // sticker size (pixels)
+    double variation = 0.0; // random per-sticker size variation (percent)
     double opacity = 1.0;  // overall opacity
     double seed = 7.0;     // random seed for "random" mode
 };
+
+/// Paint the sticker-cutout sheet into an existing painter context.
+void paintStickerCutout(QPainter& painter, int width, int height, double time,
+                        const StickerCutoutStyle& style);
 
 } // namespace rona::visual

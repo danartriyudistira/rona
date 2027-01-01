@@ -30,7 +30,14 @@
 #include "nodes/modules/midi/midi_sequencer.h"
 #include "nodes/core/node_graph.h"
 #include "nodes/modules/visual/source/pop_pattern.h"
+#include "nodes/modules/visual/source/sticker_cutout.h"
+#include "nodes/modules/visual/source/collage_patchwork.h"
+#include "nodes/modules/visual/source/diagram_hud.h"
 #include "nodes/modules/utility/utility_control.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QGuiApplication>
 #include "rona/domain/playback.h"
 #include "rona/project/project.h"
 #include "rona/domain/resolume_osc.h"
@@ -2536,6 +2543,161 @@ TEST_CASE("Pop Pattern renders all modes and swaps palette slots to texture inpu
     }
 }
 
+TEST_CASE("Batch 2 source renderers paint every layout mode") {
+    // diagram_hud draws text, which needs a real QGuiApplication platform integration.
+    if (!QCoreApplication::instance()) {
+        static int argc = 1;
+        static char arg0[] = "rona-tests";
+        static char* argv[] = {arg0, nullptr};
+        static QGuiApplication guiApp(argc, argv);
+        (void)guiApp;
+    }
+
+    auto countPixels = [](const QImage& img, int minSum) {
+        int count = 0;
+        for (int y = 0; y < img.height(); y += 2) {
+            const QRgb* scan = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+            for (int x = 0; x < img.width(); x += 2) {
+                const QRgb px = scan[x];
+                if (qAlpha(px) > 16 && qRed(px) + qGreen(px) + qBlue(px) > minSum) ++count;
+            }
+        }
+        return count;
+    };
+    auto savePreview = [](const QImage& img, const QString& name) {
+        if (const char* dir = std::getenv("RONA_BATCH2_PREVIEW_DIR")) {
+            QDir outDir(QString::fromLocal8Bit(dir));
+            outDir.mkpath(QStringLiteral("."));
+            CHECK(img.save(outDir.filePath(name)));
+        }
+    };
+
+    SECTION("sticker cutout") {
+        using rona::visual::StickerCutoutStyle;
+        using rona::visual::paintStickerCutout;
+        const char* modes[] = {"grid", "random", "aligned"};
+        for (const char* mode : modes) {
+            QImage img(480, 270, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::transparent);
+            StickerCutoutStyle style;
+            style.mode = QString::fromLatin1(mode);
+            style.colorA = QColor("#FFE600");
+            style.colorB = QColor("#B18CFF");
+            style.background = QColor("#0A0A0C");
+            style.ink = QColor("#0A0A0C");
+            style.spacing = 34.0;
+            style.size = 46.0;
+            style.seed = 11.0;
+            QPainter painter(&img);
+            painter.fillRect(img.rect(), style.background); // runtime fills backdrop first
+            paintStickerCutout(painter, img.width(), img.height(), 1.0, style);
+            painter.end();
+            INFO("sticker mode " << mode);
+            CHECK(countPixels(img, 40) > 300);
+            savePreview(img, QStringLiteral("sticker_%1.png").arg(QString::fromLatin1(mode)));
+        }
+    }
+
+    SECTION("collage patchwork") {
+        using rona::visual::CollagePatchworkStyle;
+        using rona::visual::paintCollagePatchwork;
+        const char* modes[] = {"grid", "random", "brick", "organic"};
+        for (const char* mode : modes) {
+            QImage img(480, 270, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::transparent);
+            CollagePatchworkStyle style;
+            style.mode = QString::fromLatin1(mode);
+            style.colorA = QColor("#80FFD2");
+            style.colorB = QColor("#B18CFF");
+            style.background = QColor("#0A0A0C");
+            style.ink = QColor("#0A0A0C");
+            style.gridSize = 48.0;
+            style.variation = 15.0;
+            style.spacing = 6.0;
+            style.seed = 7.0;
+            QPainter painter(&img);
+            painter.fillRect(img.rect(), style.background);
+            paintCollagePatchwork(painter, img.width(), img.height(), 1.0, style);
+            painter.end();
+            INFO("collage mode " << mode);
+            CHECK(countPixels(img, 40) > 300);
+            savePreview(img, QStringLiteral("collage_%1.png").arg(QString::fromLatin1(mode)));
+        }
+    }
+
+    SECTION("diagram hud") {
+        using rona::visual::DiagramHUDStyle;
+        using rona::visual::paintDiagramHUD;
+        {
+            QImage img(640, 360, QImage::Format_ARGB32_Premultiplied);
+            DiagramHUDStyle style;
+            style.mode = QStringLiteral("resolution");
+            style.colorA = QColor("#80FFD2");
+            style.colorB = QColor("#B18CFF");
+            style.background = QColor("#0A0A0C");
+            style.ink = QColor("#E8E8EA");
+            style.fontSize = 20.0;
+            style.padding = 14.0;
+            QPainter painter(&img);
+            paintDiagramHUD(painter, img.width(), img.height(), 0.0, style);
+            painter.end();
+            CHECK(img.pixelColor(2, 2).alpha() == 255);
+            CHECK(countPixels(img, 40) > 100); // border + text
+            savePreview(img, QStringLiteral("diagram_resolution.png"));
+        }
+        {
+            QImage img(640, 360, QImage::Format_ARGB32_Premultiplied);
+            DiagramHUDStyle style;
+            style.mode = QStringLiteral("colour_swatch");
+            style.colorA = QColor("#80FFD2");
+            style.colorB = QColor("#B18CFF");
+            style.background = QColor("#0A0A0C");
+            style.ink = QColor("#0A0A0C");
+            style.fontSize = 18.0;
+            style.padding = 14.0;
+            QPainter painter(&img);
+            paintDiagramHUD(painter, img.width(), img.height(), 0.0, style);
+            painter.end();
+            CHECK(countPixels(img, 320) > 500); // bright swatch fills
+            savePreview(img, QStringLiteral("diagram_swatch.png"));
+        }
+    }
+}
+
+TEST_CASE("Batch 2 catalog exposes the Sticker Patchwork and Cosmic Astrolabe presets") {
+    const SourceFamily* sticker = findSourceFamily("sticker_cutout");
+    REQUIRE(sticker != nullptr);
+    bool hasStickerPatchwork = false;
+    for (const SourceFamilyPreset& p : sticker->presets) {
+        if (p.id == "sticker-patchwork") {
+            hasStickerPatchwork = true;
+            CHECK(p.name == "Sticker Patchwork");
+            CHECK(p.params.value("variation", 0.0f) == 20.0f);
+        }
+    }
+    CHECK(hasStickerPatchwork);
+
+    const SourceFamily* hud = findSourceFamily("diagram_hud");
+    REQUIRE(hud != nullptr);
+    bool hasCosmicAstrolabe = false;
+    for (const SourceFamilyPreset& p : hud->presets) {
+        if (p.id == "cosmic-astrolabe") {
+            hasCosmicAstrolabe = true;
+            CHECK(p.name == "Cosmic Astrolabe");
+            CHECK(p.params.value("width", 0.0f) == 400.0f);
+        }
+    }
+    CHECK(hasCosmicAstrolabe);
+
+    // The presets must also survive building the generator graph for the source picker.
+    const json stickerSettings = familySettings(*sticker, "sticker-patchwork", 64.0, 640, 360);
+    CHECK(stickerSettings.value("graph", json::object()).contains("nodes"));
+
+    const SourceFamily* collage = findSourceFamily("collage_patchwork");
+    REQUIRE(collage != nullptr);
+    CHECK_FALSE(collage->presets.empty());
+}
+
 TEST_CASE("source family settings build a wired generator graph") {
     const SourceFamily* lines = findSourceFamily("lines");
     REQUIRE(lines != nullptr);
@@ -3369,7 +3531,7 @@ TEST_CASE("node types are grouped by category with unique ids") {
     REQUIRE(categories.size() == 7);
     // 26 built-in visual sources minus 6 hidden heavy nodes and 3 legacy fill nodes
     // (solid/gradient/checker unified into the visible color_field module).
-    REQUIRE(visualSources == 20); // + pop_pattern pop-art generator
+    REQUIRE(visualSources == 23); // + pop_pattern, sticker_cutout, collage_patchwork, diagram_hud
     REQUIRE(visualEffects == 14); // + comic_ink print processor
     REQUIRE(visual3D == 14); // + 6 generative geometry modules (voxelize..mesh_ao)
     REQUIRE(audioInstruments == 12);
@@ -3457,6 +3619,27 @@ TEST_CASE("3D engine node specs are categorized and gated by the runtime switch"
     REQUIRE(render->outputs.size() == 1);
     REQUIRE(render->outputs[0].type == NodePortType::Texture);
     REQUIRE(render->inputs.size() >= 9);
+    auto renderParam = [&](const char* key) -> const NodeParamSpec* {
+        for (const NodeParamSpec& p : render->params)
+            if (p.key == key) return &p;
+        return nullptr;
+    };
+    const NodeParamSpec* renderMode = renderParam("render_mode");
+    REQUIRE(renderMode != nullptr);
+    REQUIRE(renderMode->choices.size() == 5);
+    CHECK(renderMode->choices[0] == "legacy");
+    CHECK(renderMode->choices[1] == "fast");
+    CHECK(renderMode->choices[2] == "balanced");
+    CHECK(renderMode->choices[3] == "cinematic");
+    CHECK(renderMode->choices[4] == "custom");
+    const NodeParamSpec* fogMode = renderParam("fog_mode");
+    REQUIRE(fogMode != nullptr);
+    CHECK(fogMode->choices.size() == 4);
+    for (const char* key : {"shadow_bias", "fog_density", "ssao_strength", "bloom_intensity",
+                            "dof_focus_distance", "post_vignette", "post_grain"}) {
+        INFO("render3d param " << key);
+        CHECK(renderParam(key) != nullptr);
+    }
 
     const NodeTypeSpec* mesh = findNodeType("mesh_primitive");
     REQUIRE(mesh != nullptr);

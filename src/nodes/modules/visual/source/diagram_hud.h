@@ -5,6 +5,8 @@
 #include <QColor>
 #include <QImage>
 
+class QPainter;
+
 namespace rona::visual {
 
 /// Style parameters for the HUD diagram pattern generator.
@@ -27,5 +29,9 @@ struct DiagramHUDStyle {
     bool showFPS = false;     // show FPS (placeholder, always 0)
     bool showNodeCount = false; // show placeholder node count
 };
+
+/// Paint the diagram/HUD overlay into an existing painter context.
+void paintDiagramHUD(QPainter& painter, int width, int height, double time,
+                     const DiagramHUDStyle& style);
 
 } // namespace rona::visual

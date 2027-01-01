@@ -177,6 +177,8 @@ private:
     void applyDefaultSizes();
     /// Arranges every panel in its factory position (used by Reset layout).
     void applyDefaultDockLayout();
+    /// Moves the main Dashboard/Timeline docks to the area selected by mainPanelPosition_.
+    void applyMainPanelDockPosition();
     /// Brings a dock to the front, activating its tab when it shares an area.
     void showPanelDock(QDockWidget* dock);
     /// Rebuilds the Sources list from the built-in catalogue.
@@ -840,6 +842,7 @@ private:
     double lastEsc_ = -1.0;
     double nextFps_ = 0.0;
     bool layoutRestored_ = false;
+    int mainPanelPosition_ = 0; // 0 = atas, 1 = bawah (footer)
     std::vector<ClipCell*> cells_;
     std::unordered_map<uint64_t, QPixmap> thumbs_;
     /// PNG copy of every clip thumbnail, so the project can store them in its package.

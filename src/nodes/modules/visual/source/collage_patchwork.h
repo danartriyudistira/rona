@@ -5,6 +5,8 @@
 #include <QColor>
 #include <QImage>
 
+class QPainter;
+
 namespace rona::visual {
 
 /// Style parameters for the collage/patchwork pattern generator.
@@ -28,5 +30,9 @@ struct CollagePatchworkStyle {
     double opacity = 1.0;    // overall opacity
     double seed = 7.0;       // random seed for "random" / "organic" modes
 };
+
+/// Paint the collage/patchwork arrangement into an existing painter context.
+void paintCollagePatchwork(QPainter& painter, int width, int height, double time,
+                           const CollagePatchworkStyle& style);
 
 } // namespace rona::visual

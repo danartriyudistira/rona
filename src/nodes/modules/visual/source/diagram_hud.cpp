@@ -1,20 +1,27 @@
 #include "nodes/modules/visual/source/diagram_hud.h"
 
+#include <algorithm>
+
+#include <QFontMetrics>
 #include <QPainter>
 #include <QFontDatabase>
+#include <QVector>
 
 namespace rona::visual {
 
-/// Paint a single line of text centred at (cx, cy).
+/// Paint one line of text centred at (cx, cy). The rect is derived from the
+/// measured text width so long strings (e.g. "1920 x 1080") are never clipped.
 static void paintText(QPainter& painter, const QString& txt, double cx, double cy,
                       double fontSize, const QColor& col) {
     QFont f = painter.font();
     f.setPointSizeF(fontSize);
     painter.setFont(f);
+    const QFontMetrics metrics(f);
+    const double textWidth = metrics.horizontalAdvance(txt);
+    const QRectF rect(cx - textWidth * 0.5 - 12.0, cy - fontSize * 0.85,
+                      textWidth + 24.0, fontSize * 1.7);
     painter.setPen(col);
-    // Draw text with a tiny shadow for readability.
-    painter.drawText(QRectF(cx - 50, cy - fontSize * 0.6, 100, fontSize * 1.2),
-                     QTextOption(Qt::AlignHCenter | Qt::AlignVCenter), txt);
+    painter.drawText(rect, txt, QTextOption(Qt::AlignHCenter | Qt::AlignVCenter));
 }
 
 /// Render the HUD diagram.
@@ -40,56 +47,57 @@ void paintDiagramHUD(QPainter& painter, int width, int height, double /*time*/,
     const double cy = h / 2.0;
 
     if (s.mode == QStringLiteral("resolution") || s.mode == QStringLiteral("frame_info")) {
-        // Resolution + aspect ratio.
-        QString resTxt = QString("%1 x %2").arg(static_cast<int>(s.width))
-                               .arg(static_cast<int>(s.height));
-        QString aspectTxt;
-        if (s.showAspect) {
-            double ar = s.width / s.height;
-            aspectTxt = QString("%.2f:1").arg(ar, 0, 'f', 2);
-        }
-        QString fpsTxt;
-        if (s.showFPS) {
-            fpsTxt = QString("FPS: --"); // placeholder
-        }
-        QString nodeTxt;
-        if (s.showNodeCount) {
-            nodeTxt = QString("Nodes: --"); // placeholder
-        }
+        struct HudLine {
+            QString text;
+            QColor color;
+        };
+        QVector<HudLine> lines;
 
-        int ty = 0;
-        paintText(painter, resTxt, cx, cy - ty - fw * 1.5, fw, s.colorA); ty += fw * 2.5;
-        if (!aspectTxt.isEmpty()) {
-            paintText(painter, aspectTxt, cx, cy - ty - fw * 1.5, fw, s.colorB); ty += fw * 2.5;
+        // Resolution + aspect ratio of the actual render target.
+        lines.push_back({QString("%1 x %2").arg(width).arg(height), s.colorA});
+        if (s.showAspect) {
+            const double ar = static_cast<double>(width) / std::max(1, height);
+            lines.push_back({QString("%1:1").arg(ar, 0, 'f', 2), s.colorB});
         }
-        if (!fpsTxt.isEmpty()) {
-            paintText(painter, fpsTxt, cx, cy - ty - fw * 1.5, fw, s.ink); ty += fw * 2.5;
-        }
-        if (!nodeTxt.isEmpty()) {
-            paintText(painter, nodeTxt, cx, cy - ty - fw * 1.5, fw, s.ink); ty += fw * 2.5;
+        if (s.showFPS) lines.push_back({QStringLiteral("FPS: --"), s.ink});
+        if (s.showNodeCount) lines.push_back({QStringLiteral("Nodes: --"), s.ink});
+
+        // Stack the lines as a vertically centred block.
+        const double lineHeight = fw * 1.7;
+        double y = cy - static_cast<double>(lines.size() - 1) * lineHeight * 0.5;
+        for (const HudLine& line : lines) {
+            paintText(painter, line.text, cx, y, fw, line.color);
+            y += lineHeight;
         }
     } else if (s.mode == QStringLiteral("colour_swatch")) {
-        // Simple colour swatch display.
-        const double sw = (w - 3 * pad) / 2.0;
-        const double sh = (h - 3 * pad) / 2.0;
+        // Three swatches (A, B, background) share one evenly spaced row that
+        // fills the available height.
+        constexpr int kCount = 3;
+        const double gap = pad * 0.7;
+        const double sw = (w - 2.0 * pad - (kCount - 1) * gap) / kCount;
+        const double sh = h - 2.0 * pad;
+        const QColor darkInk(QStringLiteral("#0A0A0C"));
 
-        // colour A swatch.
-        painter.setBrush(s.colorA);
-        painter.setPen(QColor(80, 80, 80, 200));
-        painter.drawRoundedRect(QRectF(pad, pad, sw, sh), 6, 6);
-        paintText(painter, "A", pad + sw / 2.0, pad + sh / 2.0 + fw * 0.2, fw, s.ink);
+        struct Swatch {
+            QColor fill;
+            QColor label;
+            QString tag;
+        };
+        const Swatch swatches[kCount] = {
+            {s.colorA, darkInk, QStringLiteral("A")},
+            {s.colorB, darkInk, QStringLiteral("B")},
+            {s.background, s.ink, QStringLiteral("BG")},
+        };
 
-        // colour B swatch.
-        painter.setBrush(s.colorB);
-        painter.setPen(QColor(80, 80, 80, 200));
-        painter.drawRoundedRect(QRectF(pad + sw + pad, pad, sw, sh), 6, 6);
-        paintText(painter, "B", pad + sw + pad + sw / 2.0, pad + sh / 2.0 + fw * 0.2, fw, s.ink);
-
-        // background swatch.
-        painter.setBrush(s.background);
-        painter.setPen(QColor(80, 80, 80, 200));
-        painter.drawRoundedRect(QRectF(pad + 2 * (sw + pad), pad, sw, sh), 6, 6);
-        paintText(painter, "BG", pad + 2 * (sw + pad) + sw / 2.0, pad + sh / 2.0 + fw * 0.2, fw, s.ink);
+        for (int i = 0; i < kCount; ++i) {
+            const double x = pad + i * (sw + gap);
+            const QRectF box(x, pad, sw, sh);
+            painter.setBrush(swatches[i].fill);
+            painter.setPen(QPen(QColor(120, 120, 120, 200), 1.5));
+            painter.drawRoundedRect(box, 8.0, 8.0);
+            paintText(painter, swatches[i].tag, x + sw * 0.5, pad + sh * 0.5,
+                      fw * 1.5, swatches[i].label);
+        }
     }
 }
 

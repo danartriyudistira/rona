@@ -28,6 +28,8 @@
 namespace {
 
 QCoreApplication& qtApp() {
+    // Another test translation unit may already own a QGuiApplication; reuse it.
+    if (QCoreApplication::instance()) return *QCoreApplication::instance();
     static int argc = 1;
     static char arg0[] = "rona-tests";
     static char* argv[] = {arg0, nullptr};

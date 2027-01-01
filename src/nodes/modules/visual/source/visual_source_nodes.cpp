@@ -156,6 +156,8 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("seed", "Seed", 0.0f, 99.0f, 7.0f)}));
     out.back().hidden = true; // hidden while the particle renderer is rebuilt
 
+
+
     out.push_back(visualNode(
         "hypercube", "Hyper Cube", {}, {{"out", NodePortType::Texture}},
         {floatParam("rot3d_x", "3D X", -360.0f, 360.0f, 190.0f),
@@ -405,6 +407,48 @@ void registerVisualSourceNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("warp", "Warp / Distortion", 0.0f, 1.0f, 0.35f),
          floatParam("seed", "Seed", 0.0f, 999.0f, 7.0f),
          floatParam("backdrop_opacity", "Backdrop Alpha", 0.0f, 1.0f, 1.0f)}));
+    out.push_back(visualNode(
+        "sticker_cutout", "Sticker Cutout",
+        {{"color_a_tex", NodePortType::Texture}, {"color_b_tex", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Layout Mode", {"grid", "random", "aligned"}, "grid"),
+         colorParam("color_a", "Sticker Fill", "#FFE600"),
+         colorParam("color_b", "Sticker Border", "#B18CFF"),
+         colorParam("background", "Backdrop", "#0A0A0C"),
+         colorParam("ink", "Ink / Edge Highlight", "#0A0A0C"),
+         floatParam("spacing", "Spacing Between Stickers", 10.0f, 100.0f, 20.0f),
+         floatParam("size", "Sticker Size", 20.0f, 200.0f, 30.0f),
+         floatParam("variation", "Size Variation %", 0.0f, 60.0f, 0.0f),
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f),
+         floatParam("seed", "Seed", 0.0f, 999.0f, 7.0f)}));
+    out.push_back(visualNode(
+        "collage_patchwork", "Collage Patchwork",
+        {{"color_a_tex", NodePortType::Texture}, {"color_b_tex", NodePortType::Texture}},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Arrangement", {"grid", "random", "brick", "organic"}, "grid"),
+         colorParam("color_a", "Patch Fill", "#80FFD2"),
+         colorParam("color_b", "Patch Border", "#B18CFF"),
+         colorParam("background", "Backdrop", "#0A0A0C"),
+         colorParam("ink", "Seam Highlight", "#0A0A0C"),
+         floatParam("gridSize", "Patch Size", 20.0f, 200.0f, 40.0f),
+         floatParam("variation", "Size Variation %", 0.0f, 50.0f, 15.0f),
+         floatParam("rotation", "Overall Rotation (°)", 0.0f, 360.0f, 0.0f),
+         floatParam("spacing", "Patch Spacing", 1.0f, 30.0f, 5.0f),
+         floatParam("opacity", "Opacity", 0.0f, 1.0f, 1.0f),
+         floatParam("seed", "Seed", 0.0f, 999.0f, 7.0f)}));
+    out.push_back(visualNode(
+        "diagram_hud", "Diagram HUD",
+        {},
+        {{"out", NodePortType::Texture}},
+        {choiceParam("mode", "Display Mode", {"resolution", "colour_swatch", "frame_info"}, "resolution"),
+         floatParam("width", "Canvas Width", 64.0f, 1920.0f, 192.0f),
+         floatParam("height", "Canvas Height", 64.0f, 1080.0f, 192.0f),
+         floatParam("fontSize", "Font Size", 8.0f, 100.0f, 18.0f),
+         floatParam("padding", "Padding", 4.0f, 100.0f, 12.0f),
+         boolParam("showResolution", "Show Resolution", true),
+         boolParam("showAspect", "Show Aspect Ratio", true),
+         boolParam("showFPS", "Show FPS", false),
+         boolParam("showNodeCount", "Show Node Count", false)}));
 
 }
 

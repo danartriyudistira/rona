@@ -98,6 +98,7 @@ private:
     QCheckBox* timelineEditor_ = nullptr;
     QCheckBox* nodeEditor_ = nullptr;
     QCheckBox* midiDaw_ = nullptr;
+    QCheckBox* mainPanelPosition_ = nullptr;
     QComboBox* canvasPreset_ = nullptr;
     QSpinBox* canvasWidth_ = nullptr;
     QSpinBox* canvasHeight_ = nullptr;

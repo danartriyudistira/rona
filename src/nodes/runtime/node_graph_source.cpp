@@ -49,6 +49,9 @@ extern "C" {
 #include "engine3d/engine3d.h"
 #include "nodes/modules/visual/3d/generative_geometry.h"
 #include "nodes/modules/visual/source/pop_pattern.h"
+#include "nodes/modules/visual/source/sticker_cutout.h"
+#include "nodes/modules/visual/source/collage_patchwork.h"
+#include "nodes/modules/visual/source/diagram_hud.h"
 #include "nodes/modules/audio/instrument/bassline_generator/bassline_generator.h"
 #include "nodes/modules/audio/instrument/drum_player/drum_player.h"
 #include "nodes/modules/audio/sequencer/drum_sequencer.h"
@@ -2561,7 +2564,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             req.width = width;
             req.height = height;
             req.time = time;
-            req.internalScale = clamp(evalParam("render_scale", 1.0f), 0.25f, 1.0f);
+            req.internalScale = clamp(evalParam("render_scale", 1.0f), 0.25f, 2.0f);
             const QColor clear = paramColor(params, "clear_color", "#000000");
             req.clearColor = {static_cast<float>(clear.redF()),
                               static_cast<float>(clear.greenF()),
@@ -2571,6 +2574,7 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             req.exposure = clamp(evalParam("exposure", 1.0f), 0.05f, 5.0f);
             req.shadows = paramBool(params, "shadows", true);
             req.shadowStrength = clamp(evalParam("shadow_strength", 0.65f), 0.0f, 1.0f);
+            req.shadowBias = clamp(evalParam("shadow_bias", 0.002f), 0.0001f, 0.02f);
             req.environmentBackground = paramBool(params, "environment_background", false);
             req.environmentIntensity =
                 clamp(evalParam("environment_intensity", 1.0f), 0.0f, 4.0f);
@@ -2581,6 +2585,67 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
             req.toneMap = toneMode == QStringLiteral("reinhard") ? 1
                           : toneMode == QStringLiteral("linear") ? 2
                                                                  : 0;
+            const QString renderMode = paramString(params, "render_mode", "legacy");
+            req.hdrPipeline = renderMode != QStringLiteral("legacy");
+            req.renderPreset = renderMode == QStringLiteral("fast")       ? 1
+                               : renderMode == QStringLiteral("balanced") ? 2
+                               : renderMode == QStringLiteral("cinematic") ? 3
+                               : renderMode == QStringLiteral("custom")   ? 4
+                                                                           : 0;
+            req.ssao = paramBool(params, "enable_ssao", true);
+            req.bloom = paramBool(params, "enable_bloom", true);
+            req.dof = paramBool(params, "enable_dof", false);
+            req.fxaa = paramBool(params, "enable_fxaa", true);
+            if (renderMode == QStringLiteral("fast")) {
+                req.ssao = false;
+                req.bloom = false;
+                req.dof = false;
+                req.fxaa = true;
+            } else if (renderMode == QStringLiteral("balanced")) {
+                req.ssao = true;
+                req.bloom = true;
+                req.dof = false;
+                req.fxaa = true;
+            } else if (renderMode == QStringLiteral("cinematic")) {
+                req.ssao = true;
+                req.bloom = true;
+                req.dof = true;
+                req.fxaa = true;
+            }
+            const QString fogMode = paramString(params, "fog_mode", "off");
+            req.fogMode = fogMode == QStringLiteral("linear") ? 1
+                          : fogMode == QStringLiteral("exponential") ? 2
+                          : fogMode == QStringLiteral("exp2")        ? 3
+                                                                     : 0;
+            const QColor fog = paramColor(params, "fog_color", "#8CA6CC");
+            req.fogColor = {static_cast<float>(fog.redF()), static_cast<float>(fog.greenF()),
+                            static_cast<float>(fog.blueF()), 1.0f};
+            req.fogDensity = clamp(evalParam("fog_density", 0.015f), 0.0f, 0.2f);
+            req.fogStart = clamp(evalParam("fog_start", 2.0f), 0.0f, 100.0f);
+            req.fogEnd = clamp(evalParam("fog_end", 40.0f), 1.0f, 300.0f);
+            req.fogHeightFalloff = clamp(evalParam("fog_height_falloff", 0.0f), 0.0f, 1.0f);
+            req.fogHeightBase = clamp(evalParam("fog_height_base", 0.0f), -20.0f, 20.0f);
+            req.ssaoStrength = clamp(evalParam("ssao_strength", 0.75f), 0.0f, 1.0f);
+            req.ssaoRadius = clamp(evalParam("ssao_radius", 0.5f), 0.05f, 3.0f);
+            req.bloomThreshold = clamp(evalParam("bloom_threshold", 0.8f), 0.0f, 4.0f);
+            req.bloomIntensity = clamp(evalParam("bloom_intensity", 0.5f), 0.0f, 3.0f);
+            req.bloomRadius = clamp(evalParam("bloom_radius", 1.0f), 0.25f, 4.0f);
+            req.dof = req.dof && req.hdrPipeline;
+            req.dofFocusDistance = clamp(evalParam("dof_focus_distance", 3.5f), 0.1f, 100.0f);
+            req.dofFocusRange = clamp(evalParam("dof_focus_range", 3.0f), 0.1f, 100.0f);
+            req.dofStrength = clamp(evalParam("dof_strength", 0.6f), 0.0f, 1.0f);
+            req.postVignette = clamp(evalParam("post_vignette", 0.0f), 0.0f, 1.0f);
+            req.postGrain = clamp(evalParam("post_grain", 0.0f), 0.0f, 0.5f);
+            req.postChromatic = clamp(evalParam("post_chromatic", 0.0f), 0.0f, 1.0f);
+            req.postSaturation = clamp(evalParam("post_saturation", 1.0f), 0.0f, 3.0f);
+            req.postContrast = clamp(evalParam("post_contrast", 1.0f), 0.0f, 3.0f);
+            if (renderMode == QStringLiteral("cinematic")) {
+                // Sensible filmic defaults unless the user dialled them.
+                if (req.postVignette <= 0.001f) req.postVignette = 0.22f;
+                if (req.postGrain <= 0.0001f) req.postGrain = 0.03f;
+                if (std::fabs(req.postSaturation - 1.0f) < 0.001f) req.postSaturation = 1.06f;
+                if (std::fabs(req.postContrast - 1.0f) < 0.001f) req.postContrast = 1.06f;
+            }
             auto sourceIndex = [&](const char* port) -> int {
                 if (!step.inputs) return -1;
                 const auto it = step.inputs->find(port);
@@ -3717,6 +3782,71 @@ const QImage& renderVisual(const CompiledGraph& compiled, uint64_t graphVersion,
                 ps.seed = evalParam("seed", 7.0f);
                 ps.backdrop = clamp(evalParam("backdrop_opacity", 1.0f), 0.0f, 1.0f);
                 rona::visual::paintPopPattern(painter, width, height, time, ps);
+            } else if (node.type == "sticker_cutout") {
+                rona::visual::StickerCutoutStyle st;
+                st.mode = paramString(params, "mode", "grid");
+                st.colorA = paramColor(params, "color_a", "#FFE600");
+                st.colorB = paramColor(params, "color_b", "#B18CFF");
+                st.background = paramColor(params, "background", "#0A0A0C");
+                st.ink = paramColor(params, "ink", "#0A0A0C");
+                if (const QImage* tex = inputWiredImagePtr("color_a_tex")) {
+                    st.textureA = *tex;
+                    st.useTextureA = true;
+                }
+                if (const QImage* tex = inputWiredImagePtr("color_b_tex")) {
+                    st.textureB = *tex;
+                    st.useTextureB = true;
+                }
+                st.spacing = evalParam("spacing", 20.0f);
+                st.size = evalParam("size", 30.0f);
+                st.variation = evalParam("variation", 0.0f);
+                st.opacity = evalParam("opacity", 1.0f);
+                st.seed = evalParam("seed", 7.0f);
+                painter.setOpacity(clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f));
+                painter.fillRect(output.rect(), st.background);
+                rona::visual::paintStickerCutout(painter, width, height, time, st);
+                painter.setOpacity(1.0);
+            } else if (node.type == "collage_patchwork") {
+                rona::visual::CollagePatchworkStyle cp;
+                cp.mode = paramString(params, "mode", "grid");
+                cp.colorA = paramColor(params, "color_a", "#80FFD2");
+                cp.colorB = paramColor(params, "color_b", "#B18CFF");
+                cp.background = paramColor(params, "background", "#0A0A0C");
+                cp.ink = paramColor(params, "ink", "#0A0A0C");
+                if (const QImage* tex = inputWiredImagePtr("color_a_tex")) {
+                    cp.textureA = *tex;
+                    cp.useTextureA = true;
+                }
+                if (const QImage* tex = inputWiredImagePtr("color_b_tex")) {
+                    cp.textureB = *tex;
+                    cp.useTextureB = true;
+                }
+                cp.gridSize = evalParam("gridSize", 40.0f);
+                cp.variation = evalParam("variation", 15.0f);
+                cp.rotation = evalParam("rotation", 0.0f);
+                cp.spacing = evalParam("spacing", 5.0f);
+                cp.opacity = evalParam("opacity", 1.0f);
+                cp.seed = evalParam("seed", 7.0f);
+                painter.setOpacity(clamp(evalParam("opacity", 1.0f), 0.0f, 1.0f));
+                painter.fillRect(output.rect(), cp.background);
+                rona::visual::paintCollagePatchwork(painter, width, height, time, cp);
+                painter.setOpacity(1.0);
+            } else if (node.type == "diagram_hud") {
+                rona::visual::DiagramHUDStyle dh;
+                dh.mode = paramString(params, "mode", "resolution");
+                dh.colorA = paramColor(params, "color_a", "#80FFD2");
+                dh.colorB = paramColor(params, "color_b", "#B18CFF");
+                dh.background = paramColor(params, "background", "#0A0A0C");
+                dh.ink = paramColor(params, "ink", "#E8E8EA");
+                dh.width = evalParam("width", 192.0f);
+                dh.height = evalParam("height", 192.0f);
+                dh.fontSize = evalParam("fontSize", 18.0f);
+                dh.padding = evalParam("padding", 12.0f);
+                dh.showResolution = paramBool(params, "showResolution", true);
+                dh.showAspect = paramBool(params, "showAspect", true);
+                dh.showFPS = paramBool(params, "showFPS", false);
+                dh.showNodeCount = paramBool(params, "showNodeCount", false);
+                rona::visual::paintDiagramHUD(painter, width, height, time, dh);
             } else if (node.type == "pattern") {
                 paintVectorPattern(painter, output.rect(), index, params, spec, 0.0, 0.0, 1.0, 1.0,
                                    0.0);
