@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = '0.2.11',
+    [string]$Version = '0.2.13',
     [string]$BuildDir = '',
     [string]$OutDir = '',
     [switch]$SkipSmoke,
