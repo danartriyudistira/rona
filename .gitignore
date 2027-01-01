@@ -35,6 +35,22 @@ scratch/
 *.log
 aqtinstall.log
 
+# Local-only tooling / generated graphs / user media & demo projects (never commit)
+.qt/
+graphify-out/
+Project/
+media/audio/
+AGENTS.md
+DESIGN.md
+
+# Stray in-source MSBuild/CMake artifacts (*.dir, .vcxproj, *.sln, CMakeFiles, CMakeCache.txt)
+*.dir/
+CMakeFiles/
+CMakeCache.txt
+*.vcxproj
+*.vcxproj.filters
+*.sln
+
 # macOS packaging
 build-*/
 dist/
