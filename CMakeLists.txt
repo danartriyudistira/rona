@@ -463,10 +463,14 @@ if(RONA_WITH_3D AND (WIN32 OR APPLE))
 endif()
 target_link_libraries(rona-core PUBLIC syntetika-media-core)
 
-# --- Rona Display (in-repo package; CMake target still rona-stage-mapping) ----
+# --- Rona Display (experimental, opt-in; excluded from v0.2.13 release) ----
 # Shared headless core + standalone executable + embedded Advanced Display dialog.
-add_subdirectory(packages/stage-mapping)
-target_link_libraries(rona PRIVATE rona-stage-core rona-stage-ui rona-stage-embedded)
+option(RONA_WITH_DISPLAY "Build Rona Display / Advanced Display (experimental)" OFF)
+if(RONA_WITH_DISPLAY)
+    add_subdirectory(packages/stage-mapping)
+    target_link_libraries(rona PRIVATE rona-stage-core rona-stage-ui rona-stage-embedded)
+    target_compile_definitions(rona PRIVATE RONA_HAVE_DISPLAY=1)
+endif()
 
 set(RONA_TEST_SOURCES
     src/nodes/modules/visual/source/pop_pattern.cpp
@@ -484,8 +488,10 @@ set(RONA_TEST_SOURCES
     tests/addon_manager_test.cpp
     tests/foundation_test.cpp
     tests/generative_geometry_test.cpp
-    packages/stage-mapping/tests/stage_mapping_test.cpp
 )
+if(RONA_WITH_DISPLAY)
+    list(APPEND RONA_TEST_SOURCES packages/stage-mapping/tests/stage_mapping_test.cpp)
+endif()
 if(RONA_WITH_3D AND (WIN32 OR APPLE))
     list(APPEND RONA_TEST_SOURCES tests/engine3d_test.cpp)
 endif()
@@ -499,8 +505,11 @@ add_executable(rona-tests
     ${RONA_ADDON_TEST_SOURCES}
     vendor/catch2/catch_amalgamated.cpp
 )
-target_link_libraries(rona-tests PRIVATE rona-core rona-audio rona-stage-core
+target_link_libraries(rona-tests PRIVATE rona-core rona-audio
     Qt6::Core Qt6::Network Qt6::Gui)
+if(RONA_WITH_DISPLAY)
+    target_link_libraries(rona-tests PRIVATE rona-stage-core)
+endif()
 if(RONA_WITH_3D AND (WIN32 OR APPLE))
     target_link_libraries(rona-tests PRIVATE rona-engine3d)
     target_compile_definitions(rona-tests PRIVATE RONA_HAVE_3D=1)

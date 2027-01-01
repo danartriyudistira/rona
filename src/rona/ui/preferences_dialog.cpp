@@ -41,7 +41,9 @@
 #include "rona/platform/asio_backend.h"
 #include "rona/platform/preferences.h"
 #include "rona/platform/spout_sender.h"
+#if defined(RONA_HAVE_DISPLAY)
 #include "stage_mapping/source.h"
+#endif
 #include "rona/ui/theme.h"
 #include "rona/ui/theme_editor_dialog.h"
 #include "rona/engine/audio_engine.h"
@@ -607,6 +609,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
                        "the sender stays off.");
 #endif
     videoLayout->addLayout(videoForm);
+#if defined(RONA_HAVE_DISPLAY)
     stageOutputEnabled_ = new QCheckBox(
         QStringLiteral("Enable Output to Stage (send the final composition to Rona Display)"),
         videoPage_);
@@ -614,15 +617,19 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     stageOutputEnabled_->setToolTip(QStringLiteral(
         "Publishes the composed program frame over shared memory so Rona Display "
         "(standalone or Advanced Display) can receive it as the Rona input."));
+#endif
     spoutEnabled_ = new QCheckBox(shareToggle, videoPage_);
     spoutName_ = new QLineEdit(videoPage_);
     spoutName_->setMinimumWidth(260);
     spoutName_->setMaxLength(255);
     spoutName_->setPlaceholderText(QStringLiteral("Rona Output"));
+#if defined(RONA_HAVE_DISPLAY)
     videoForm->addRow(QStringLiteral("Output to Stage"), stageOutputEnabled_);
+#endif
     videoForm->addRow(shareLabel, spoutEnabled_);
     videoForm->addRow(QStringLiteral("Sender name"), spoutName_);
 
+#if defined(RONA_HAVE_DISPLAY)
     stageOutputStatus_ = new QLabel(videoPage_);
     stageOutputStatus_->setWordWrap(true);
     ui::applyStoredStyle(stageOutputStatus_, QStringLiteral("color:%1;font-size:11px;")
@@ -638,6 +645,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     ui::applyStoredStyle(stageOutputNote, QStringLiteral("color:%1;font-size:10px;")
                                               .arg(ui::token("text.muted").name()));
     videoLayout->addWidget(stageOutputNote);
+#endif
 
     spoutStatus_ = new QLabel(videoPage_);
     spoutStatus_->setWordWrap(true);
@@ -662,8 +670,10 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
                                  .arg(appliedCanvasWidth_)
                                  .arg(appliedCanvasHeight_));
 
+#if defined(RONA_HAVE_DISPLAY)
     connect(stageOutputEnabled_, &QCheckBox::toggled, this,
             [this](bool) { refreshSpoutStatus(); });
+#endif
     connect(spoutEnabled_, &QCheckBox::toggled, this, [this](bool on) {
         if (spoutName_) spoutName_->setEnabled(on);
     });
@@ -693,7 +703,9 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     refreshDevices();
     if (spoutEnabled_) {
         const auto& videoPrefs = Preferences::instance().video;
+#if defined(RONA_HAVE_DISPLAY)
         if (stageOutputEnabled_) stageOutputEnabled_->setChecked(videoPrefs.stageOutputEnabled);
+#endif
         spoutEnabled_->setChecked(videoPrefs.spoutEnabled);
         spoutName_->setText(QString::fromStdString(videoPrefs.spoutSenderName));
         spoutName_->setEnabled(videoPrefs.spoutEnabled);
@@ -1234,6 +1246,7 @@ void PreferencesDialog::refreshLatencyEstimate() {
 }
 
 void PreferencesDialog::refreshSpoutStatus() {
+#if defined(RONA_HAVE_DISPLAY)
     if (stageOutputStatus_) {
         const bool checked = stageOutputEnabled_ && stageOutputEnabled_->isChecked();
         const bool live = stage::RonaOutputPublisher::instance().enabled();
@@ -1247,6 +1260,7 @@ void PreferencesDialog::refreshSpoutStatus() {
             stageOutputStatus_->setText(QStringLiteral("Output to Stage: off."));
         }
     }
+#endif
     if (!spoutStatus_) return;
     const platform::SpoutSender::Status s = platform::SpoutSender::instance().status();
 #if defined(__APPLE__)
@@ -1368,12 +1382,14 @@ bool PreferencesDialog::apply() {
         layoutSettings.setValue(QStringLiteral("mainPanelPosition"),
                                mainPanelPosition_->isChecked() ? 1 : 0);
     }
+#if defined(RONA_HAVE_DISPLAY)
     if (stageOutputEnabled_) {
         preferences.video.stageOutputEnabled = stageOutputEnabled_->isChecked();
         stage::RonaOutputPublisher::instance().configure(preferences.video.stageOutputEnabled);
         preferences.save();
         refreshSpoutStatus();
     }
+#endif
     if (spoutEnabled_) {
         preferences.video.spoutEnabled = spoutEnabled_->isChecked();
         const QString name = spoutName_->text().trimmed();

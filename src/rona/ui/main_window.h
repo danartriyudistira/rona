@@ -325,8 +325,10 @@ private:
     /// Output windows: fullscreen program on any screen, independent of the canvas size.
     void togglePrimaryFullscreen();
     void showOutputsDialog();
+#if defined(RONA_HAVE_DISPLAY)
     /// Embedded Advanced Display: Rona Display (.rsm) editor/output publisher.
     void showStageMappingDialog();
+#endif
     void toggleOutputOn(QScreen* screen, core::FitMode mode, bool fullscreen);
     void closeAllOutputs();
     void destroyOutputs();
@@ -1008,7 +1010,9 @@ private:
     /// Fullscreen program outputs, one per screen. Not owned by the dock.
     std::vector<OutputWindow*> outputs_;
     QPointer<QDialog> outputsDialog_;
+#if defined(RONA_HAVE_DISPLAY)
     QPointer<QDialog> stageMappingDialog_;
+#endif
     QPointer<NodeEditorWindow> nodeEditor_;
     QPointer<QDialog> clipCameraView_;
     QPointer<SplashScreen> aboutSplash_;

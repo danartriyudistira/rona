@@ -158,8 +158,10 @@
 #include "rona/platform/update_installer.h"
 #include "rona/platform/addon_manager.h"
 #include "rona/ui/output_window.h"
+#if defined(RONA_HAVE_DISPLAY)
 #include "stage_mapping/source.h"
 #include "stage_mapping_dialog.h"
+#endif
 #include "rona/ui/preferences_dialog.h"
 #include "rona/ui/preview_display.h"
 #include "rona/ui/splash_screen.h"
@@ -10827,9 +10829,11 @@ void MainWindow::showOutputsDialog() {
     layout->addWidget(hint);
 
     auto* buttons = new QHBoxLayout();
+#if defined(RONA_HAVE_DISPLAY)
     // Advanced Display (Rona Display) is hidden for now while the feature is unfinished.
     auto* advancedDisplay = new QPushButton(QStringLiteral("Advanced Display..."), dialog);
     advancedDisplay->setVisible(false);
+#endif
     buttons->addStretch(1);
     auto* closeAll = new QPushButton(QStringLiteral("Close all"), dialog);
     connect(closeAll, &QPushButton::clicked, this, &MainWindow::closeAllOutputs);
@@ -10850,6 +10854,7 @@ void MainWindow::showOutputsDialog() {
     dialog->show();
 }
 
+#if defined(RONA_HAVE_DISPLAY)
 void MainWindow::showStageMappingDialog() {
     if (stageMappingDialog_) {
         stageMappingDialog_->raise();
@@ -10888,6 +10893,7 @@ void MainWindow::showStageMappingDialog() {
     });
     dialog->show();
 }
+#endif
 
 void MainWindow::setCanvasSize(int width, int height) {
     width = std::clamp(width, 16, 7680);

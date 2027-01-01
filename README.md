@@ -64,11 +64,6 @@ for uses outside its intended personal capacity.*
   SHA-256, ekstrak ke folder pengguna RONA, lalu tombol **Open**.
 - **Kontrol live:** MIDI, Dashboard, OSC/Resolume Link, MCP lokal.
 - **Output:** monitor layar penuh, multi-output, Spout2.
-- **Rona Display (terpisah di `packages/stage-mapping`):** display management &
-  video mapping `.rsm` (canvas multi-layer, slice quad/warp/edge-blend, multi-display,
-  dummy/Spout source) berjalan standalone lewat `rona-display.exe` (target CMake
-  `rona-stage-mapping`), plus **Advanced Display** di dialog Output. Detail:
-  [docs/stage-mapping.md](docs/stage-mapping.md).
 - **Project `.rona`:** paket project + media, autosave, recovery, crash log.
 
 ## Kebutuhan sistem
@@ -156,6 +151,8 @@ Benchmark & analisa performa: [docs/performance.md](docs/performance.md).
 - Build rilis publik tidak menyertakan ASIO (opsional untuk build lokal dengan lisensi
   Steinberg sendiri).
 - Belum ada installer/uninstaller otomatis dan belum ada code signing bawaan.
+- **Rona Display / Advanced Display belum disertakan di build v0.2.13** (ditunda ke rilis
+  berikutnya).
 
 ## Rencana pengembangan
 

@@ -20,13 +20,6 @@ if (-not [System.IO.Path]::IsPathRooted($OutDir)) { $OutDir = Join-Path $repo $O
 
 $binDir = Join-Path $BuildDir 'bin\64bit'
 $exe = Join-Path $binDir 'rona.exe'
-# Rebrand: the standalone product ships as rona-display.exe; accept the legacy
-# rona-stage-mapping.exe name in older build trees.
-$stageMappingExe = Join-Path $binDir 'rona-display.exe'
-if (-not (Test-Path $stageMappingExe)) {
-    $legacyStageExe = Join-Path $binDir 'rona-stage-mapping.exe'
-    if (Test-Path $legacyStageExe) { $stageMappingExe = $legacyStageExe }
-}
 if (-not (Test-Path $exe)) { throw "Build not found: $exe (build the rona target first)" }
 
 # A release build must embed the current release commit (splash update check compares it).
@@ -103,11 +96,10 @@ Get-ChildItem $stageDir -Directory | Where-Object {
     $_.Name -in 'cache', 'logs', 'autosave'
 } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
-# Rebrand: once the new rona-display.exe is staged, drop a stale legacy-name copy so
-# the installer never ships two standalone binaries.
-if ((Test-Path (Join-Path $stageDir 'rona-display.exe')) -and
-    (Test-Path (Join-Path $stageDir 'rona-stage-mapping.exe'))) {
-    Remove-Item (Join-Path $stageDir 'rona-stage-mapping.exe') -Force
+# Rona Display / Advanced Display is not part of v0.2.13; never ship stale standalone binaries.
+foreach ($standalone in 'rona-display.exe', 'rona-stage-mapping.exe') {
+    $stale = Join-Path $stageDir $standalone
+    if (Test-Path $stale) { Remove-Item $stale -Force }
 }
 
 # Documentation, licenses, demo project and library examples.
@@ -120,14 +112,6 @@ New-Item -ItemType Directory -Force -Path (Join-Path $stageDir 'licenses') | Out
 Copy-Item (Join-Path $repo 'licenses\*') (Join-Path $stageDir 'licenses') -Recurse -Force
 New-Item -ItemType Directory -Force -Path (Join-Path $stageDir 'docs') | Out-Null
 Copy-Item (Join-Path $repo 'docs\user-guide.md') (Join-Path $stageDir 'docs\user-guide.md') -Force
-if (Test-Path (Join-Path $repo 'docs\stage-mapping.md')) {
-    Copy-Item (Join-Path $repo 'docs\stage-mapping.md') (Join-Path $stageDir 'docs\stage-mapping.md') -Force
-}
-if (Test-Path $stageMappingExe) {
-    Write-Host "Bundled Rona Display standalone: $stageMappingExe"
-} else {
-    Write-Warning "rona-display.exe not found in $binDir; bundled installer will lack Standalone Mode"
-}
 if (Test-Path (Join-Path $repo 'docs\release-checklist.md')) {
     Copy-Item (Join-Path $repo 'docs\release-checklist.md') (Join-Path $stageDir 'docs\release-checklist.md') -Force
 }
@@ -169,10 +153,6 @@ function Invoke-SignFile {
 }
 if ($signtool) {
     Invoke-SignFile (Join-Path $stageDir 'rona.exe')
-    $stagedStageExe = Join-Path $stageDir (Split-Path $stageMappingExe -Leaf)
-    if (Test-Path $stagedStageExe) {
-        Invoke-SignFile $stagedStageExe
-    }
 } else {
     Write-Host 'NOTE: rona.exe and the installer are unsigned (pass -SignPfx/-SignThumbprint for signed releases).'
 }

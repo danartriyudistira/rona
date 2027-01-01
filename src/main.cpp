@@ -28,7 +28,9 @@
 #include "rona/platform/preferences.h"
 #include "rona/platform/spout_sender.h"
 #include "rona/platform/update_checker.h"
+#if defined(RONA_HAVE_DISPLAY)
 #include "stage_mapping/source.h"
+#endif
 #include "rona/platform/update_installer.h"
 #include "rona/platform/addon_manager.h"
 #include "extensions/source/source_size.h"
@@ -943,8 +945,10 @@ int main(int argc, char** argv) {
     rona::platform::SpoutSender::instance().configure(
         rona::Preferences::instance().video.spoutEnabled,
         rona::Preferences::instance().video.spoutSenderName);
+#if defined(RONA_HAVE_DISPLAY)
     rona::stage::RonaOutputPublisher::instance().configure(
         rona::Preferences::instance().video.stageOutputEnabled);
+#endif
 
     const bool smokeRun = qEnvironmentVariableIsSet("RONA_SMOKE") ||
                           qEnvironmentVariableIsSet("RONA_SMOKE_CYCLES");

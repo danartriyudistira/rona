@@ -68,7 +68,6 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 
 [Icons]
 Name: "{group}\RONA"; Filename: "{app}\rona.exe"; WorkingDir: "{app}"
-Name: "{group}\Rona Display"; Filename: "{app}\rona-display.exe"; WorkingDir: "{app}"
 Name: "{group}\Uninstall RONA"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\RONA"; Filename: "{app}\rona.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 

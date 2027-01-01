@@ -37,7 +37,9 @@
 #include "nodes/runtime/node_graph_source.h"
 #include "rona/platform/perf_metrics.h"
 #include "rona/platform/spout_sender.h"
+#if defined(RONA_HAVE_DISPLAY)
 #include "stage_mapping/source.h"
+#endif
 #endif
 
 namespace rona::render {
@@ -4429,6 +4431,7 @@ void publishCompositionToSyphon(gs_texture_t* texture, int width, int height) {
     lastPublishedFrame = frame;
     platform::SpoutSender::instance().send(texture, width, height);
 
+#if defined(RONA_HAVE_DISPLAY)
     // Rona Display (Advanced Display): only pay a GPU readback when the embedded
     // dialog / project explicitly enabled the shared-memory Rona Output publisher.
     if (stage::RonaOutputPublisher::instance().enabled()) {
@@ -4451,6 +4454,7 @@ void publishCompositionToSyphon(gs_texture_t* texture, int width, int height) {
             gs_stagesurface_destroy(stageSurface);
         }
     }
+#endif
 }
 
 void compositionRender(void* data, gs_effect_t* effect) {
