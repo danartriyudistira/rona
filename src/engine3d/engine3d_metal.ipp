@@ -24,6 +24,9 @@ struct CB {
     float4 ShadowParams;
     float4 EnvParams;
     float4 ToneParams;
+    float4 FogColor;
+    float4 FogParams;
+    float4 FogHeight;
     float4 LightPosType[8];
     float4 LightDirRange[8];
     float4 LightColorIntensity[8];
