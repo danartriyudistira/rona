@@ -15,11 +15,15 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QGridLayout;
+class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
+class QScrollArea;
 class QSpinBox;
+class QStackedWidget;
 class QTabWidget;
 class QTimer;
 
@@ -92,6 +96,8 @@ private:
     void onSaveFile(bool saveAs);
     void pushGpuScene();
     void syncGpuOverlays(bool force = false);
+    void updateOutputCanvases();
+    void syncCanvasSelections();
     void updateGpuOutputWindows();
     void updateCpuOutputWindows();
     uint64_t gpuProjectFingerprint() const;
@@ -109,7 +115,7 @@ private:
     StageCompositor compositor_;
     Image stageRaster_;
     Image stagePreview_;
-    Image screenPreview_;
+    std::map<uint64_t, Image> screenPreviews_;
     std::string rsmPath_;
     bool embeddedMode_ = false;
     bool publishRonaOutput_ = false;
@@ -122,14 +128,21 @@ private:
     uint64_t selectedScreenId_ = 0;
     uint64_t selectedSliceId_ = 0;
     uint64_t selectedLayerId_ = 0;
+    /// True when Tab Input's active target is a Display (`ScreenDef`); false when a `SliceDef`.
+    bool inputFocusScreen_ = true;
     std::unique_ptr<SharedFrameWriter> demoWriter_;
     // GPU pipeline (libobs) state. Frames are copied into shared snapshots only when a
     // source publishes a new sequence; transforms only push a new scene revision.
     std::shared_ptr<StageGpuRenderer> gpu_;
     bool gpuActive_ = false;
-    std::map<uint64_t, std::pair<uint64_t, std::shared_ptr<const Image>>> gpuSourceCache_;
+    struct GpuSourceCacheEntry {
+        uint64_t revision = 0;
+        std::shared_ptr<const Image> frame;
+    };
+    std::map<uint64_t, GpuSourceCacheEntry> gpuSourceCache_;
     std::shared_ptr<const Image> gpuRonaBase_;
-    uint64_t gpuRonaBaseSeq_ = 0;
+    uint64_t gpuRonaBaseRevision_ = 0;
+    uint64_t ronaDefaultRevision_ = 0;
     uint64_t ronaDefaultSequence_ = 0;
     uint64_t gpuOverlayFingerprint_ = 0;
     uint64_t gpuInfoLastMs_ = 0;
@@ -158,6 +171,10 @@ private:
     QSpinBox* canvasHeightSpin_ = nullptr;
     QComboBox* aspectCombo_ = nullptr;
     double canvasAspect_ = 16.0 / 9.0;
+    /// When true, editing W/H preserves canvasAspect_ (ratio locked to the chosen preset or
+    /// typed ratio). When false (Aspect = Auto), W and H are independent manual resolution
+    /// fields and canvasAspect_ is re-derived from the current W x H.
+    bool canvasRatioLocked_ = true;
     bool updatingCanvasSize_ = false;
     QLabel* layerLabel_ = nullptr;
     QDoubleSpinBox* layerX_ = nullptr;
@@ -173,8 +190,32 @@ private:
     QComboBox* layerBlend_ = nullptr;
     QCheckBox* layerVisible_ = nullptr;
 
-    // Input tab controls
+    // Input tab controls (Edge-blend suggestion banner + Display / Slice stacked inspector)
+    QGroupBox* inOverlapBox_ = nullptr;
+    QLabel* inOverlapLabel_ = nullptr;
+    QPushButton* inApplyOverlapBlendBtn_ = nullptr;
+    QStackedWidget* inputInspectorStack_ = nullptr;
+
+    // Input tab — Selected Display page
+    QLabel* inDisplayTitleLabel_ = nullptr;
+    QLineEdit* inDisplayName_ = nullptr;
+    QCheckBox* inDisplayEnabled_ = nullptr;
+    QLabel* inDisplayDeviceLabel_ = nullptr;
+    QSpinBox* inDisplayNativeW_ = nullptr;
+    QSpinBox* inDisplayNativeH_ = nullptr;
+    QLabel* inDisplayVsStageLabel_ = nullptr;
+    QDoubleSpinBox* inDisplayStageX_ = nullptr;
+    QDoubleSpinBox* inDisplayStageY_ = nullptr;
+    QDoubleSpinBox* inDisplayStageW_ = nullptr;
+    QDoubleSpinBox* inDisplayStageH_ = nullptr;
+    QDoubleSpinBox* inDisplayScaleX_ = nullptr;
+    QDoubleSpinBox* inDisplayScaleY_ = nullptr;
+    QDoubleSpinBox* inDisplayRotation_ = nullptr;
+    QLabel* inDisplaySlicesLabel_ = nullptr;
+
+    // Input tab — Selected Slice page
     QLabel* inputSliceLabel_ = nullptr;
+    QLabel* inSelectedPointLabel_ = nullptr;
     QComboBox* inMode_ = nullptr;
     QCheckBox* inUseStageLayer_ = nullptr;
     QComboBox* inStageLayer_ = nullptr;

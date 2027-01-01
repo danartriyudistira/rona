@@ -19,7 +19,7 @@ StageMappingDialog::StageMappingDialog(
       ronaProjectPath_(ronaProjectPath),
       ref_(initialRef),
       onRefChanged_(std::move(onRefChanged)) {
-    setWindowTitle(QStringLiteral("Advanced Display - Rona Stage Mapping"));
+    setWindowTitle(QStringLiteral("Advanced Display - Rona Display"));
     resize(1180, 760);
 
     auto* root = new QVBoxLayout(this);
@@ -27,7 +27,7 @@ StageMappingDialog::StageMappingDialog(
     root->setSpacing(8);
 
     auto* title = new QLabel(
-        QStringLiteral("Rona Stage Mapping  /  Advanced Display   —   tabs: Stage / Input / Output"),
+        QStringLiteral("Rona Display  /  Advanced Display   —   tabs: Stage / Input / Output"),
         this);
     root->addWidget(title);
 

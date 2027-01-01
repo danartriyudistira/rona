@@ -190,7 +190,7 @@ NdiReceiver::NdiReceiver(const std::string& sourceName) : sourceName_(sourceName
     settings.color_format = 2; // RGBX_RGBA
     settings.bandwidth = 100;  // highest
     settings.allow_video_fields = true;
-    settings.p_ndi_recv_name = "Rona Stage Mapping";
+    settings.p_ndi_recv_name = "Rona Display";
     auto impl = std::make_unique<Impl>();
     impl->recv = rt.recv_create_v3(&settings);
     if (!impl->recv) {

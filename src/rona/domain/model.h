@@ -671,7 +671,7 @@ struct Layer {
     bool operator==(const Layer&) const = default;
 };
 
-/// Reference from a `.rona` project to a Rona Stage Mapping `.rsm` document. Purely
+/// Reference from a `.rona` project to a Rona Display `.rsm` document. Purely
 /// additive: legacy projects omit the field and keep the empty default.
 struct StageMappingRef {
     /// Path to the `.rsm` file. Relative paths resolve against the `.rona` directory.
@@ -720,7 +720,7 @@ struct Composition {
     std::array<float, 8> dashboard{};
     /// User-designed Dashboard Panel layouts and control definitions.
     DashboardConfig dashboard_panel{};
-    /// Optional Rona Stage Mapping reference (`.rsm`) used by Advanced Display.
+    /// Optional Rona Display reference (`.rsm`) used by Advanced Display.
     StageMappingRef stage_mapping{};
     uint64_t next_id = 1;
 

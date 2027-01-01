@@ -463,7 +463,7 @@ if(RONA_WITH_3D AND (WIN32 OR APPLE))
 endif()
 target_link_libraries(rona-core PUBLIC syntetika-media-core)
 
-# --- Rona Stage Mapping (in-repo package) -------------------------------------
+# --- Rona Display (in-repo package; CMake target still rona-stage-mapping) ----
 # Shared headless core + standalone executable + embedded Advanced Display dialog.
 add_subdirectory(packages/stage-mapping)
 target_link_libraries(rona PRIVATE rona-stage-core rona-stage-ui rona-stage-embedded)

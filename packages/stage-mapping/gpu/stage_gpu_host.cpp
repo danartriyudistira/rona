@@ -37,14 +37,14 @@ bool StageGpuHost::ensureStarted(std::string* error) {
     HostState& state = hostState();
     std::lock_guard<std::mutex> lock(state.mutex);
 #if !defined(RONA_HAVE_OBS)
-    if (error) *error = "built without libobs (RONA_WITH_OBS=OFF)";
+    if (error) *error = "GPU pipeline is not available in this build";
     return false;
 #else
     if (obs_initialized()) return true;
     if (state.host) return false;
     auto host = std::make_unique<rona::ObsHost>();
     if (!host->start()) {
-        if (error) *error = "libobs failed to start (OBS runtime not staged?)";
+        if (error) *error = "GPU pipeline failed to start (graphics runtime not staged?)";
         return false;
     }
     state.host = std::move(host);

@@ -1013,7 +1013,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
   lulus. (Catatan: copy staging build sempat tertutup proses `rona-stage-mapping.exe`
   milik worktree lain; link `rona.exe` sukses dan smoke lulus.)
 
-- **WIP Rona Stage Mapping (30 Des, di atas 0.2.10):** paket in-repo
+- **WIP Rona Display (30 Des, di atas 0.2.10; dulu bernama Rona Stage Mapping):** paket in-repo
   `packages/stage-mapping` ? core headless `.rsm` v3 (multi-Stage, Input/Output slice,
   warp/mask/edge-blend, migrasi v1/v2), editor 3 tab Qt, receiver Spout/NDI/Media/Web,
   publisher shared-memory Rona Output, standalone `rona-stage-mapping.exe`, serta
@@ -1026,7 +1026,7 @@ G7 [ ] G7.1 definisi skenario  [ ] G7.2 implementasi  [ ] G7.3 CI  [ ] G7.4 doku
 - **Output to Stage + receiver Stage Mapping (30 Des, di atas 0.2.10):** preferensi
   `video.stageOutputEnabled` ditambah di Preferences > Video sebagai centang **Output to
   Stage** di atas Spout2/Syphon; `RonaOutputPublisher` di-configure saat startup dan Apply
-  sehingga frame program RONA dikirim via shared memory ke Rona Stage Mapping (standalone
+  sehingga frame program RONA dikirim via shared memory ke Rona Display (standalone
   maupun Advanced Display) tanpa membuka dialog. Receiver Rona di Stage Mapping aktif
   default (`useRonaDefault = true`, termasuk `.rsm` lama tanpa field settings). Suite
   **17046 assertions / 252 test cases**, `ctest` 2/2, release smoke lulus.

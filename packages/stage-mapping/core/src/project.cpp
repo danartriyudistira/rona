@@ -356,7 +356,12 @@ json screenToJson(const ScreenDef& d) {
                                  {"r", d.adjustments.r},
                                  {"g", d.adjustments.g},
                                  {"b", d.adjustments.b}}},
-                {"delayMs", d.delayMs}};
+                {"delayMs", d.delayMs},
+                {"stageTransform", {{"x", d.stageX},
+                                    {"y", d.stageY},
+                                    {"scaleX", d.stageScaleX},
+                                    {"scaleY", d.stageScaleY},
+                                    {"rotationDeg", d.stageRotationDeg}}}};
 }
 
 ScreenDef screenFromJson(const json& j) {
@@ -385,6 +390,14 @@ ScreenDef screenFromJson(const json& j) {
         d.adjustments.b = valueOr<float>(adj, "b", 1.0f);
     }
     d.delayMs = valueOr<int>(j, "delayMs", 0);
+    if (j.contains("stageTransform") && j["stageTransform"].is_object()) {
+        const json& st = j["stageTransform"];
+        d.stageX = valueOr<float>(st, "x", 0.0f);
+        d.stageY = valueOr<float>(st, "y", 0.0f);
+        d.stageScaleX = valueOr<float>(st, "scaleX", 1.0f);
+        d.stageScaleY = valueOr<float>(st, "scaleY", 1.0f);
+        d.stageRotationDeg = valueOr<float>(st, "rotationDeg", 0.0f);
+    }
     return d;
 }
 
@@ -619,7 +632,7 @@ StageDef& ensureActiveStage(StageProject& project) {
 StageProject makeDefaultProject() {
     StageProject p;
     p.formatVersion = d::kFormatVersion;
-    p.name = "Stage Mapping";
+    p.name = "Rona Display";
     p.nextId = 1;
     p.useRonaDefault = true; // default input from RONA; uncheck to use Add Source
     p.useTestCard = false;
@@ -660,7 +673,7 @@ StageProject makeDefaultProject() {
 
 void normalizeProject(StageProject& project) {
     project.formatVersion = d::kFormatVersion;
-    if (project.name.empty()) project.name = "Stage Mapping";
+    if (project.name.empty()) project.name = "Rona Display";
     if (project.nextId == 0) project.nextId = 1;
 
     auto ensureId = [&](uint64_t& id) {
@@ -825,6 +838,13 @@ void normalizeProject(StageProject& project) {
         d.adjustments.r = clampf(d.adjustments.r, 0.0f, d::kMaxColorMultiplier);
         d.adjustments.g = clampf(d.adjustments.g, 0.0f, d::kMaxColorMultiplier);
         d.adjustments.b = clampf(d.adjustments.b, 0.0f, d::kMaxColorMultiplier);
+        d.stageX = clampf(d.stageX, static_cast<float>(d::kPositionMinPx),
+                          static_cast<float>(d::kPositionMaxPx));
+        d.stageY = clampf(d.stageY, static_cast<float>(d::kPositionMinPx),
+                          static_cast<float>(d::kPositionMaxPx));
+        d.stageScaleX = clampf(d.stageScaleX, d::kMinScale, d::kMaxScale);
+        d.stageScaleY = clampf(d.stageScaleY, d::kMinScale, d::kMaxScale);
+        d.stageRotationDeg = std::isfinite(d.stageRotationDeg) ? d.stageRotationDeg : 0.0f;
     }
     for (ProjectorFineTune& f : project.projectorStacking.fineTune) {
         const float minScale = 1.0f / static_cast<float>(d::kMaxFineTuneScale);
@@ -949,7 +969,7 @@ bool projectFromJson(const json& j, StageProject& out, std::string* error) {
         return fail("unsupported rsm formatVersion " + std::to_string(version));
 
     StageProject p;
-    p.name = valueOr<std::string>(j, "name", "Stage Mapping");
+    p.name = valueOr<std::string>(j, "name", "Rona Display");
     if (j.contains("settings") && j["settings"].is_object()) {
         p.showCalibration = valueOr<bool>(j["settings"], "showCalibration", true);
         p.holdLastFrameOnExit = valueOr<bool>(j["settings"], "holdLastFrameOnExit", true);
@@ -1253,6 +1273,117 @@ void syncDisplayTopology(StageProject& project, const std::vector<DisplayDef>& t
         }
     }
     normalizeProject(project);
+}
+
+RectF screenStageRect(const ScreenDef& screen, const StageDef& stage) {
+    const float sw = static_cast<float>(std::max(1, stage.canvasWidth));
+    const float sh = static_cast<float>(std::max(1, stage.canvasHeight));
+    const float scaleX = std::isfinite(screen.stageScaleX) && screen.stageScaleX > 0.0f
+                             ? screen.stageScaleX
+                             : 1.0f;
+    const float scaleY = std::isfinite(screen.stageScaleY) && screen.stageScaleY > 0.0f
+                             ? screen.stageScaleY
+                             : 1.0f;
+    const float dw = std::max(1.0f, static_cast<float>(std::max(1, screen.width)) * scaleX);
+    const float dh = std::max(1.0f, static_cast<float>(std::max(1, screen.height)) * scaleY);
+    const float sx = std::isfinite(screen.stageX) ? screen.stageX : 0.0f;
+    const float sy = std::isfinite(screen.stageY) ? screen.stageY : 0.0f;
+    return RectF{sx / sw, sy / sh, dw / sw, dh / sh};
+}
+
+std::array<Point2f, 4> screenStageCorners(const ScreenDef& screen, const StageDef& stage) {
+    const RectF r = screenStageRect(screen, stage);
+    const float cx = r.x + r.w * 0.5f;
+    const float cy = r.y + r.h * 0.5f;
+    const float rad = (std::isfinite(screen.stageRotationDeg) ? screen.stageRotationDeg : 0.0f) *
+                      3.14159265358979323846f / 180.0f;
+    const float c = std::cos(rad), s = std::sin(rad);
+    const float hw = r.w * 0.5f, hh = r.h * 0.5f;
+    const std::array<Point2f, 4> local{{{-hw, -hh}, {hw, -hh}, {hw, hh}, {-hw, hh}}};
+    std::array<Point2f, 4> out{};
+    for (size_t i = 0; i < 4; ++i) {
+        out[i] = Point2f{cx + local[i].x * c - local[i].y * s,
+                         cy + local[i].x * s + local[i].y * c};
+    }
+    return out;
+}
+
+void syncScreenSlicesToStageTransform(StageProject& project, uint64_t screenId,
+                                      const RectF& oldStageRect, float oldRotationDeg) {
+    const StageDef* stage = activeStage(project);
+    if (!stage || screenId == 0) return;
+    const ScreenDef* screen = nullptr;
+    for (const ScreenDef& s : project.displays)
+        if (s.id == screenId) screen = &s;
+    if (!screen) return;
+    const RectF newRect = screenStageRect(*screen, *stage);
+    const float oldW = std::max(1e-5f, oldStageRect.w);
+    const float oldH = std::max(1e-5f, oldStageRect.h);
+    const float oldCx = oldStageRect.x + oldStageRect.w * 0.5f;
+    const float oldCy = oldStageRect.y + oldStageRect.h * 0.5f;
+    const float newCx = newRect.x + newRect.w * 0.5f;
+    const float newCy = newRect.y + newRect.h * 0.5f;
+    const float oldRad = oldRotationDeg * 3.14159265358979323846f / 180.0f;
+    const float newRad = screen->stageRotationDeg * 3.14159265358979323846f / 180.0f;
+    const float oc = std::cos(oldRad), os = std::sin(oldRad);
+    const float nc = std::cos(newRad), ns = std::sin(newRad);
+    auto remapPoint = [&](Point2f p) {
+        const float dx = p.x - oldCx;
+        const float dy = p.y - oldCy;
+        const float lu = (dx * oc + dy * os) / oldW;
+        const float lv = (-dx * os + dy * oc) / oldH;
+        const float nx = lu * newRect.w;
+        const float ny = lv * newRect.h;
+        return Point2f{newCx + nx * nc - ny * ns, newCy + nx * ns + ny * nc};
+    };
+    const float scaleW = newRect.w / oldW;
+    const float scaleH = newRect.h / oldH;
+    const float deltaRot = screen->stageRotationDeg - oldRotationDeg;
+    for (SliceDef& slice : project.slices) {
+        if (slice.screenId != screenId) continue;
+        RectF& r = slice.input.region;
+        const Point2f center = remapPoint({r.x + r.w * 0.5f, r.y + r.h * 0.5f});
+        r.w = std::max(d::kMinRectSize, r.w * scaleW);
+        r.h = std::max(d::kMinRectSize, r.h * scaleH);
+        r.x = center.x - r.w * 0.5f;
+        r.y = center.y - r.h * 0.5f;
+        slice.input.rotationDeg += deltaRot;
+        for (Point2f& p : slice.input.polygon) p = remapPoint(p);
+    }
+}
+
+void matchScreenSlicesToDisplay(StageProject& project, uint64_t screenId) {
+    const StageDef* stage = activeStage(project);
+    if (!stage || screenId == 0) return;
+    const ScreenDef* screen = nullptr;
+    for (const ScreenDef& s : project.displays)
+        if (s.id == screenId) screen = &s;
+    if (!screen) return;
+    const RectF rect = screenStageRect(*screen, *stage);
+    const auto corners = screenStageCorners(*screen, *stage);
+    bool any = false;
+    for (SliceDef& slice : project.slices) {
+        if (slice.screenId != screenId) continue;
+        any = true;
+        slice.input.region = rect;
+        slice.input.rotationDeg = screen->stageRotationDeg;
+        if (slice.input.mode == RegionMode::Polygon) {
+            slice.input.polygon.assign(corners.begin(), corners.end());
+        }
+    }
+    if (!any) {
+        SliceDef slice;
+        slice.id = project.nextId++;
+        slice.name = screen->name + " Slice";
+        slice.screenId = screenId;
+        slice.zOrder = 0;
+        for (const SliceDef& existing : project.slices)
+            slice.zOrder = std::max(slice.zOrder, existing.zOrder + 1);
+        slice.input.mode = RegionMode::Rect;
+        slice.input.region = rect;
+        slice.input.rotationDeg = screen->stageRotationDeg;
+        project.slices.push_back(slice);
+    }
 }
 
 } // namespace rona::stage

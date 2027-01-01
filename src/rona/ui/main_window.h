@@ -325,7 +325,7 @@ private:
     /// Output windows: fullscreen program on any screen, independent of the canvas size.
     void togglePrimaryFullscreen();
     void showOutputsDialog();
-    /// Embedded Advanced Display: Rona Stage Mapping (.rsm) editor/output publisher.
+    /// Embedded Advanced Display: Rona Display (.rsm) editor/output publisher.
     void showStageMappingDialog();
     void toggleOutputOn(QScreen* screen, core::FitMode mode, bool fullscreen);
     void closeAllOutputs();

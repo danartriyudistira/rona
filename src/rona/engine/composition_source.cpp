@@ -4429,7 +4429,7 @@ void publishCompositionToSyphon(gs_texture_t* texture, int width, int height) {
     lastPublishedFrame = frame;
     platform::SpoutSender::instance().send(texture, width, height);
 
-    // Rona Stage Mapping (Advanced Display): only pay a GPU readback when the embedded
+    // Rona Display (Advanced Display): only pay a GPU readback when the embedded
     // dialog / project explicitly enabled the shared-memory Rona Output publisher.
     if (stage::RonaOutputPublisher::instance().enabled()) {
         gs_stagesurf_t* stageSurface = gs_stagesurface_create(width, height, GS_RGBA);

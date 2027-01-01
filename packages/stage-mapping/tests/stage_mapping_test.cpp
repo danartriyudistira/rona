@@ -860,6 +860,99 @@ TEST_CASE("Bezier warp mesh interpolation differs from linear") {
     fs::remove(path);
 }
 
+TEST_CASE("Subdivide warp mesh preserves nodes and inserts midpoints") {
+    WarpMesh mesh;
+    mesh.cols = 2;
+    mesh.rows = 2;
+    mesh.offsets = {
+        Point2f{0.0f, 0.0f}, Point2f{1.0f, 0.0f},
+        Point2f{0.0f, 2.0f}, Point2f{1.0f, 2.0f}};
+
+    REQUIRE(subdivideWarpMesh(mesh, 32));
+    REQUIRE(mesh.cols == 3);
+    REQUIRE(mesh.rows == 3);
+    REQUIRE(mesh.offsets.size() == 9);
+    auto at3 = [&](int c, int r) -> const Point2f& {
+        return mesh.offsets[static_cast<size_t>(r) * mesh.cols + c];
+    };
+    // Original corners survive at the even grid indices.
+    REQUIRE(at3(0, 0).x == Catch::Approx(0.0f));
+    REQUIRE(at3(2, 0).x == Catch::Approx(1.0f));
+    REQUIRE(at3(0, 2).y == Catch::Approx(2.0f));
+    REQUIRE(at3(2, 2).x == Catch::Approx(1.0f));
+    // Inserted edge midpoint is the average of its two neighbours.
+    REQUIRE(at3(1, 0).x == Catch::Approx(0.5f));
+    REQUIRE(at3(0, 1).y == Catch::Approx(1.0f));
+    // Inserted centre is the bilinear average of all four corners.
+    REQUIRE(at3(1, 1).x == Catch::Approx(0.5f));
+    REQUIRE(at3(1, 1).y == Catch::Approx(1.0f));
+
+    // A second pass grows 3x3 -> 5x5 and keeps the outer corners exact.
+    REQUIRE(subdivideWarpMesh(mesh, 64));
+    REQUIRE(mesh.cols == 5);
+    REQUIRE(mesh.rows == 5);
+    REQUIRE(mesh.offsets.size() == 25);
+    const Point2f& corner = mesh.offsets[4 * 5 + 4];
+    REQUIRE(corner.x == Catch::Approx(1.0f));
+    REQUIRE(corner.y == Catch::Approx(2.0f));
+
+    // An empty mesh starts from an identity 2x2 then subdivides to 3x3.
+    WarpMesh empty;
+    REQUIRE(subdivideWarpMesh(empty, 32));
+    REQUIRE(empty.cols == 3);
+    REQUIRE(empty.rows == 3);
+    REQUIRE(empty.offsets.size() == 9);
+
+    // A grid already at the cap cannot be subdivided further.
+    WarpMesh capped;
+    capped.cols = 32;
+    capped.rows = 32;
+    capped.offsets.assign(1024, Point2f{0.0f, 0.0f});
+    REQUIRE_FALSE(subdivideWarpMesh(capped, 32));
+}
+
+TEST_CASE("Subdivide bakes a Bezier warp into a surface-preserving linear mesh") {
+    WarpMesh mesh;
+    mesh.cols = 4;
+    mesh.rows = 4;
+    mesh.offsets.assign(16, Point2f{0.0f, 0.0f});
+    mesh.offsets[5] = Point2f{0.20f, 0.10f};
+    mesh.offsets[10] = Point2f{-0.12f, 0.18f};
+    mesh.bezier = true;
+
+    constexpr int kSamples = 25;
+    std::vector<Point2f> before(static_cast<size_t>(kSamples) * kSamples);
+    for (int y = 0; y < kSamples; ++y) {
+        for (int x = 0; x < kSamples; ++x) {
+            const float u = static_cast<float>(x) / (kSamples - 1);
+            const float v = static_cast<float>(y) / (kSamples - 1);
+            before[static_cast<size_t>(y) * kSamples + x] = evaluateWarpOffset(mesh, u, v);
+        }
+    }
+
+    REQUIRE(subdivideWarpMesh(mesh, 32));
+    CHECK_FALSE(mesh.bezier);
+    REQUIRE(mesh.cols == 7);
+    REQUIRE(mesh.rows == 7);
+    REQUIRE(mesh.offsets.size() == 49);
+
+    float maxError = 0.0f;
+    for (int y = 0; y < kSamples; ++y) {
+        for (int x = 0; x < kSamples; ++x) {
+            const float u = static_cast<float>(x) / (kSamples - 1);
+            const float v = static_cast<float>(y) / (kSamples - 1);
+            const Point2f after = evaluateWarpOffset(mesh, u, v);
+            const Point2f& was = before[static_cast<size_t>(y) * kSamples + x];
+            const float dx = after.x - was.x;
+            const float dy = after.y - was.y;
+            maxError = std::max(maxError, std::sqrt(dx * dx + dy * dy));
+        }
+    }
+    // Six linear segments per original cubic patch keep the baked surface tight.
+    INFO("Bezier bake max surface error = " << maxError);
+    CHECK(maxError < 0.06f);
+}
+
 TEST_CASE("Stage base input (Rona default / Test Card) stretches to Stage canvas") {
     StageProject project = makeDefaultProject();
     normalizeProject(project);
@@ -1409,4 +1502,121 @@ TEST_CASE("GPU geometry helpers match the compositor mapping math") {
     const Point2f mid = evaluateWarpOffset(mesh, 0.5f, 0.5f);
     REQUIRE(mid.x == Catch::Approx((0.0f + 0.1f + 0.0f + 0.05f) * 0.25f).margin(1e-5f));
     REQUIRE(mid.y == Catch::Approx((0.0f + 0.0f + 0.2f + 0.03f) * 0.25f).margin(1e-5f));
+}
+
+TEST_CASE("SourceRuntime frameRevision is monotonic across clears and reconnects") {
+    StageProject project = makeDefaultProject();
+    SourceDef def;
+    def.id = project.nextId++;
+    def.name = "Reconnect";
+    def.kind = SourceKind::Media;
+    def.locator = "reconnect";
+    project.sources.push_back(def);
+
+    SourceRuntime runtime;
+    runtime.configure(project);
+    Image frame;
+    frame.allocate(8, 8);
+    runtime.ingestFrame(def.id, frame, 100);
+    const SourceState* state = runtime.state(def.id);
+    REQUIRE(state != nullptr);
+    REQUIRE(state->frameRevision == 1);
+    runtime.ingestFrame(def.id, frame, 200);
+    // touchSource updates liveness only; it must not claim a new frame revision.
+    runtime.touchSource(def.id, 250);
+    state = runtime.state(def.id);
+    REQUIRE(state->frameRevision == 2);
+    // Clearing resets publisher sequence numbers but frameRevision keeps increasing.
+    runtime.clearFrame(def.id);
+    runtime.ingestFrame(def.id, frame, 300);
+    state = runtime.state(def.id);
+    REQUIRE(state->sequence == 1); // sequence restarted from the cleared frame
+    REQUIRE(state->frameRevision == 3);
+}
+
+TEST_CASE("Display Stage transform keeps native resolution vs larger or smaller Stage and round-trips") {
+    StageProject project = makeDefaultProject();
+    StageDef* stage = activeStage(project);
+    REQUIRE(stage != nullptr);
+    ScreenDef& screen = project.displays.front();
+    screen.width = 1920;
+    screen.height = 1080;
+
+    // Larger Stage (3840x1080): native 1920x1080 Display occupies 50% width x 100% height.
+    const RectF prevRect = screenStageRect(screen, *stage);
+    stage->canvasWidth = 3840;
+    stage->canvasHeight = 1080;
+    const RectF halfRect = screenStageRect(screen, *stage);
+    REQUIRE(halfRect.w == Catch::Approx(0.5f));
+    REQUIRE(halfRect.h == Catch::Approx(1.0f));
+    syncScreenSlicesToStageTransform(project, screen.id, prevRect, screen.stageRotationDeg);
+    REQUIRE(project.slices.front().input.region.w == Catch::Approx(0.5f));
+    REQUIRE(project.slices.front().input.region.h == Catch::Approx(1.0f));
+
+    // Smaller Stage (1280x720): native 1920x1080 Display is 1.5x larger than Stage.
+    stage->canvasWidth = 1280;
+    stage->canvasHeight = 720;
+    const RectF overflowRect = screenStageRect(screen, *stage);
+    REQUIRE(overflowRect.w == Catch::Approx(1.5f));
+    REQUIRE(overflowRect.h == Catch::Approx(1.5f));
+
+    // Display transform on Stage round-trips through .rsm JSON.
+    screen.stageX = 240.0f;
+    screen.stageY = -60.0f;
+    screen.stageScaleX = 0.75f;
+    screen.stageScaleY = 0.80f;
+    screen.stageRotationDeg = 15.0f;
+    StageProject loaded;
+    REQUIRE(projectFromJson(projectToJson(project), loaded));
+    REQUIRE(loaded.displays.front().stageX == Catch::Approx(240.0f));
+    REQUIRE(loaded.displays.front().stageY == Catch::Approx(-60.0f));
+    REQUIRE(loaded.displays.front().stageScaleX == Catch::Approx(0.75f));
+    REQUIRE(loaded.displays.front().stageScaleY == Catch::Approx(0.80f));
+    REQUIRE(loaded.displays.front().stageRotationDeg == Catch::Approx(15.0f));
+}
+
+TEST_CASE("detectDisplayOverlaps suggests and applies Edge Blending when 2 displays overlap") {
+    StageProject project = makeDefaultProject();
+    StageDef* stage = activeStage(project);
+    REQUIRE(stage != nullptr);
+    stage->canvasWidth = 3648; // two 1920x1080 displays with a 192 px (10%) overlap
+    stage->canvasHeight = 1080;
+
+    ScreenDef& left = project.displays.front();
+    left.width = 1920;
+    left.height = 1080;
+    left.stageX = 0.0f;
+    left.stageY = 0.0f;
+    matchScreenSlicesToDisplay(project, left.id);
+
+    ScreenDef right;
+    right.id = project.nextId++;
+    right.name = "Screen 2";
+    right.outputType = ScreenOutputType::Virtual;
+    right.outputName = right.name;
+    right.width = 1920;
+    right.height = 1080;
+    right.stageX = 1728.0f; // 1920 - 192 = 1728 -> 192 px overlap
+    right.stageY = 0.0f;
+    project.displays.push_back(right);
+    matchScreenSlicesToDisplay(project, right.id);
+
+    auto overlaps = detectDisplayOverlaps(project);
+    REQUIRE(overlaps.size() == 1);
+    REQUIRE_FALSE(overlaps[0].fullStack);
+    REQUIRE(overlaps[0].horizontal == true);
+    REQUIRE(overlaps[0].overlapWidthPx == Catch::Approx(192.0f).margin(0.5f));
+    REQUIRE(overlaps[0].recommendedFractionA == Catch::Approx(0.10f).margin(1e-3f));
+    REQUIRE(overlaps[0].recommendedFractionB == Catch::Approx(0.10f).margin(1e-3f));
+    REQUIRE_FALSE(overlaps[0].blendConfigured);
+
+    // One-click applyRecommendedEdgeBlend enables autoOverlap on both displays' slices.
+    REQUIRE(applyRecommendedEdgeBlend(project));
+    overlaps = detectDisplayOverlaps(project);
+    REQUIRE(overlaps.size() == 1);
+    REQUIRE(overlaps[0].blendConfigured == true);
+
+    // Moving Screen 2 completely clear of Screen 1 removes the overlap suggestion.
+    project.displays[1].stageX = 1920.0f;
+    REQUIRE(detectDisplayOverlaps(project).empty());
 }

@@ -3,6 +3,7 @@
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDoubleSpinBox>
 #include <QDropEvent>
 #include <QEvent>
@@ -12,6 +13,7 @@
 #include <QFontMetrics>
 #include <QFormLayout>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QMessageBox>
 #include <QFrame>
 #include <QGridLayout>
@@ -33,9 +35,11 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <array>
@@ -54,6 +58,7 @@
 #include "stage_gpu_renderer.h"
 #include "stage_mapping/defaults.h"
 #include "stage_mapping/project.h"
+#include "stage_mapping/soft_edge.h"
 #include "stage_output_window.h"
 #include "web_receiver.h"
 
@@ -141,6 +146,41 @@ std::array<Point2f, 4> inputRectCorners(const InputSelection& in) {
                            cy + local[i].x * s + local[i].y * c};
     }
     return world;
+}
+
+/// 8 handles (4 corners TL/TR/BR/BL + 4 edge midpoints T/R/B/L) for a Rect InputSelection.
+std::array<Point2f, 8> inputRectHandles(const InputSelection& in) {
+    const auto c = inputRectCorners(in);
+    return {{c[0],
+             c[1],
+             c[2],
+             c[3],
+             {(c[0].x + c[1].x) * 0.5f, (c[0].y + c[1].y) * 0.5f},
+             {(c[1].x + c[2].x) * 0.5f, (c[1].y + c[2].y) * 0.5f},
+             {(c[2].x + c[3].x) * 0.5f, (c[2].y + c[3].y) * 0.5f},
+             {(c[3].x + c[0].x) * 0.5f, (c[3].y + c[0].y) * 0.5f}}};
+}
+
+/// 8 handles (4 corners TL/TR/BR/BL + 4 edge midpoints T/R/B/L) for a Display on Stage.
+std::array<Point2f, 8> screenStageHandles(const ScreenDef& screen, const StageDef& stage) {
+    const auto c = screenStageCorners(screen, stage);
+    return {{c[0],
+             c[1],
+             c[2],
+             c[3],
+             {(c[0].x + c[1].x) * 0.5f, (c[0].y + c[1].y) * 0.5f},
+             {(c[1].x + c[2].x) * 0.5f, (c[1].y + c[2].y) * 0.5f},
+             {(c[2].x + c[3].x) * 0.5f, (c[2].y + c[3].y) * 0.5f},
+             {(c[3].x + c[0].x) * 0.5f, (c[3].y + c[0].y) * 0.5f}}};
+}
+
+double pointToSegmentDist(const QPointF& p, const QPointF& a, const QPointF& b) {
+    const double vx = b.x() - a.x();
+    const double vy = b.y() - a.y();
+    const double len2 = vx * vx + vy * vy;
+    if (len2 < 1e-6) return QLineF(p, a).length();
+    const double t = std::clamp(((p.x() - a.x()) * vx + (p.y() - a.y()) * vy) / len2, 0.0, 1.0);
+    return QLineF(p, QPointF(a.x() + t * vx, a.y() + t * vy)).length();
 }
 
 std::vector<Point2f> polygonFromRegion(const RectF& r) {
@@ -271,6 +311,7 @@ public:
         setMinimumSize(360, 220);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         setMouseTracking(true);
+        setFocusPolicy(Qt::ClickFocus);
     }
     ~StageCanvasWidget() override { gpuDisplay_.detach(); }
 
@@ -280,6 +321,7 @@ public:
         gpuKey_ = key;
         gpuView_ = view;
         if (!gpu_) return;
+        gpuDpr_.store(static_cast<float>(devicePixelRatioF()));
         // libobs renders into this native window; Qt only draws the overlay texture.
         setAttribute(Qt::WA_NativeWindow, true);
         setAttribute(Qt::WA_PaintOnScreen, true);
@@ -287,8 +329,9 @@ public:
         setAttribute(Qt::WA_NoSystemBackground, true);
         gpuDisplay_.setDraw([this](int viewW, int viewH) {
             if (!gpu_) return;
-            const float dpr = static_cast<float>(devicePixelRatioF());
-            gpu_->drawView(gpuKey_, gpuView_, gpuScreenId_.load(), viewW, viewH, 6.0f * dpr);
+            // Graphics-thread callback: only read snapshot values (never call Qt GUI APIs).
+            gpu_->drawView(gpuKey_, gpuView_, gpuScreenId_.load(), viewW, viewH,
+                           6.0f * gpuDpr_.load());
         });
         rebuildGpuOverlay();
     }
@@ -318,15 +361,44 @@ public:
         screen_ = screen;
         update();
     }
+    void setOutputPreviews(const std::map<uint64_t, Image>* previews) {
+        outputPreviews_ = previews;
+        update();
+    }
     void setSelection(uint64_t screenId, uint64_t sliceId) {
         if (screenId_ == screenId && sliceId_ == sliceId) return;
+        const bool targetChanged =
+            mode_ == Mode::Output
+                ? (screenId_ != screenId || sliceId_ != sliceId)
+                : (inputFocusScreen_ ? (screenId_ != screenId) : (sliceId_ != sliceId));
         screenId_ = screenId;
         sliceId_ = sliceId;
+        if (targetChanged) {
+            selectedPointIndex_ = -1;
+            hoveredPointIndex_ = -1;
+        }
         update();
+    }
+    void setInputFocusScreen(bool focusScreen) {
+        if (inputFocusScreen_ == focusScreen) return;
+        inputFocusScreen_ = focusScreen;
+        selectedPointIndex_ = -1;
+        hoveredPointIndex_ = -1;
+        update();
+    }
+    bool inputFocusScreen() const { return inputFocusScreen_; }
+    int selectedPointIndex() const { return selectedPointIndex_; }
+    void setSelectedPointIndex(int index) {
+        if (selectedPointIndex_ == index) return;
+        selectedPointIndex_ = index;
+        update();
+        if (onSelectionDetailChanged) onSelectionDetailChanged();
     }
     void setSelectedLayer(uint64_t layerId) {
         if (selectedLayerId_ == layerId) return;
         selectedLayerId_ = layerId;
+        selectedPointIndex_ = -1;
+        hoveredPointIndex_ = -1;
         update();
     }
     void setCalibration(bool on) {
@@ -344,21 +416,50 @@ public:
     void rebuildGpuOverlay() {
         if (!gpu_ || width() <= 0 || height() <= 0) return;
         const qreal dpr = devicePixelRatioF();
+        gpuDpr_.store(static_cast<float>(dpr));
         const int physW = std::max(1, static_cast<int>(std::lround(width() * dpr)));
         const int physH = std::max(1, static_cast<int>(std::lround(height() * dpr)));
-        QImage img(physW, physH, QImage::Format_ARGB32_Premultiplied);
-        if (img.isNull()) return;
-        img.fill(Qt::transparent);
+        if (gpuView_ == StageGpuView::ScreenOverview) {
+            // Output overview: forward every screen shape's view-normalized rect so the
+            // GPU draws all screen previews inside the same workspace as the Qt overlay.
+            std::vector<StageGpuScreenRect> rects;
+            const float vw = static_cast<float>(std::max(1, width()));
+            const float vh = static_cast<float>(std::max(1, height()));
+            for (const OutputShape& l : outputLayouts()) {
+                const QRectF& r = l.rect;
+                if (r.width() <= 0.0 || r.height() <= 0.0) continue;
+                rects.push_back(StageGpuScreenRect{
+                    l.screenId, static_cast<float>(r.x()) / vw,
+                    static_cast<float>(r.y()) / vh, static_cast<float>(r.width()) / vw,
+                    static_cast<float>(r.height()) / vh});
+            }
+            gpu_->setViewScreenRects(gpuKey_, rects);
+        } else {
+            // Every canvas forwards its current (zoomed/panned) Stage rectangle to the
+            // libobs renderer so the GPU base texture lines up with the Qt overlay and
+            // hit-testing.
+            const QRectF sa = stageArea();
+            const float vw = static_cast<float>(std::max(1, width()));
+            const float vh = static_cast<float>(std::max(1, height()));
+            gpu_->setViewCustomDest(gpuKey_, static_cast<float>(sa.x()) / vw,
+                                    static_cast<float>(sa.y()) / vh,
+                                    static_cast<float>(sa.width()) / vw,
+                                    static_cast<float>(sa.height()) / vh);
+        }
+        if (overlayBuffer_.width() != physW || overlayBuffer_.height() != physH ||
+            overlayBuffer_.format() != QImage::Format_RGBA8888) {
+            overlayBuffer_ = QImage(physW, physH, QImage::Format_RGBA8888);
+        }
+        if (overlayBuffer_.isNull()) return;
+        overlayBuffer_.fill(Qt::transparent);
         {
-            QPainter painter(&img);
+            QPainter painter(&overlayBuffer_);
             painter.scale(dpr, dpr);
             paintContent(painter);
         }
-        const QImage rgba = img.convertToFormat(QImage::Format_RGBA8888);
-        if (rgba.isNull()) return;
         std::vector<uint8_t> bytes(static_cast<size_t>(physW) * physH * 4);
         for (int y = 0; y < physH; ++y) {
-            const uchar* src = rgba.constScanLine(y);
+            const uchar* src = overlayBuffer_.constScanLine(y);
             std::copy_n(src, static_cast<size_t>(physW) * 4,
                         bytes.data() + static_cast<size_t>(y) * physW * 4);
         }
@@ -366,8 +467,21 @@ public:
         gpu_->setOverlay(gpuKey_, physW, physH, overlayVersion_, std::move(bytes));
     }
 
+    double viewZoom() const { return viewZoom_; }
+    QPointF viewPan() const { return viewPan_; }
+    void resetView() {
+        if (std::abs(viewZoom_ - 1.0) < 1e-6 && viewPan_.isNull()) return;
+        viewZoom_ = 1.0;
+        viewPan_ = QPointF(0.0, 0.0);
+        update();
+    }
+
     std::function<void(uint64_t)> onSelectSlice;
+    std::function<void(uint64_t)> onSelectScreen;
     std::function<void(uint64_t)> onSelectLayer;
+    std::function<void(uint64_t)> onZoomToScreen;
+    std::function<void(uint64_t)> onActivateScreen;
+    std::function<void()> onSelectionDetailChanged;
     std::function<void()> onChanged;
 
 protected:
@@ -377,15 +491,44 @@ protected:
         QPainter painter(this);
         const QPalette pal = palette();
         painter.fillRect(rect(), pal.color(QPalette::Base));
-        const Image* image = mode_ == Mode::Output ? screen_ : stage_;
-        const QRectF area = fittedRect();
-        if (image && image->valid()) {
-            QImage qi(image->width, image->height, QImage::Format_RGBA8888);
+        const QRectF area = stageArea();
+        if (mode_ == Mode::Output) {
+            // One shared canvas: every Screen is a shape inside the workspace, filled
+            // with its own CPU preview raster when available.
+            for (const OutputShape& l : outputLayouts()) {
+                const QRectF shape = l.rect;
+                if (shape.width() <= 0.0 || shape.height() <= 0.0) continue;
+                painter.fillRect(shape, QColor(12, 14, 18));
+                const Image* image = nullptr;
+                if (outputPreviews_) {
+                    auto it = outputPreviews_->find(l.screenId);
+                    if (it != outputPreviews_->end() && it->second.valid())
+                        image = &it->second;
+                }
+                if (image && image->valid()) {
+                    QImage qi(image->width, image->height, QImage::Format_RGBA8888);
+                    if (!qi.isNull()) {
+                        for (int y = 0; y < image->height; ++y)
+                            std::copy_n(image->rgba.data() +
+                                            static_cast<size_t>(y) * image->width * 4,
+                                        image->width * 4, qi.scanLine(y));
+                        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                        painter.drawImage(shape, qi);
+                    }
+                } else {
+                    painter.setPen(pal.color(QPalette::Text));
+                    painter.drawText(shape, Qt::AlignCenter,
+                                     QStringLiteral("Screen preview"));
+                }
+                if (!l.enabled) painter.fillRect(shape, QColor(0, 0, 0, 110));
+            }
+        } else if (stage_ && stage_->valid()) {
+            QImage qi(stage_->width, stage_->height, QImage::Format_RGBA8888);
             if (!qi.isNull()) {
-                for (int y = 0; y < image->height; ++y)
-                    std::copy_n(image->rgba.data() +
-                                    static_cast<size_t>(y) * image->width * 4,
-                                image->width * 4, qi.scanLine(y));
+                for (int y = 0; y < stage_->height; ++y)
+                    std::copy_n(stage_->rgba.data() +
+                                    static_cast<size_t>(y) * stage_->width * 4,
+                                stage_->width * 4, qi.scanLine(y));
                 painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
                 painter.drawImage(area, qi);
             }
@@ -427,6 +570,7 @@ protected:
     void ensureGpuDisplay() {
         if (!gpu_ || !isVisible() || width() <= 0 || height() <= 0) return;
         const qreal dpr = devicePixelRatioF();
+        gpuDpr_.store(static_cast<float>(dpr));
         const int physW = std::max(1, static_cast<int>(std::lround(width() * dpr)));
         const int physH = std::max(1, static_cast<int>(std::lround(height() * dpr)));
         const unsigned long long handle = static_cast<unsigned long long>(winId());
@@ -442,146 +586,494 @@ protected:
         const QPalette pal = palette();
         if (!project_) return;
         painter.setRenderHint(QPainter::Antialiasing, true);
-        const QRectF area = fittedRect();
+        const QRectF area = stageArea();
         const QColor highlight = pal.color(QPalette::Highlight);
-        const QColor text = pal.color(QPalette::Text);
         const QColor dim = pal.color(QPalette::Mid);
+        QColor accent = highlight;
+        accent.setAlpha(255);
+        if (accent.lightness() < 70) accent = QColor(0, 170, 255);
+
+        auto drawPointHandle = [&](const QPointF& p, bool square, const QColor& baseColor,
+                                   bool isSelectedPt, bool isHoveredPt,
+                                   const QString& badge = QString()) {
+            const QColor fill = isSelectedPt ? QColor(255, 184, 0)
+                                             : (isHoveredPt ? QColor(140, 240, 255) : baseColor);
+            const double half = isSelectedPt ? 6.5 : (isHoveredPt ? 6.0 : 5.0);
+            if (isSelectedPt) {
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(QColor(255, 184, 0, 190), 2.0));
+                if (square)
+                    painter.drawRect(QRectF(p.x() - half - 3.0, p.y() - half - 3.0,
+                                            (half + 3.0) * 2.0, (half + 3.0) * 2.0));
+                else
+                    painter.drawEllipse(p, half + 3.5, half + 3.5);
+            }
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(QColor(0, 0, 0, 220), 2.2));
+            if (square)
+                painter.drawRect(
+                    QRectF(p.x() - half - 1.0, p.y() - half - 1.0, (half + 1.0) * 2.0,
+                           (half + 1.0) * 2.0));
+            else
+                painter.drawEllipse(p, half + 1.2, half + 1.2);
+            painter.setBrush(fill);
+            painter.setPen(QPen(isSelectedPt ? QColor(255, 255, 255) : QColor(255, 255, 255, 230),
+                                isSelectedPt ? 1.6 : 1.2));
+            if (square)
+                painter.drawRect(QRectF(p.x() - half, p.y() - half, half * 2.0, half * 2.0));
+            else
+                painter.drawEllipse(p, half, half);
+            if (!badge.isEmpty()) {
+                QFont f = painter.font();
+                f.setPixelSize(10);
+                f.setBold(isSelectedPt);
+                painter.setFont(f);
+                const QFontMetrics fm(f);
+                const QRect tr(static_cast<int>(p.x() + half + 4.0),
+                               static_cast<int>(p.y() - fm.height() / 2),
+                               fm.horizontalAdvance(badge) + 8, fm.height() + 2);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(isSelectedPt ? QColor(255, 184, 0, 230) : QColor(12, 16, 22, 195));
+                painter.drawRoundedRect(tr, 3.0, 3.0);
+                painter.setPen(isSelectedPt ? QColor(15, 15, 15) : QColor(235, 240, 245));
+                painter.drawText(tr, Qt::AlignCenter, badge);
+            }
+        };
+
         if (mode_ == Mode::Stage) {
             const StageDef* stage = activeStage(*project_);
             if (!stage) return;
+            const LayerDef* selectedLayer = nullptr;
+            for (const LayerDef& l : stage->layers)
+                if (l.id == selectedLayerId_) {
+                    selectedLayer = &l;
+                    break;
+                }
+            // Unselected source outlines first, with a dark+light dual stroke so the border
+            // stays readable over both bright and dark media.
             for (const LayerDef& layer : stage->layers) {
+                if (layer.id == selectedLayerId_) continue;
                 QPolygonF poly;
                 poly << layerHandlePoint(layer, *stage, 0, area)
                      << layerHandlePoint(layer, *stage, 1, area)
                      << layerHandlePoint(layer, *stage, 2, area)
                      << layerHandlePoint(layer, *stage, 3, area);
-                const bool selected = layer.id == selectedLayerId_;
-                QColor base = selected ? highlight
-                                       : QColor(text.red(), text.green(), text.blue(), 185);
-                if (!layer.visible) base.setAlpha(90);
-                painter.setPen(QPen(base, selected ? 2.0 : 1.25,
-                                    layer.visible ? Qt::SolidLine : Qt::DashLine));
-                painter.setBrush(selected ? QBrush(QColor(highlight.red(), highlight.green(),
-                                                          highlight.blue(), 26))
-                                          : QBrush(Qt::NoBrush));
+                const auto style = layer.visible ? Qt::SolidLine : Qt::DashLine;
+                QColor halo(0, 0, 0, layer.visible ? 150 : 70);
+                QColor light(240, 240, 240, layer.visible ? 200 : 80);
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(halo, 3.0, style));
                 painter.drawPolygon(poly);
-                if (selected) {
-                    // OBS-style 8 transform handles (4 corners + 4 edge midpoints),
-                    // positioned on the rotated source outline.
-                    painter.setBrush(highlight);
-                    for (int i = 0; i < 8; ++i) {
-                        const QPointF p = layerHandlePoint(layer, *stage, i, area);
-                        if (i < 4)
-                            painter.drawRect(QRectF(p.x() - 4, p.y() - 4, 8, 8));
-                        else
-                            painter.drawEllipse(QPointF(p.x(), p.y()), 4, 4);
-                    }
+                painter.setPen(QPen(light, 1.25, style));
+                painter.drawPolygon(poly);
+            }
+            if (selectedLayer) {
+                const LayerDef& layer = *selectedLayer;
+                QPolygonF poly;
+                poly << layerHandlePoint(layer, *stage, 0, area)
+                     << layerHandlePoint(layer, *stage, 1, area)
+                     << layerHandlePoint(layer, *stage, 2, area)
+                     << layerHandlePoint(layer, *stage, 3, area);
+                const auto style = layer.visible ? Qt::SolidLine : Qt::DashLine;
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(QColor(0, 0, 0, 190), 4.5, style, Qt::RoundCap,
+                                    Qt::RoundJoin));
+                painter.drawPolygon(poly);
+                painter.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 28));
+                painter.setPen(QPen(accent, 2.0, style, Qt::RoundCap, Qt::RoundJoin));
+                painter.drawPolygon(poly);
+
+                const QPointF topMid = layerHandlePoint(layer, *stage, 4, area);
+                const QPointF knob = layerRotationHandlePoint(layer, *stage, area);
+                painter.setPen(QPen(QColor(0, 0, 0, 180), 3.5));
+                painter.drawLine(topMid, knob);
+                painter.setPen(QPen(accent, 1.5));
+                painter.drawLine(topMid, knob);
+                drawPointHandle(knob, false, accent, selectedPointIndex_ == 8,
+                                hoveredPointIndex_ == 8);
+
+                for (int i = 0; i < 8; ++i) {
+                    const QPointF p = layerHandlePoint(layer, *stage, i, area);
+                    drawPointHandle(p, i < 4, accent, selectedPointIndex_ == i,
+                                    hoveredPointIndex_ == i);
                 }
             }
         } else if (mode_ == Mode::Input) {
+            const StageDef* stage = activeStage(*project_);
+            if (!stage) return;
+            displayTagRects_.clear();
+
+            // 1. Stage boundary guide (clearly marks the Stage canvas when Displays are
+            //    larger or smaller than Stage).
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(QColor(0, 0, 0, 170), 2.5));
+            painter.drawRect(area);
+            painter.setPen(QPen(QColor(210, 215, 222, 165), 1.0, Qt::DashLine));
+            painter.drawRect(area);
+            {
+                QFont f = painter.font();
+                f.setPixelSize(10);
+                painter.setFont(f);
+                const QString stageTag = QStringLiteral("Stage %1x%2")
+                                             .arg(stage->canvasWidth)
+                                             .arg(stage->canvasHeight);
+                const QFontMetrics fm(f);
+                const QRect tagBox(static_cast<int>(area.left()) + 4,
+                                   static_cast<int>(area.bottom()) - fm.height() - 6,
+                                   fm.horizontalAdvance(stageTag) + 10, fm.height() + 4);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(10, 12, 16, 175));
+                painter.drawRoundedRect(tagBox, 3.0, 3.0);
+                painter.setPen(QColor(200, 206, 214));
+                painter.drawText(tagBox, Qt::AlignCenter, stageTag);
+            }
+
+            // 2. Display frames (native resolution footprint on Stage).
+            const QColor displayAccent(38, 198, 218);
+            auto findScreenName = [&](uint64_t id) -> QString {
+                for (const ScreenDef& s : project_->displays)
+                    if (s.id == id) return QString::fromStdString(s.name);
+                return QStringLiteral("Display");
+            };
+            for (const ScreenDef& sc : project_->displays) {
+                if (!sc.enabled) continue;
+                const auto corners = screenStageCorners(sc, *stage);
+                QPolygonF poly;
+                for (const Point2f& c : corners) poly << uvToWidget(c, area);
+                const bool isActiveDisplay = inputFocusScreen_ && sc.id == screenId_;
+                const bool isCurrentScreen = sc.id == screenId_;
+                painter.setBrush(isActiveDisplay
+                                     ? QBrush(QColor(displayAccent.red(), displayAccent.green(),
+                                                     displayAccent.blue(), 26))
+                                     : QBrush(Qt::NoBrush));
+                painter.setPen(QPen(QColor(0, 0, 0, 185), isActiveDisplay ? 4.2 : 2.6,
+                                    isActiveDisplay ? Qt::SolidLine : Qt::DashLine));
+                painter.drawPolygon(poly);
+                painter.setPen(QPen(isActiveDisplay
+                                        ? displayAccent
+                                        : (isCurrentScreen ? QColor(38, 198, 218, 195)
+                                                           : QColor(175, 205, 215, 165)),
+                                    isActiveDisplay ? 2.0 : 1.3,
+                                    isActiveDisplay ? Qt::SolidLine : Qt::DashLine));
+                painter.drawPolygon(poly);
+
+                // Clickable Display header pill on top-left corner of the Display frame.
+                QFont f = painter.font();
+                f.setPixelSize(11);
+                f.setBold(isActiveDisplay);
+                painter.setFont(f);
+                const QFontMetrics fm(f);
+                const int effW = static_cast<int>(std::lround(sc.width * sc.stageScaleX));
+                const int effH = static_cast<int>(std::lround(sc.height * sc.stageScaleY));
+                const QString tag = (std::abs(sc.stageScaleX - 1.0f) < 0.005f &&
+                                     std::abs(sc.stageScaleY - 1.0f) < 0.005f)
+                                        ? QStringLiteral("%1  [%2x%3 Native]")
+                                              .arg(QString::fromStdString(sc.name))
+                                              .arg(sc.width)
+                                              .arg(sc.height)
+                                        : QStringLiteral("%1  [%2x%3 -> %4x%5]")
+                                              .arg(QString::fromStdString(sc.name))
+                                              .arg(sc.width)
+                                              .arg(sc.height)
+                                              .arg(effW)
+                                              .arg(effH);
+                const QPointF tl = poly.at(0);
+                const QRectF pill(tl.x() + 4.0, tl.y() + 4.0,
+                                  fm.horizontalAdvance(tag) + 12.0, fm.height() + 6.0);
+                displayTagRects_.push_back({sc.id, pill});
+                painter.setPen(QPen(isActiveDisplay ? displayAccent : QColor(60, 80, 90, 200), 1.0));
+                painter.setBrush(isActiveDisplay ? QColor(12, 42, 52, 230)
+                                                 : QColor(14, 18, 24, 205));
+                painter.drawRoundedRect(pill, 3.0, 3.0);
+                painter.setPen(isActiveDisplay ? QColor(160, 248, 255) : QColor(220, 232, 238));
+                painter.drawText(pill, Qt::AlignCenter, tag);
+            }
+
+            // 3. Overlap / Edge Blending suggestion zones between Displays.
+            const auto overlaps = detectDisplayOverlaps(*project_);
+            for (const DisplayOverlapInfo& ov : overlaps) {
+                const QPointF p0 = uvToWidget({ov.stageRect.x, ov.stageRect.y}, area);
+                const QPointF p1 = uvToWidget(
+                    {ov.stageRect.x + ov.stageRect.w, ov.stageRect.y + ov.stageRect.h}, area);
+                const QRectF box = QRectF(p0, p1).normalized();
+                const QColor zoneColor =
+                    ov.blendConfigured ? QColor(46, 213, 152) : QColor(255, 176, 32);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(zoneColor.red(), zoneColor.green(), zoneColor.blue(), 42));
+                painter.drawRect(box);
+                QBrush hatch(QColor(zoneColor.red(), zoneColor.green(), zoneColor.blue(), 95),
+                             Qt::BDiagPattern);
+                painter.setBrush(hatch);
+                painter.setPen(QPen(zoneColor, 1.75, Qt::DashLine));
+                painter.drawRect(box);
+
+                QFont f = painter.font();
+                f.setPixelSize(10);
+                f.setBold(true);
+                painter.setFont(f);
+                const QFontMetrics fm(f);
+                const QString nameA = findScreenName(ov.screenA);
+                const QString nameB = findScreenName(ov.screenB);
+                QString label;
+                if (ov.fullStack) {
+                    label = QStringLiteral("%1 & %2 Menumpuk - Geser / Edge Blend")
+                                .arg(nameA, nameB);
+                } else {
+                    const int px = static_cast<int>(std::lround(
+                        ov.horizontal ? ov.overlapWidthPx : ov.overlapHeightPx));
+                    const double pct =
+                        static_cast<double>(std::max(ov.recommendedFractionA,
+                                                     ov.recommendedFractionB)) *
+                        100.0;
+                    label = ov.blendConfigured
+                                ? QStringLiteral("Edge Blend Aktif: %1 px (%2%)")
+                                      .arg(px)
+                                      .arg(pct, 0, 'f', 1)
+                                : QStringLiteral("Overlap %1 px (%2%) - Saran: Edge Blend")
+                                      .arg(px)
+                                      .arg(pct, 0, 'f', 1);
+                }
+                const int bw = fm.horizontalAdvance(label) + 14;
+                const int bh = fm.height() + 6;
+                const double badgeCy =
+                    box.height() > bh * 2.5 ? (box.top() + box.height() * 0.76) : box.center().y();
+                const QRectF badge(box.center().x() - bw * 0.5, badgeCy - bh * 0.5, bw, bh);
+                painter.setPen(QPen(zoneColor, 1.2));
+                painter.setBrush(QColor(14, 16, 20, 228));
+                painter.drawRoundedRect(badge, 4.0, 4.0);
+                painter.setPen(ov.blendConfigured ? QColor(150, 255, 214)
+                                                  : QColor(255, 220, 130));
+                painter.drawText(badge, Qt::AlignCenter, label);
+            }
+
+            // 4. Slices (unselected first, active Slice or active Display gizmo on top).
+            const SliceDef* activeSlice = nullptr;
             for (const SliceDef& slice : project_->slices) {
                 if (!slice.enabled) continue;
+                const bool isSelectedSlice = !inputFocusScreen_ && slice.id == sliceId_;
+                if (isSelectedSlice) {
+                    activeSlice = &slice;
+                    continue;
+                }
                 QPolygonF poly;
                 const bool polygonMode =
                     slice.input.mode == RegionMode::Polygon && slice.input.polygon.size() >= 3;
                 if (polygonMode) {
-                    for (const Point2f& p : slice.input.polygon)
-                        poly << uvToWidget(p, area);
+                    for (const Point2f& p : slice.input.polygon) poly << uvToWidget(p, area);
                 } else {
                     for (const Point2f& p : inputRectCorners(slice.input))
                         poly << uvToWidget(p, area);
                 }
-                const bool selected = slice.id == sliceId_;
-                painter.setPen(QPen(selected ? highlight : dim, selected ? 2 : 1));
-                painter.setBrush(selected ? QBrush(QColor(highlight.red(), highlight.green(),
-                                                          highlight.blue(), 28))
-                                          : QBrush(Qt::NoBrush));
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(QColor(0, 0, 0, 150), 2.5));
                 painter.drawPolygon(poly);
-                if (selected) {
-                    painter.setBrush(highlight);
-                    if (polygonMode) {
-                        for (const Point2f& c : slice.input.polygon) {
-                            const QPointF p = uvToWidget(c, area);
-                            painter.drawEllipse(QPointF(p.x(), p.y()), 4, 4);
-                        }
-                    } else {
-                        for (const Point2f& c : inputRectCorners(slice.input)) {
-                            const QPointF p = uvToWidget(c, area);
-                            painter.drawRect(QRectF(p.x() - 4, p.y() - 4, 8, 8));
-                        }
+                painter.setPen(QPen(QColor(225, 230, 238, 175), 1.15));
+                painter.drawPolygon(poly);
+            }
+
+            if (activeSlice) {
+                const SliceDef& slice = *activeSlice;
+                const bool polygonMode =
+                    slice.input.mode == RegionMode::Polygon && slice.input.polygon.size() >= 3;
+                QPolygonF poly;
+                if (polygonMode) {
+                    for (const Point2f& p : slice.input.polygon) poly << uvToWidget(p, area);
+                } else {
+                    for (const Point2f& p : inputRectCorners(slice.input))
+                        poly << uvToWidget(p, area);
+                }
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(QColor(0, 0, 0, 200), 4.5, Qt::SolidLine, Qt::RoundCap,
+                                    Qt::RoundJoin));
+                painter.drawPolygon(poly);
+                painter.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 26));
+                painter.setPen(QPen(accent, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.drawPolygon(poly);
+
+                if (polygonMode) {
+                    for (size_t i = 0; i < slice.input.polygon.size(); ++i) {
+                        const int idx = static_cast<int>(i);
+                        const QPointF p = uvToWidget(slice.input.polygon[i], area);
+                        const bool isSel = selectedPointIndex_ == idx;
+                        const bool isHov = hoveredPointIndex_ == idx;
+                        const QString badge = (isSel || isHov || slice.input.polygon.size() <= 8)
+                                                  ? QStringLiteral("P%1").arg(idx + 1)
+                                                  : QString();
+                        drawPointHandle(p, false, accent, isSel, isHov, badge);
                     }
+                } else {
+                    const auto handles = inputRectHandles(slice.input);
+                    const QPointF topMid = uvToWidget(handles[4], area);
+                    const QPointF knob = rectRotationKnobPoint(
+                        uvToWidget({slice.input.region.x + slice.input.region.w * 0.5f,
+                                    slice.input.region.y + slice.input.region.h * 0.5f},
+                                   area),
+                        topMid);
+                    painter.setPen(QPen(QColor(0, 0, 0, 185), 3.5));
+                    painter.drawLine(topMid, knob);
+                    painter.setPen(QPen(accent, 1.5));
+                    painter.drawLine(topMid, knob);
+                    drawPointHandle(knob, false, accent, selectedPointIndex_ == 8,
+                                    hoveredPointIndex_ == 8);
+                    for (int i = 0; i < 8; ++i) {
+                        drawPointHandle(uvToWidget(handles[static_cast<size_t>(i)], area), i < 4,
+                                        accent, selectedPointIndex_ == i,
+                                        hoveredPointIndex_ == i);
+                    }
+                }
+            }
+
+            if (inputFocusScreen_) {
+                for (const ScreenDef& sc : project_->displays) {
+                    if (!sc.enabled || sc.id != screenId_) continue;
+                    const auto handles = screenStageHandles(sc, *stage);
+                    const RectF r = screenStageRect(sc, *stage);
+                    const QPointF topMid = uvToWidget(handles[4], area);
+                    const QPointF knob = rectRotationKnobPoint(
+                        uvToWidget({r.x + r.w * 0.5f, r.y + r.h * 0.5f}, area), topMid);
+                    painter.setPen(QPen(QColor(0, 0, 0, 185), 3.5));
+                    painter.drawLine(topMid, knob);
+                    painter.setPen(QPen(displayAccent, 1.5));
+                    painter.drawLine(topMid, knob);
+                    drawPointHandle(knob, false, displayAccent, selectedPointIndex_ == 8,
+                                    hoveredPointIndex_ == 8);
+                    for (int i = 0; i < 8; ++i) {
+                        drawPointHandle(uvToWidget(handles[static_cast<size_t>(i)], area), i < 4,
+                                        displayAccent, selectedPointIndex_ == i,
+                                        hoveredPointIndex_ == i);
+                    }
+                    break;
                 }
             }
         } else if (mode_ == Mode::Output) {
-            for (const SliceDef& slice : project_->slices) {
-                if (!slice.enabled || slice.screenId != screenId_) continue;
-                QPolygonF poly;
-                for (int i = 0; i < 4; ++i) {
-                    const Point2f p = forwardOut(slice.output, slice.output.perspective[i].x,
-                                                 slice.output.perspective[i].y);
-                    poly << uvToWidget(p, area);
-                }
-                const bool selected = slice.id == sliceId_;
-                painter.setPen(QPen(selected ? highlight : dim, selected ? 2 : 1));
+            // One shared workspace: every Screen is a shape. Slice UVs are screen-local,
+            // so each screen's shape rect is the mapping area for its own quads/handles.
+            const auto layouts = outputLayouts();
+            for (const OutputShape& shape : layouts) {
+                const QRectF sr = shape.rect;
+                const bool isActive = shape.screenId == screenId_;
+                const ScreenDef* sc = findOutputScreen(shape.screenId);
+
+                // Shape frame + selection highlight.
                 painter.setBrush(Qt::NoBrush);
-                painter.drawPolygon(poly);
-                if (selected) {
-                    painter.setBrush(highlight);
+                painter.setPen(QPen(QColor(0, 0, 0, 200), isActive ? 4.6 : 2.4));
+                painter.drawRect(sr);
+                painter.setPen(QPen(isActive ? accent : QColor(150, 165, 178, 200),
+                                    isActive ? 2.1 : 1.25,
+                                    sc && !sc->enabled ? Qt::DashLine : Qt::SolidLine));
+                painter.drawRect(sr);
+
+                // Screen name / resolution pill attached to the top-left of the shape.
+                QFont f = painter.font();
+                f.setPixelSize(11);
+                f.setBold(isActive);
+                painter.setFont(f);
+                const QFontMetrics fm(f);
+                const QString title =
+                    sc ? QStringLiteral("%1  [%2x%3]%4")
+                             .arg(QString::fromStdString(sc->name))
+                             .arg(sc->width)
+                             .arg(sc->height)
+                             .arg(sc->enabled ? QString() : QStringLiteral("  (off)"))
+                       : QStringLiteral("Screen");
+                const QRectF pill(sr.left() + 5.0, sr.top() + 5.0,
+                                  fm.horizontalAdvance(title) + 12.0, fm.height() + 6.0);
+                painter.setPen(QPen(isActive ? accent : QColor(70, 84, 96, 210), 1.0));
+                painter.setBrush(isActive ? QColor(10, 34, 46, 232)
+                                          : QColor(12, 16, 22, 205));
+                painter.drawRoundedRect(pill, 3.0, 3.0);
+                painter.setPen(isActive ? QColor(160, 248, 255) : QColor(222, 232, 240));
+                painter.drawText(pill, Qt::AlignCenter, title);
+
+                // Output quads for slices belonging to this screen.
+                for (const SliceDef& slice : project_->slices) {
+                    if (!slice.enabled || slice.screenId != shape.screenId) continue;
+                    QPolygonF poly;
                     for (int i = 0; i < 4; ++i) {
                         const Point2f p = forwardOut(slice.output, slice.output.perspective[i].x,
                                                      slice.output.perspective[i].y);
-                        const QPointF w = uvToWidget(p, area);
-                        painter.drawEllipse(QPointF(w.x(), w.y()), 5, 5);
+                        poly << uvToWidget(p, sr);
                     }
-                }
-            }
-            if (calibration_) {
-                painter.setPen(QPen(text, 1, Qt::DashLine));
-                painter.drawRect(area);
-                // GPU preview: calibration grid/mesh lives in this Qt overlay so the
-                // libobs Screen texture stays clean.
-                painter.setPen(QPen(QColor(56, 184, 158), 1));
-                for (int g = 1; g < 4; ++g) {
-                    const float t = static_cast<float>(g) / 4.0f;
-                    painter.drawLine(uvToWidget({t, 0.0f}, area),
-                                     uvToWidget({t, 1.0f}, area));
-                    painter.drawLine(uvToWidget({0.0f, t}, area),
-                                     uvToWidget({1.0f, t}, area));
-                }
-                for (const SliceDef& slice : project_->slices) {
-                    if (!slice.enabled || slice.screenId != screenId_) continue;
-                    const WarpMesh& mesh = slice.output.mesh;
-                    if (mesh.cols < 2 || mesh.rows < 2) continue;
-                    if (mesh.offsets.size() !=
-                        static_cast<size_t>(mesh.cols) * static_cast<size_t>(mesh.rows))
-                        continue;
-                    const auto H = computeHomographyForQuad(slice.output.perspective);
-                    std::vector<QPointF> nodes(static_cast<size_t>(mesh.cols) * mesh.rows);
-                    for (int r = 0; r < mesh.rows; ++r) {
-                        for (int c = 0; c < mesh.cols; ++c) {
-                            const float u = static_cast<float>(c) /
-                                            static_cast<float>(mesh.cols - 1);
-                            const float v = static_cast<float>(r) /
-                                            static_cast<float>(mesh.rows - 1);
-                            const Point2f off = evaluateWarpOffset(mesh, u, v);
-                            const float cu = std::clamp(u + off.x, 0.0f, 1.0f);
-                            const float cv = std::clamp(v + off.y, 0.0f, 1.0f);
-                            const Point2f local = applyHomography3x3(H, cu, cv);
-                            const Point2f out = forwardOut(slice.output, local.x, local.y);
-                            nodes[static_cast<size_t>(r) * mesh.cols + c] =
-                                uvToWidget(out, area);
+                    const bool selected = slice.id == sliceId_;
+                    painter.setBrush(Qt::NoBrush);
+                    painter.setPen(QPen(QColor(0, 0, 0, 180), selected ? 4.0 : 2.2));
+                    painter.drawPolygon(poly);
+                    painter.setPen(QPen(selected ? accent : dim, selected ? 2.0 : 1.2));
+                    painter.drawPolygon(poly);
+                    if (selected) {
+                        for (int i = 0; i < 4; ++i) {
+                            const Point2f p =
+                                forwardOut(slice.output, slice.output.perspective[i].x,
+                                           slice.output.perspective[i].y);
+                            const QPointF w = uvToWidget(p, sr);
+                            drawPointHandle(w, false, accent, selectedPointIndex_ == i,
+                                            hoveredPointIndex_ == i,
+                                            QStringLiteral("C%1").arg(i + 1));
                         }
                     }
-                    painter.setPen(QPen(QColor(89, 158, 255), 1));
-                    for (int r = 0; r < mesh.rows; ++r) {
-                        for (int c = 0; c < mesh.cols; ++c) {
-                            const QPointF& here = nodes[static_cast<size_t>(r) * mesh.cols + c];
-                            if (c + 1 < mesh.cols)
-                                painter.drawLine(
-                                    here, nodes[static_cast<size_t>(r) * mesh.cols + c + 1]);
-                            if (r + 1 < mesh.rows)
-                                painter.drawLine(
-                                    here, nodes[static_cast<size_t>(r + 1) * mesh.cols + c]);
+                }
+
+                if (calibration_) {
+                    // Calibration grid/mesh lives in this Qt overlay so the GPU Screen
+                    // texture stays clean.
+                    painter.setPen(QPen(QColor(56, 184, 158, 150), 1));
+                    for (int g = 1; g < 4; ++g) {
+                        const float t = static_cast<float>(g) / 4.0f;
+                        painter.drawLine(uvToWidget({t, 0.0f}, sr),
+                                         uvToWidget({t, 1.0f}, sr));
+                        painter.drawLine(uvToWidget({0.0f, t}, sr),
+                                         uvToWidget({1.0f, t}, sr));
+                    }
+                    for (const SliceDef& slice : project_->slices) {
+                        if (!slice.enabled || slice.screenId != shape.screenId) continue;
+                        const WarpMesh& mesh = slice.output.mesh;
+                        if (mesh.cols < 2 || mesh.rows < 2) continue;
+                        if (mesh.offsets.size() !=
+                            static_cast<size_t>(mesh.cols) * static_cast<size_t>(mesh.rows))
+                            continue;
+                        const std::vector<QPointF> nodes = outputMeshNodePositions(slice, sr);
+                        if (nodes.empty()) continue;
+                        painter.setPen(QPen(QColor(89, 158, 255), 1));
+                        for (int r = 0; r < mesh.rows; ++r) {
+                            for (int c = 0; c < mesh.cols; ++c) {
+                                const QPointF& here =
+                                    nodes[static_cast<size_t>(r) * mesh.cols + c];
+                                if (c + 1 < mesh.cols)
+                                    painter.drawLine(
+                                        here,
+                                        nodes[static_cast<size_t>(r) * mesh.cols + c + 1]);
+                                if (r + 1 < mesh.rows)
+                                    painter.drawLine(
+                                        here,
+                                        nodes[static_cast<size_t>(r + 1) * mesh.cols + c]);
+                            }
+                        }
+                        // Point handles on interior/subdivision nodes. The four grid corners
+                        // coincide with the perspective C1..C4 handles drawn separately, so skip
+                        // them. Bezier control grids are non-1:1 surface controls and get dim,
+                        // non-interactive dots.
+                        const bool draggableMesh = !mesh.bezier;
+                        for (int r = 0; r < mesh.rows; ++r) {
+                            for (int c = 0; c < mesh.cols; ++c) {
+                                const int idx = r * mesh.cols + c;
+                                const bool cornerNode =
+                                    (r == 0 || r == mesh.rows - 1) &&
+                                    (c == 0 || c == mesh.cols - 1);
+                                if (cornerNode) continue;
+                                const QPointF& np = nodes[static_cast<size_t>(idx)];
+                                const bool active =
+                                    draggableMesh &&
+                                    ((slice.id == sliceId_ && idx == selectedMeshNode_) ||
+                                     (slice.id == hoverMeshSlice_ && idx == hoverMeshNode_));
+                                const qreal rad = active ? 4.4 : (draggableMesh ? 2.7 : 2.2);
+                                painter.setPen(
+                                    QPen(QColor(6, 10, 16, 225), active ? 1.6 : 1.0));
+                                painter.setBrush(
+                                    active ? accent
+                                           : (draggableMesh ? QColor(122, 184, 255)
+                                                            : QColor(110, 124, 138)));
+                                painter.drawEllipse(np, rad, rad);
+                            }
                         }
                     }
                 }
@@ -607,35 +1099,123 @@ protected:
         }
     }
 
+    void wheelEvent(QWheelEvent* event) override {
+        if (!project_ || event->angleDelta().y() == 0) {
+            QWidget::wheelEvent(event);
+            return;
+        }
+        if (dragKind_ != 0 || hasFrozenStageArea_) {
+            event->accept();
+            return;
+        }
+        const double delta = static_cast<double>(event->angleDelta().y());
+        zoomAt(event->position(), viewZoom_ * std::pow(1.0015, delta));
+        event->accept();
+    }
+
+    void contextMenuEvent(QContextMenuEvent* event) override {
+        if (!project_) {
+            QWidget::contextMenuEvent(event);
+            return;
+        }
+        QMenu menu(this);
+        QAction* zoomSelectedAction = nullptr;
+        QAction* showAllAction = nullptr;
+        QAction* resetAction = nullptr;
+        if (mode_ == Mode::Output) {
+            // Right-click on a shape first selects that screen, so "Zoom to Selected
+            // Screen" always targets the shape under the cursor.
+            const uint64_t hitScreen = outputScreenAt(event->pos());
+            if (hitScreen != 0 && hitScreen != screenId_) {
+                screenId_ = hitScreen;
+                selectedPointIndex_ = -1;
+                if (onSelectScreen) onSelectScreen(hitScreen);
+                update();
+            }
+            zoomSelectedAction =
+                menu.addAction(QStringLiteral("Zoom to Selected Screen"));
+            zoomSelectedAction->setEnabled(screenId_ != 0);
+            showAllAction = menu.addAction(QStringLiteral("Show All (Zoom Out)"));
+        } else {
+            resetAction = menu.addAction(QStringLiteral("Reset View"));
+        }
+        QAction* chosen = menu.exec(event->globalPos());
+        if (!chosen) return;
+        if (zoomSelectedAction && chosen == zoomSelectedAction) {
+            zoomToOutputScreen(screenId_);
+        } else if (showAllAction && chosen == showAllAction) {
+            showAllOutputScreens();
+        } else if (resetAction && chosen == resetAction) {
+            resetView();
+        }
+    }
+
     void mousePressEvent(QMouseEvent* event) override {
-        if (!project_ || event->button() != Qt::LeftButton) return;
-        const QRectF area = fittedRect();
+        if (!project_) return;
+        if (event->button() == Qt::MiddleButton) {
+            panning_ = true;
+            panStartMouse_ = event->position();
+            panStartPan_ = viewPan_;
+            setCursor(Qt::ClosedHandCursor);
+            event->accept();
+            return;
+        }
+        if (event->button() != Qt::LeftButton) return;
+        setFocus(Qt::MouseFocusReason);
+        const QRectF area = stageArea();
+        frozenStageArea_ = area;
+        hasFrozenStageArea_ = true;
         const Point2f uv = widgetToUv(event->position(), area);
+        constexpr double kGrabRadius = 16.0;
+        constexpr double kEdgeRadius = 8.0;
+
+        auto notifyPointChanged = [&]() {
+            if (onSelectionDetailChanged) onSelectionDetailChanged();
+        };
+
         if (mode_ == Mode::Stage) {
             StageDef* stage = activeStage(*project_);
             if (!stage) return;
             auto hitHandle = [&](const LayerDef* layer, int& handle) {
                 if (!layer) return false;
+                double best = kGrabRadius;
+                handle = -1;
+                const QPointF rot = layerRotationHandlePoint(*layer, *stage, area);
+                const double rd = QLineF(rot, event->position()).length();
+                if (rd < best) {
+                    best = rd;
+                    handle = 8;
+                }
                 for (int i = 0; i < 8; ++i) {
                     const QPointF h = layerHandlePoint(*layer, *stage, i, area);
-                    if (QLineF(h, event->position()).length() < 11.0) {
+                    const double hd = QLineF(h, event->position()).length();
+                    if (hd < best) {
+                        best = hd;
                         handle = i;
-                        return true;
                     }
                 }
-                return false;
+                return handle >= 0;
             };
             auto beginHandleDrag = [&](LayerDef* layer, int handle) {
                 if (onSelectLayer) onSelectLayer(layer->id);
                 selectedLayerId_ = layer->id;
-                dragKind_ = 2;
+                selectedPointIndex_ = handle;
+                dragKind_ = handle == 8 ? 3 : 2;
                 dragCorner_ = handle;
                 dragStartUv_ = uv;
                 dragStartRegion_ = layer->dest;
                 dragStartCrop_ = layer->crop;
                 dragStartRotation_ = layer->rotationDeg;
                 dragCrop_ = (event->modifiers() & Qt::AltModifier) != 0;
+                if (handle == 8) {
+                    const float sw = static_cast<float>(std::max(1, stage->canvasWidth));
+                    const float sh = static_cast<float>(std::max(1, stage->canvasHeight));
+                    const float cx = (layer->dest.x + layer->dest.w * 0.5f) * sw;
+                    const float cy = (layer->dest.y + layer->dest.h * 0.5f) * sh;
+                    dragStartAngle_ = std::atan2(uv.y * sh - cy, uv.x * sw - cx);
+                }
                 update();
+                notifyPointChanged();
             };
             LayerDef* selected = nullptr;
             for (LayerDef& l : stage->layers)
@@ -660,6 +1240,7 @@ protected:
                 }
                 if (onSelectLayer) onSelectLayer(found->id);
                 selectedLayerId_ = found->id;
+                selectedPointIndex_ = -1;
                 dragKind_ = 1;
                 dragStartUv_ = uv;
                 dragStartRegion_ = found->dest;
@@ -667,99 +1248,604 @@ protected:
                 dragStartRotation_ = found->rotationDeg;
                 dragCrop_ = false;
                 update();
+                notifyPointChanged();
+            } else {
+                selectedPointIndex_ = -1;
+                update();
+                notifyPointChanged();
             }
             return;
         }
+
         if (mode_ == Mode::Input) {
-            const SliceDef* found = nullptr;
-            for (auto it = project_->slices.rbegin(); it != project_->slices.rend(); ++it) {
-                const SliceDef& s = *it;
-                if (!s.enabled) continue;
-                bool hit = false;
-                const bool polygonMode =
+            StageDef* stage = activeStage(*project_);
+            if (!stage) return;
+
+            auto hitSliceHandle = [&](const SliceDef& s, int& outIdx, double& outDist) {
+                outIdx = -1;
+                outDist = kGrabRadius;
+                if (!s.enabled) return false;
+                const bool polyMode =
                     s.input.mode == RegionMode::Polygon && s.input.polygon.size() >= 3;
-                if (polygonMode) {
-                    hit = pointInPoints(s.input.polygon, uv.x, uv.y);
+                if (polyMode) {
+                    for (size_t i = 0; i < s.input.polygon.size(); ++i) {
+                        const double d =
+                            QLineF(uvToWidget(s.input.polygon[i], area), event->position())
+                                .length();
+                        if (d < outDist) {
+                            outDist = d;
+                            outIdx = static_cast<int>(i);
+                        }
+                    }
                 } else {
-                    const auto corners = inputRectCorners(s.input);
-                    hit = pointInPoints(
-                        std::vector<Point2f>(corners.begin(), corners.end()), uv.x, uv.y);
+                    const auto handles = inputRectHandles(s.input);
+                    const QPointF knob = rectRotationKnobPoint(
+                        uvToWidget({s.input.region.x + s.input.region.w * 0.5f,
+                                    s.input.region.y + s.input.region.h * 0.5f},
+                                   area),
+                        uvToWidget(handles[4], area));
+                    const double rd = QLineF(knob, event->position()).length();
+                    if (rd < outDist) {
+                        outDist = rd;
+                        outIdx = 8;
+                    }
+                    for (int i = 0; i < 8; ++i) {
+                        const double d =
+                            QLineF(uvToWidget(handles[static_cast<size_t>(i)], area),
+                                   event->position())
+                                .length();
+                        if (d < outDist) {
+                            outDist = d;
+                            outIdx = i;
+                        }
+                    }
                 }
-                if (hit) {
-                    found = &s;
-                    break;
+                return outIdx >= 0;
+            };
+
+            auto hitScreenHandle = [&](const ScreenDef& sc, int& outIdx, double& outDist) {
+                outIdx = -1;
+                outDist = kGrabRadius;
+                if (!sc.enabled) return false;
+                const auto handles = screenStageHandles(sc, *stage);
+                const RectF r = screenStageRect(sc, *stage);
+                const QPointF knob = rectRotationKnobPoint(
+                    uvToWidget({r.x + r.w * 0.5f, r.y + r.h * 0.5f}, area),
+                    uvToWidget(handles[4], area));
+                const double rd = QLineF(knob, event->position()).length();
+                if (rd < outDist) {
+                    outDist = rd;
+                    outIdx = 8;
                 }
-            }
-            if (found) {
-                if (onSelectSlice) onSelectSlice(found->id);
-                const SliceDef& s = *found;
-                dragKind_ = 1;
+                for (int i = 0; i < 8; ++i) {
+                    const double d =
+                        QLineF(uvToWidget(handles[static_cast<size_t>(i)], area),
+                               event->position())
+                            .length();
+                    if (d < outDist) {
+                        outDist = d;
+                        outIdx = i;
+                    }
+                }
+                return outIdx >= 0;
+            };
+
+            auto hitContourOrInside = [&](const std::vector<Point2f>& pts) {
+                if (pts.size() < 3) return false;
+                if (pointInPoints(pts, uv.x, uv.y)) return true;
+                for (size_t i = 0; i < pts.size(); ++i) {
+                    const QPointF a = uvToWidget(pts[i], area);
+                    const QPointF b = uvToWidget(pts[(i + 1) % pts.size()], area);
+                    if (pointToSegmentDist(event->position(), a, b) < kEdgeRadius) return true;
+                }
+                return false;
+            };
+
+            auto beginSliceDrag = [&](const SliceDef& s, int handleIdx) {
+                inputFocusScreen_ = false;
+                dragTargetDisplay_ = false;
+                sliceId_ = s.id;
+                screenId_ = s.screenId;
+                if (onSelectSlice) onSelectSlice(s.id);
+                selectedPointIndex_ = handleIdx;
+                dragCorner_ = handleIdx;
                 dragStartUv_ = uv;
                 dragStartRegion_ = s.input.region;
                 dragStartPolygon_ = s.input.polygon;
-                if (s.input.mode == RegionMode::Polygon && s.input.polygon.size() >= 3) {
-                    for (size_t i = 0; i < s.input.polygon.size(); ++i) {
-                        const QPointF c = uvToWidget(s.input.polygon[i], area);
-                        if (QLineF(c, event->position()).length() < 11.0) {
-                            dragKind_ = 3;
-                            dragCorner_ = static_cast<int>(i);
-                            break;
-                        }
-                    }
+                dragStartRotation_ = s.input.rotationDeg;
+                const bool polyMode =
+                    s.input.mode == RegionMode::Polygon && s.input.polygon.size() >= 3;
+                if (handleIdx < 0) {
+                    dragKind_ = 1;
+                } else if (polyMode) {
+                    dragKind_ = 3;
+                } else if (handleIdx == 8) {
+                    dragKind_ = 4;
+                    const float cx = s.input.region.x + s.input.region.w * 0.5f;
+                    const float cy = s.input.region.y + s.input.region.h * 0.5f;
+                    dragStartAngle_ = std::atan2(uv.y - cy, uv.x - cx);
                 } else {
-                    const auto corners = inputRectCorners(s.input);
-                    for (int i = 0; i < 4; ++i) {
-                        const QPointF c = uvToWidget(corners[static_cast<size_t>(i)], area);
-                        if (QLineF(c, event->position()).length() < 12.0) {
-                            dragKind_ = 2;
-                            dragCorner_ = i;
-                            break;
+                    dragKind_ = 2;
+                }
+                update();
+                notifyPointChanged();
+            };
+
+            auto beginScreenDrag = [&](const ScreenDef& sc, int handleIdx) {
+                inputFocusScreen_ = true;
+                dragTargetDisplay_ = true;
+                screenId_ = sc.id;
+                if (onSelectScreen) onSelectScreen(sc.id);
+                selectedPointIndex_ = handleIdx;
+                dragCorner_ = handleIdx;
+                dragStartUv_ = uv;
+                dragStartRegion_ = screenStageRect(sc, *stage);
+                dragStartScreenX_ = sc.stageX;
+                dragStartScreenY_ = sc.stageY;
+                dragStartScreenScaleX_ = sc.stageScaleX;
+                dragStartScreenScaleY_ = sc.stageScaleY;
+                dragStartRotation_ = sc.stageRotationDeg;
+                if (handleIdx < 0) {
+                    dragKind_ = 1;
+                } else if (handleIdx == 8) {
+                    dragKind_ = 4;
+                    const float cx = dragStartRegion_.x + dragStartRegion_.w * 0.5f;
+                    const float cy = dragStartRegion_.y + dragStartRegion_.h * 0.5f;
+                    dragStartAngle_ = std::atan2(uv.y - cy, uv.x - cx);
+                } else {
+                    dragKind_ = 2;
+                }
+                update();
+                notifyPointChanged();
+            };
+
+            // 1. Active item handles ALWAYS win first (never blocked by pointInPoints!).
+            if (inputFocusScreen_) {
+                for (const ScreenDef& sc : project_->displays) {
+                    if (sc.id != screenId_ || !sc.enabled) continue;
+                    int h = -1;
+                    double d = 0.0;
+                    if (hitScreenHandle(sc, h, d)) {
+                        beginScreenDrag(sc, h);
+                        return;
+                    }
+                }
+            } else {
+                for (const SliceDef& s : project_->slices) {
+                    if (s.id != sliceId_ || !s.enabled) continue;
+                    int h = -1;
+                    double d = 0.0;
+                    if (hitSliceHandle(s, h, d)) {
+                        beginSliceDrag(s, h);
+                        return;
+                    }
+                }
+            }
+
+            // 2. Clicking a Display header badge pill always selects & drags that Display.
+            for (auto it = displayTagRects_.rbegin(); it != displayTagRects_.rend(); ++it) {
+                if (it->second.contains(event->position())) {
+                    for (const ScreenDef& sc : project_->displays) {
+                        if (sc.id == it->first && sc.enabled) {
+                            beginScreenDrag(sc, -1);
+                            return;
                         }
                     }
                 }
-                update();
             }
+
+            // 3. Other handles: test current focus class first, then the other class.
+            auto tryAnySliceHandle = [&]() -> bool {
+                const SliceDef* bestSlice = nullptr;
+                int bestIdx = -1;
+                double bestDist = kGrabRadius;
+                for (auto it = project_->slices.rbegin(); it != project_->slices.rend(); ++it) {
+                    int h = -1;
+                    double d = 0.0;
+                    if (hitSliceHandle(*it, h, d) && d < bestDist) {
+                        bestDist = d;
+                        bestIdx = h;
+                        bestSlice = &*it;
+                    }
+                }
+                if (bestSlice) {
+                    beginSliceDrag(*bestSlice, bestIdx);
+                    return true;
+                }
+                return false;
+            };
+            auto tryAnyScreenHandle = [&]() -> bool {
+                const ScreenDef* bestScreen = nullptr;
+                int bestIdx = -1;
+                double bestDist = kGrabRadius;
+                for (auto it = project_->displays.rbegin(); it != project_->displays.rend();
+                     ++it) {
+                    int h = -1;
+                    double d = 0.0;
+                    if (hitScreenHandle(*it, h, d) && d < bestDist) {
+                        bestDist = d;
+                        bestIdx = h;
+                        bestScreen = &*it;
+                    }
+                }
+                if (bestScreen) {
+                    beginScreenDrag(*bestScreen, bestIdx);
+                    return true;
+                }
+                return false;
+            };
+
+            if (inputFocusScreen_) {
+                if (tryAnyScreenHandle()) return;
+                if (tryAnySliceHandle()) return;
+            } else {
+                if (tryAnySliceHandle()) return;
+                if (tryAnyScreenHandle()) return;
+            }
+
+            // 4. Contour / body hit: respect current focus mode so Display & Slice sharing
+            //    the same rectangle never fight each other.
+            auto tryScreenBody = [&]() -> bool {
+                for (auto it = project_->displays.rbegin(); it != project_->displays.rend();
+                     ++it) {
+                    if (!it->enabled) continue;
+                    const auto c = screenStageCorners(*it, *stage);
+                    if (hitContourOrInside(std::vector<Point2f>(c.begin(), c.end()))) {
+                        beginScreenDrag(*it, -1);
+                        return true;
+                    }
+                }
+                return false;
+            };
+            auto trySliceBody = [&]() -> bool {
+                for (auto it = project_->slices.rbegin(); it != project_->slices.rend(); ++it) {
+                    if (!it->enabled) continue;
+                    const bool polyMode =
+                        it->input.mode == RegionMode::Polygon && it->input.polygon.size() >= 3;
+                    std::vector<Point2f> pts;
+                    if (polyMode) {
+                        pts = it->input.polygon;
+                    } else {
+                        const auto c = inputRectCorners(it->input);
+                        pts.assign(c.begin(), c.end());
+                    }
+                    if (hitContourOrInside(pts)) {
+                        beginSliceDrag(*it, -1);
+                        return true;
+                    }
+                }
+                return false;
+            };
+
+            if (inputFocusScreen_) {
+                if (tryScreenBody()) return;
+                if (trySliceBody()) return;
+            } else {
+                if (trySliceBody()) return;
+                if (tryScreenBody()) return;
+            }
+
+            selectedPointIndex_ = -1;
+            update();
+            notifyPointChanged();
             return;
         }
+
         if (mode_ == Mode::Output) {
+            const auto layouts = outputLayouts();
+            selectedMeshNode_ = -1;
+            auto shapeForScreen = [&](uint64_t sid) -> QRectF {
+                for (const OutputShape& sh : layouts)
+                    if (sh.screenId == sid) return sh.rect;
+                return QRectF();
+            };
+            // Screen-local UV of the pointer inside a screen's shape rect.
+            auto localUv = [&](uint64_t sid) -> Point2f {
+                const QRectF sr = shapeForScreen(sid);
+                if (sr.width() <= 0.0 || sr.height() <= 0.0) return uv;
+                return widgetToUv(event->position(), sr);
+            };
+            // Handle-first hit test on the selected slice so corners outside the quad are
+            // effortless to grab.
+            auto hitOutputCorner = [&](const SliceDef& s, int& corner, double& dist) {
+                corner = -1;
+                dist = kGrabRadius;
+                if (!s.enabled) return false;
+                const QRectF sr = shapeForScreen(s.screenId);
+                if (sr.width() <= 0.0 || sr.height() <= 0.0) return false;
+                for (int i = 0; i < 4; ++i) {
+                    const Point2f c = forwardOut(s.output, s.output.perspective[i].x,
+                                                 s.output.perspective[i].y);
+                    const double d = QLineF(uvToWidget(c, sr), event->position()).length();
+                    if (d < dist) {
+                        dist = d;
+                        corner = i;
+                    }
+                }
+                return corner >= 0;
+            };
+            // 1. Handles of the currently selected slice win first.
+            for (const SliceDef& s : project_->slices) {
+                if (s.id != sliceId_) continue;
+                int c = -1;
+                double d = 0.0;
+                if (hitOutputCorner(s, c, d)) {
+                    selectedPointIndex_ = c;
+                    dragStartUv_ = localUv(s.screenId);
+                    dragKind_ = 2;
+                    dragCorner_ = c;
+                    update();
+                    notifyPointChanged();
+                    return;
+                }
+            }
+            // 1b. Warp-mesh node handles (calibration overlay). The 4 perspective corners
+            //     above take priority; this grabs interior/subdivision nodes.
+            if (calibration_) {
+                const MeshNodeHit mh = outputMeshNodeAt(event->position());
+                if (mh.node >= 0) {
+                    const SliceDef* ms = nullptr;
+                    for (const SliceDef& s : project_->slices)
+                        if (s.id == mh.sliceId) {
+                            ms = &s;
+                            break;
+                        }
+                    if (ms) {
+                        if (ms->screenId != screenId_) {
+                            screenId_ = ms->screenId;
+                            if (onSelectScreen) onSelectScreen(ms->screenId);
+                        }
+                        if (onSelectSlice) onSelectSlice(ms->id);
+                        sliceId_ = ms->id;
+                        selectedPointIndex_ = -1;
+                        selectedMeshNode_ = mh.node;
+                        hoverMeshNode_ = mh.node;
+                        hoverMeshSlice_ = ms->id;
+                        dragKind_ = 5;
+                        dragMeshNode_ = mh.node;
+                        dragStartUv_ = localUv(ms->screenId);
+                        update();
+                        notifyPointChanged();
+                        return;
+                    }
+                }
+            }
+            // 2. Any slice corner/body across all screen shapes (topmost first).
             const SliceDef* found = nullptr;
+            int foundCorner = -1;
             for (auto it = project_->slices.rbegin(); it != project_->slices.rend(); ++it) {
                 const SliceDef& s = *it;
-                if (!s.enabled || s.screenId != screenId_) continue;
+                if (!s.enabled) continue;
+                int c = -1;
+                double d = 0.0;
+                if (hitOutputCorner(s, c, d)) {
+                    found = &s;
+                    foundCorner = c;
+                    break;
+                }
+                const QRectF sr = shapeForScreen(s.screenId);
+                if (sr.width() <= 0.0 || sr.height() <= 0.0) continue;
+                const Point2f luv = widgetToUv(event->position(), sr);
                 std::array<Point2f, 4> corners;
                 for (int i = 0; i < 4; ++i)
                     corners[static_cast<size_t>(i)] =
                         forwardOut(s.output, s.output.perspective[i].x,
                                    s.output.perspective[i].y);
-                if (pointInQuad(corners, uv.x, uv.y)) {
+                if (pointInQuad(corners, luv.x, luv.y)) {
                     found = &s;
                     break;
                 }
             }
             if (found) {
+                if (found->screenId != screenId_) {
+                    screenId_ = found->screenId;
+                    if (onSelectScreen) onSelectScreen(found->screenId);
+                }
                 if (onSelectSlice) onSelectSlice(found->id);
-                const SliceDef& s = *found;
-                dragStartUv_ = uv;
-                dragStartOutX_ = s.output.x;
-                dragStartOutY_ = s.output.y;
-                dragKind_ = 1;
-                for (int i = 0; i < 4; ++i) {
-                    const Point2f c = forwardOut(s.output, s.output.perspective[i].x,
-                                                 s.output.perspective[i].y);
-                    if (QLineF(uvToWidget(c, area), event->position()).length() < 12.0) {
-                        dragKind_ = 2;
-                        dragCorner_ = i;
-                        break;
-                    }
+                sliceId_ = found->id;
+                dragStartUv_ = localUv(found->screenId);
+                dragStartOutX_ = found->output.x;
+                dragStartOutY_ = found->output.y;
+                selectedPointIndex_ = foundCorner;
+                dragCorner_ = foundCorner;
+                dragKind_ = foundCorner >= 0 ? 2 : 1;
+                update();
+                notifyPointChanged();
+                return;
+            }
+            // 3. Click on a screen shape body selects that screen (no slice drag).
+            const uint64_t hitScreen = outputScreenAt(event->position());
+            if (hitScreen != 0) {
+                if (hitScreen != screenId_) {
+                    screenId_ = hitScreen;
+                    selectedPointIndex_ = -1;
+                    if (onSelectScreen) onSelectScreen(hitScreen);
                 }
                 update();
+                notifyPointChanged();
+                return;
             }
+            selectedPointIndex_ = -1;
+            update();
+            notifyPointChanged();
         }
     }
 
     void mouseMoveEvent(QMouseEvent* event) override {
-        if (!project_ || dragKind_ == 0 || !(event->buttons() & Qt::LeftButton)) return;
-        const QRectF area = fittedRect();
+        if (!project_) return;
+        if (panning_) {
+            viewPan_ = panStartPan_ + (event->position() - panStartMouse_);
+            update();
+            event->accept();
+            return;
+        }
+        const QRectF area = stageArea();
+
+        // Hover feedback when not dragging: highlight handle under cursor & set cursor shape.
+        if (dragKind_ == 0 || !(event->buttons() & Qt::LeftButton)) {
+            constexpr double kHoverRadius = 16.0;
+            int newHover = -1;
+            bool overBody = false;
+            bool meshHoverChanged = false;
+            const Point2f uv = widgetToUv(event->position(), area);
+            if (mode_ == Mode::Stage) {
+                if (const StageDef* stage = activeStage(*project_)) {
+                    for (const LayerDef& l : stage->layers) {
+                        if (l.id != selectedLayerId_) continue;
+                        double best = kHoverRadius;
+                        const double rd =
+                            QLineF(layerRotationHandlePoint(l, *stage, area), event->position())
+                                .length();
+                        if (rd < best) {
+                            best = rd;
+                            newHover = 8;
+                        }
+                        for (int i = 0; i < 8; ++i) {
+                            const double d =
+                                QLineF(layerHandlePoint(l, *stage, i, area), event->position())
+                                    .length();
+                            if (d < best) {
+                                best = d;
+                                newHover = i;
+                            }
+                        }
+                        float lx = 0, ly = 0, hw = 0, hh = 0;
+                        overBody = stageLayerHit(l, *stage, uv, lx, ly, hw, hh);
+                        break;
+                    }
+                }
+            } else if (mode_ == Mode::Input) {
+                if (const StageDef* stage = activeStage(*project_)) {
+                    double best = kHoverRadius;
+                    if (inputFocusScreen_) {
+                        for (const ScreenDef& sc : project_->displays) {
+                            if (!sc.enabled || sc.id != screenId_) continue;
+                            const auto handles = screenStageHandles(sc, *stage);
+                            const RectF r = screenStageRect(sc, *stage);
+                            const QPointF knob = rectRotationKnobPoint(
+                                uvToWidget({r.x + r.w * 0.5f, r.y + r.h * 0.5f}, area),
+                                uvToWidget(handles[4], area));
+                            const double rd = QLineF(knob, event->position()).length();
+                            if (rd < best) {
+                                best = rd;
+                                newHover = 8;
+                            }
+                            for (int i = 0; i < 8; ++i) {
+                                const double d =
+                                    QLineF(uvToWidget(handles[static_cast<size_t>(i)], area),
+                                           event->position())
+                                        .length();
+                                if (d < best) {
+                                    best = d;
+                                    newHover = i;
+                                }
+                            }
+                            const auto c = screenStageCorners(sc, *stage);
+                            overBody = pointInPoints(std::vector<Point2f>(c.begin(), c.end()),
+                                                     uv.x, uv.y);
+                            break;
+                        }
+                    } else {
+                        for (const SliceDef& s : project_->slices) {
+                            if (!s.enabled || s.id != sliceId_) continue;
+                            const bool polyMode = s.input.mode == RegionMode::Polygon &&
+                                                  s.input.polygon.size() >= 3;
+                            if (polyMode) {
+                                for (size_t i = 0; i < s.input.polygon.size(); ++i) {
+                                    const double d = QLineF(uvToWidget(s.input.polygon[i], area),
+                                                            event->position())
+                                                         .length();
+                                    if (d < best) {
+                                        best = d;
+                                        newHover = static_cast<int>(i);
+                                    }
+                                }
+                                overBody = pointInPoints(s.input.polygon, uv.x, uv.y);
+                            } else {
+                                const auto handles = inputRectHandles(s.input);
+                                const QPointF knob = rectRotationKnobPoint(
+                                    uvToWidget({s.input.region.x + s.input.region.w * 0.5f,
+                                                s.input.region.y + s.input.region.h * 0.5f},
+                                               area),
+                                    uvToWidget(handles[4], area));
+                                const double rd = QLineF(knob, event->position()).length();
+                                if (rd < best) {
+                                    best = rd;
+                                    newHover = 8;
+                                }
+                                for (int i = 0; i < 8; ++i) {
+                                    const double d = QLineF(
+                                        uvToWidget(handles[static_cast<size_t>(i)], area),
+                                        event->position())
+                                                         .length();
+                                    if (d < best) {
+                                        best = d;
+                                        newHover = i;
+                                    }
+                                }
+                                const auto c = inputRectCorners(s.input);
+                                overBody = pointInPoints(
+                                    std::vector<Point2f>(c.begin(), c.end()), uv.x, uv.y);
+                            }
+                            break;
+                        }
+                    }
+                }
+                for (const auto& tag : displayTagRects_) {
+                    if (tag.second.contains(event->position())) overBody = true;
+                }
+            } else if (mode_ == Mode::Output) {
+                const auto layouts = outputLayouts();
+                QRectF activeShape;
+                for (const OutputShape& sh : layouts)
+                    if (sh.screenId == screenId_) activeShape = sh.rect;
+                double best = kHoverRadius;
+                for (const SliceDef& s : project_->slices) {
+                    if (!s.enabled || s.id != sliceId_) continue;
+                    QRectF sr;
+                    for (const OutputShape& sh : layouts)
+                        if (sh.screenId == s.screenId) sr = sh.rect;
+                    if (sr.width() <= 0.0) continue;
+                    for (int i = 0; i < 4; ++i) {
+                        const Point2f c = forwardOut(s.output, s.output.perspective[i].x,
+                                                     s.output.perspective[i].y);
+                        const double d = QLineF(uvToWidget(c, sr), event->position()).length();
+                        if (d < best) {
+                            best = d;
+                            newHover = i;
+                        }
+                    }
+                    break;
+                }
+                int meshHoverNode = -1;
+                uint64_t meshHoverSlice = 0;
+                if (calibration_ && newHover < 0) {
+                    const MeshNodeHit mh = outputMeshNodeAt(event->position());
+                    if (mh.node >= 0) {
+                        meshHoverNode = mh.node;
+                        meshHoverSlice = mh.sliceId;
+                    }
+                }
+                if (newHover < 0 && meshHoverNode < 0 &&
+                    activeShape.contains(event->position()))
+                    overBody = true;
+                meshHoverChanged = meshHoverNode != hoverMeshNode_ ||
+                                   meshHoverSlice != hoverMeshSlice_;
+                hoverMeshNode_ = meshHoverNode;
+                hoverMeshSlice_ = meshHoverSlice;
+            }
+            const bool overMeshNode = mode_ == Mode::Output && hoverMeshNode_ >= 0;
+            setCursor(newHover >= 0 ? Qt::CrossCursor
+                                    : (overMeshNode ? Qt::PointingHandCursor
+                                    : (overBody ? Qt::SizeAllCursor : Qt::ArrowCursor)));
+            if (newHover != hoveredPointIndex_) {
+                hoveredPointIndex_ = newHover;
+                update();
+            }
+            if (meshHoverChanged) update();
+            return;
+        }
+
         const Point2f uv = widgetToUv(event->position(), area);
         if (mode_ == Mode::Stage) {
             StageDef* stage = activeStage(*project_);
@@ -768,57 +1854,109 @@ protected:
             for (LayerDef& l : stage->layers)
                 if (l.id == selectedLayerId_) layer = &l;
             if (!layer) return;
-            applyStageLayerDrag(layer, *stage, uv,
-                                (event->modifiers() & Qt::ShiftModifier) != 0);
+            if (dragKind_ == 3) {
+                const float sw = static_cast<float>(std::max(1, stage->canvasWidth));
+                const float sh = static_cast<float>(std::max(1, stage->canvasHeight));
+                const float cx = (dragStartRegion_.x + dragStartRegion_.w * 0.5f) * sw;
+                const float cy = (dragStartRegion_.y + dragStartRegion_.h * 0.5f) * sh;
+                const float angle = std::atan2(uv.y * sh - cy, uv.x * sw - cx);
+                float deltaDeg = (angle - dragStartAngle_) * 180.0f / kPi;
+                while (deltaDeg > 180.0f) deltaDeg -= 360.0f;
+                while (deltaDeg < -180.0f) deltaDeg += 360.0f;
+                float deg = dragStartRotation_ + deltaDeg;
+                if ((event->modifiers() & Qt::ShiftModifier) != 0)
+                    deg = std::round(deg / 15.0f) * 15.0f;
+                layer->rotationDeg = std::remainder(deg, 360.0f);
+            } else {
+                applyStageLayerDrag(layer, *stage, uv,
+                                    (event->modifiers() & Qt::ShiftModifier) != 0);
+            }
             update();
             if (onChanged) onChanged();
             return;
         }
+
+        if (mode_ == Mode::Input && dragTargetDisplay_) {
+            StageDef* stage = activeStage(*project_);
+            if (!stage) return;
+            ScreenDef* screen = nullptr;
+            for (ScreenDef& sc : project_->displays)
+                if (sc.id == screenId_) screen = &sc;
+            if (!screen) return;
+            const RectF prevRect = screenStageRect(*screen, *stage);
+            const float prevRot = screen->stageRotationDeg;
+            const float sw = static_cast<float>(std::max(1, stage->canvasWidth));
+            const float sh = static_cast<float>(std::max(1, stage->canvasHeight));
+            const float natW = static_cast<float>(std::max(1, screen->width));
+            const float natH = static_cast<float>(std::max(1, screen->height));
+
+            if (dragKind_ == 1) {
+                screen->stageX = dragStartScreenX_ + (uv.x - dragStartUv_.x) * sw;
+                screen->stageY = dragStartScreenY_ + (uv.y - dragStartUv_.y) * sh;
+            } else if (dragKind_ == 4) {
+                const float cx = dragStartRegion_.x + dragStartRegion_.w * 0.5f;
+                const float cy = dragStartRegion_.y + dragStartRegion_.h * 0.5f;
+                const float angle = std::atan2(uv.y - cy, uv.x - cx);
+                float deltaDeg = (angle - dragStartAngle_) * 180.0f / kPi;
+                while (deltaDeg > 180.0f) deltaDeg -= 360.0f;
+                while (deltaDeg < -180.0f) deltaDeg += 360.0f;
+                float deg = dragStartRotation_ + deltaDeg;
+                if ((event->modifiers() & Qt::ShiftModifier) != 0)
+                    deg = std::round(deg / 15.0f) * 15.0f;
+                screen->stageRotationDeg = std::remainder(deg, 360.0f);
+            } else if (dragKind_ == 2) {
+                // Corner handles lock native aspect ratio by default; Shift allows free stretch.
+                const bool isCorner = dragCorner_ >= 0 && dragCorner_ < 4;
+                const bool shift = (event->modifiers() & Qt::ShiftModifier) != 0;
+                const bool keepAspect = isCorner ? !shift : shift;
+                const RectF nr = resizeRotatedUvRect(dragStartRegion_, dragStartRotation_,
+                                                     dragCorner_, uv, keepAspect);
+                screen->stageX = nr.x * sw;
+                screen->stageY = nr.y * sh;
+                screen->stageScaleX =
+                    std::clamp((nr.w * sw) / natW, d::kMinScale, d::kMaxScale);
+                screen->stageScaleY =
+                    std::clamp((nr.h * sh) / natH, d::kMinScale, d::kMaxScale);
+            }
+            syncScreenSlicesToStageTransform(*project_, screen->id, prevRect, prevRot);
+            update();
+            if (onChanged) onChanged();
+            return;
+        }
+
         SliceDef* slice = nullptr;
         for (SliceDef& s : project_->slices)
             if (s.id == sliceId_) slice = &s;
         if (!slice) return;
         if (mode_ == Mode::Input && slice->input.mode == RegionMode::Rect) {
-            RectF r = dragStartRegion_;
-            if (dragKind_ == 2) {
-                // Resize in the rectangle's local (unrotated) frame, then rotate the new
-                // center back into Stage space so rotated selections keep their anchor.
+            if (dragKind_ == 4) {
                 const float cx = dragStartRegion_.x + dragStartRegion_.w * 0.5f;
                 const float cy = dragStartRegion_.y + dragStartRegion_.h * 0.5f;
-                const float rad = slice->input.rotationDeg * kPi / 180.0f;
-                const float c = std::cos(rad), s = std::sin(rad);
-                const float dx = uv.x - cx, dy = uv.y - cy;
-                const float lx = dx * c + dy * s;
-                const float ly = -dx * s + dy * c;
-                float lx0 = -dragStartRegion_.w * 0.5f, lx1 = dragStartRegion_.w * 0.5f;
-                float ly0 = -dragStartRegion_.h * 0.5f, ly1 = dragStartRegion_.h * 0.5f;
-                const float px = std::clamp(lx, -2.0f, 2.0f);
-                const float py = std::clamp(ly, -2.0f, 2.0f);
-                if (dragCorner_ == 0) { lx0 = std::min(px, lx1 - 0.01f); ly0 = std::min(py, ly1 - 0.01f); }
-                else if (dragCorner_ == 1) { lx1 = std::max(px, lx0 + 0.01f); ly0 = std::min(py, ly1 - 0.01f); }
-                else if (dragCorner_ == 2) { lx1 = std::max(px, lx0 + 0.01f); ly1 = std::max(py, ly0 + 0.01f); }
-                else { lx0 = std::min(px, lx1 - 0.01f); ly1 = std::max(py, ly0 + 0.01f); }
-                const float lcx = (lx0 + lx1) * 0.5f;
-                const float lcy = (ly0 + ly1) * 0.5f;
-                const float ncx = cx + lcx * c - lcy * s;
-                const float ncy = cy + lcx * s + lcy * c;
-                r.w = lx1 - lx0;
-                r.h = ly1 - ly0;
-                r.x = ncx - r.w * 0.5f;
-                r.y = ncy - r.h * 0.5f;
+                const float angle = std::atan2(uv.y - cy, uv.x - cx);
+                float deltaDeg = (angle - dragStartAngle_) * 180.0f / kPi;
+                while (deltaDeg > 180.0f) deltaDeg -= 360.0f;
+                while (deltaDeg < -180.0f) deltaDeg += 360.0f;
+                float deg = dragStartRotation_ + deltaDeg;
+                if ((event->modifiers() & Qt::ShiftModifier) != 0)
+                    deg = std::round(deg / 15.0f) * 15.0f;
+                slice->input.rotationDeg = std::remainder(deg, 360.0f);
+            } else if (dragKind_ == 2) {
+                const bool keepAspect = (event->modifiers() & Qt::ShiftModifier) != 0;
+                slice->input.region =
+                    resizeRotatedUvRect(dragStartRegion_, slice->input.rotationDeg, dragCorner_,
+                                        uv, keepAspect);
             } else {
-                r.x = std::clamp(dragStartRegion_.x + (uv.x - dragStartUv_.x), 0.0f,
-                                 1.0f - dragStartRegion_.w);
-                r.y = std::clamp(dragStartRegion_.y + (uv.y - dragStartUv_.y), 0.0f,
-                                 1.0f - dragStartRegion_.h);
+                slice->input.region.x =
+                    std::clamp(dragStartRegion_.x + (uv.x - dragStartUv_.x), -4.0f, 5.0f);
+                slice->input.region.y =
+                    std::clamp(dragStartRegion_.y + (uv.y - dragStartUv_.y), -4.0f, 5.0f);
             }
-            slice->input.region = r;
         } else if (mode_ == Mode::Input && dragKind_ == 3 &&
                    slice->input.mode == RegionMode::Polygon) {
             if (dragCorner_ >= 0 &&
                 static_cast<size_t>(dragCorner_) < slice->input.polygon.size()) {
                 slice->input.polygon[static_cast<size_t>(dragCorner_)] =
-                    Point2f{std::clamp(uv.x, -2.0f, 3.0f), std::clamp(uv.y, -2.0f, 3.0f)};
+                    Point2f{std::clamp(uv.x, -4.0f, 5.0f), std::clamp(uv.y, -4.0f, 5.0f)};
             }
         } else if (mode_ == Mode::Input && dragKind_ == 1) {
             const float dx = uv.x - dragStartUv_.x;
@@ -830,19 +1968,269 @@ protected:
                 slice->input.polygon[i].y = dragStartPolygon_[i].y + dy;
             }
         } else if (mode_ == Mode::Output) {
-            if (dragKind_ == 2) {
-                const Point2f warp = inverseOut(slice->output, uv.x, uv.y);
+            // Output transforms are screen-local UV; map the pointer through the dragged
+            // slice's own screen shape rect in the shared workspace.
+            QRectF sr;
+            for (const OutputShape& sh : outputLayouts())
+                if (sh.screenId == slice->screenId) sr = sh.rect;
+            const Point2f local =
+                sr.width() > 0.0 ? widgetToUv(event->position(), sr) : uv;
+            if (dragKind_ == 5) {
+                WarpMesh& mesh = slice->output.mesh;
+                if (dragMeshNode_ >= 0 &&
+                    static_cast<size_t>(dragMeshNode_) < mesh.offsets.size() &&
+                    mesh.cols >= 2 && mesh.rows >= 2) {
+                    // Pointer screen UV -> output placement space -> perspective-quad space
+                    // -> canonical unit square (grid UV + node offset). The node offset is the
+                    // difference between that canonical point and the node's base grid UV.
+                    const Point2f quad = inverseOut(slice->output, local.x, local.y);
+                    const auto H = computeHomographyForQuad(slice->output.perspective);
+                    const Point2f domain =
+                        applyHomography3x3(invertHomography3x3(H), quad.x, quad.y);
+                    const int cc = dragMeshNode_ % mesh.cols;
+                    const int rr = dragMeshNode_ / mesh.cols;
+                    const float gu =
+                        static_cast<float>(cc) / static_cast<float>(mesh.cols - 1);
+                    const float gv =
+                        static_cast<float>(rr) / static_cast<float>(mesh.rows - 1);
+                    mesh.offsets[static_cast<size_t>(dragMeshNode_)] = Point2f{
+                        std::clamp(domain.x, 0.0f, 1.0f) - gu,
+                        std::clamp(domain.y, 0.0f, 1.0f) - gv};
+                }
+            } else if (dragKind_ == 2) {
+                const Point2f warp = inverseOut(slice->output, local.x, local.y);
                 slice->output.perspective[static_cast<size_t>(dragCorner_)] = warp;
             } else {
-                slice->output.x = dragStartOutX_ + (uv.x - dragStartUv_.x);
-                slice->output.y = dragStartOutY_ + (uv.y - dragStartUv_.y);
+                slice->output.x = dragStartOutX_ + (local.x - dragStartUv_.x);
+                slice->output.y = dragStartOutY_ + (local.y - dragStartUv_.y);
             }
         }
         update();
         if (onChanged) onChanged();
     }
 
-    void mouseReleaseEvent(QMouseEvent*) override { dragKind_ = 0; }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::MiddleButton && panning_) {
+            panning_ = false;
+            setCursor(Qt::ArrowCursor);
+            event->accept();
+            return;
+        }
+        if (event->button() != Qt::LeftButton) return;
+        dragKind_ = 0;
+        dragCorner_ = -1;
+        dragMeshNode_ = -1;
+        dragTargetDisplay_ = false;
+        if (hasFrozenStageArea_) {
+            hasFrozenStageArea_ = false;
+            update();
+        }
+    }
+
+    bool focusNextPrevChild(bool) override {
+        // Keep Tab / Shift+Tab inside the canvas to cycle active contour/corner points.
+        return false;
+    }
+
+    void keyPressEvent(QKeyEvent* event) override {
+        if (!project_) {
+            QWidget::keyPressEvent(event);
+            return;
+        }
+        if (event->key() == Qt::Key_Escape) {
+            if (selectedPointIndex_ >= 0) {
+                selectedPointIndex_ = -1;
+                update();
+                if (onSelectionDetailChanged) onSelectionDetailChanged();
+                event->accept();
+                return;
+            }
+            QWidget::keyPressEvent(event);
+            return;
+        }
+        if (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab) {
+            int count = 0;
+            if (mode_ == Mode::Stage) {
+                count = 8;
+            } else if (mode_ == Mode::Input) {
+                if (inputFocusScreen_) {
+                    count = 8;
+                } else {
+                    for (const SliceDef& s : project_->slices) {
+                        if (s.id != sliceId_) continue;
+                        count = (s.input.mode == RegionMode::Polygon &&
+                                 s.input.polygon.size() >= 3)
+                                    ? static_cast<int>(s.input.polygon.size())
+                                    : 8;
+                        break;
+                    }
+                }
+            } else if (mode_ == Mode::Output) {
+                count = 4;
+            }
+            if (count > 0) {
+                const bool back = event->key() == Qt::Key_Backtab ||
+                                  (event->modifiers() & Qt::ShiftModifier) != 0;
+                if (selectedPointIndex_ < 0)
+                    selectedPointIndex_ = back ? (count - 1) : 0;
+                else
+                    selectedPointIndex_ = (selectedPointIndex_ + (back ? count - 1 : 1)) % count;
+                update();
+                if (onSelectionDetailChanged) onSelectionDetailChanged();
+                event->accept();
+                return;
+            }
+        }
+
+        int ax = 0, ay = 0;
+        switch (event->key()) {
+        case Qt::Key_Left: ax = -1; break;
+        case Qt::Key_Right: ax = 1; break;
+        case Qt::Key_Up: ay = -1; break;
+        case Qt::Key_Down: ay = 1; break;
+        default:
+            QWidget::keyPressEvent(event);
+            return;
+        }
+        const float stepPx = (event->modifiers() & Qt::ShiftModifier)
+                                 ? 10.0f
+                                 : ((event->modifiers() & Qt::AltModifier) ? 0.25f : 1.0f);
+        const float dxPx = static_cast<float>(ax) * stepPx;
+        const float dyPx = static_cast<float>(ay) * stepPx;
+        StageDef* stage = activeStage(*project_);
+        const float sw = static_cast<float>(stage ? std::max(1, stage->canvasWidth) : 1920);
+        const float sh = static_cast<float>(stage ? std::max(1, stage->canvasHeight) : 1080);
+        const float du = dxPx / sw;
+        const float dv = dyPx / sh;
+
+        bool changed = false;
+        if (mode_ == Mode::Stage && stage) {
+            for (LayerDef& l : stage->layers) {
+                if (l.id != selectedLayerId_) continue;
+                if (selectedPointIndex_ >= 0 && selectedPointIndex_ < 8) {
+                    const auto handles = layerHandleSigns();
+                    const Point2f sgn = handles[static_cast<size_t>(selectedPointIndex_)];
+                    const QPointF hp = layerHandlePoint(l, *stage, selectedPointIndex_,
+                                                        QRectF(0, 0, sw, sh));
+                    dragKind_ = 2;
+                    dragCorner_ = selectedPointIndex_;
+                    dragCrop_ = false;
+                    dragStartRegion_ = l.dest;
+                    dragStartRotation_ = l.rotationDeg;
+                    (void)sgn;
+                    applyStageLayerDrag(&l, *stage,
+                                        Point2f{static_cast<float>(hp.x() + dxPx) / sw,
+                                                static_cast<float>(hp.y() + dyPx) / sh},
+                                        false);
+                    dragKind_ = 0;
+                } else {
+                    l.dest.x += du;
+                    l.dest.y += dv;
+                }
+                changed = true;
+                break;
+            }
+        } else if (mode_ == Mode::Input && stage) {
+            if (inputFocusScreen_) {
+                for (ScreenDef& sc : project_->displays) {
+                    if (sc.id != screenId_) continue;
+                    const RectF prevRect = screenStageRect(sc, *stage);
+                    const float prevRot = sc.stageRotationDeg;
+                    if (selectedPointIndex_ >= 0 && selectedPointIndex_ < 8) {
+                        const auto handles = screenStageHandles(sc, *stage);
+                        const Point2f target{
+                            handles[static_cast<size_t>(selectedPointIndex_)].x + du,
+                            handles[static_cast<size_t>(selectedPointIndex_)].y + dv};
+                        const RectF nr = resizeRotatedUvRect(prevRect, sc.stageRotationDeg,
+                                                             selectedPointIndex_, target, false);
+                        const float natW = static_cast<float>(std::max(1, sc.width));
+                        const float natH = static_cast<float>(std::max(1, sc.height));
+                        sc.stageX = nr.x * sw;
+                        sc.stageY = nr.y * sh;
+                        sc.stageScaleX =
+                            std::clamp((nr.w * sw) / natW, d::kMinScale, d::kMaxScale);
+                        sc.stageScaleY =
+                            std::clamp((nr.h * sh) / natH, d::kMinScale, d::kMaxScale);
+                    } else {
+                        sc.stageX += dxPx;
+                        sc.stageY += dyPx;
+                    }
+                    syncScreenSlicesToStageTransform(*project_, sc.id, prevRect, prevRot);
+                    changed = true;
+                    break;
+                }
+            } else {
+                for (SliceDef& s : project_->slices) {
+                    if (s.id != sliceId_) continue;
+                    const bool polyMode =
+                        s.input.mode == RegionMode::Polygon && s.input.polygon.size() >= 3;
+                    if (polyMode) {
+                        if (selectedPointIndex_ >= 0 &&
+                            static_cast<size_t>(selectedPointIndex_) < s.input.polygon.size()) {
+                            Point2f& pt =
+                                s.input.polygon[static_cast<size_t>(selectedPointIndex_)];
+                            pt.x = std::clamp(pt.x + du, -4.0f, 5.0f);
+                            pt.y = std::clamp(pt.y + dv, -4.0f, 5.0f);
+                        } else {
+                            for (Point2f& pt : s.input.polygon) {
+                                pt.x = std::clamp(pt.x + du, -4.0f, 5.0f);
+                                pt.y = std::clamp(pt.y + dv, -4.0f, 5.0f);
+                            }
+                        }
+                    } else {
+                        if (selectedPointIndex_ >= 0 && selectedPointIndex_ < 8) {
+                            const auto handles = inputRectHandles(s.input);
+                            const Point2f target{
+                                handles[static_cast<size_t>(selectedPointIndex_)].x + du,
+                                handles[static_cast<size_t>(selectedPointIndex_)].y + dv};
+                            s.input.region = resizeRotatedUvRect(
+                                s.input.region, s.input.rotationDeg, selectedPointIndex_, target,
+                                false);
+                        } else {
+                            s.input.region.x = std::clamp(s.input.region.x + du, -4.0f, 5.0f);
+                            s.input.region.y = std::clamp(s.input.region.y + dv, -4.0f, 5.0f);
+                        }
+                    }
+                    changed = true;
+                    break;
+                }
+            }
+        } else if (mode_ == Mode::Output) {
+            float outW = 1920.0f, outH = 1080.0f;
+            for (const ScreenDef& sc : project_->displays) {
+                if (sc.id == screenId_) {
+                    outW = static_cast<float>(std::max(1, sc.width));
+                    outH = static_cast<float>(std::max(1, sc.height));
+                    break;
+                }
+            }
+            const float odu = dxPx / outW;
+            const float odv = dyPx / outH;
+            for (SliceDef& s : project_->slices) {
+                if (s.id != sliceId_) continue;
+                if (selectedPointIndex_ >= 0 && selectedPointIndex_ < 4) {
+                    const size_t idx = static_cast<size_t>(selectedPointIndex_);
+                    const Point2f cur = forwardOut(s.output, s.output.perspective[idx].x,
+                                                   s.output.perspective[idx].y);
+                    s.output.perspective[idx] = inverseOut(s.output, cur.x + odu, cur.y + odv);
+                } else {
+                    s.output.x += odu;
+                    s.output.y += odv;
+                }
+                changed = true;
+                break;
+            }
+        }
+
+        if (changed) {
+            update();
+            if (onChanged) onChanged();
+            if (onSelectionDetailChanged) onSelectionDetailChanged();
+            event->accept();
+            return;
+        }
+        QWidget::keyPressEvent(event);
+    }
 
 private:
     QRectF fittedRect() const {
@@ -856,6 +2244,380 @@ private:
         }
         return QRectF(avail.left() + (avail.width() - w) * 0.5,
                       avail.top() + (avail.height() - h) * 0.5, w, h);
+    }
+
+    // --- Output overview workspace ---------------------------------------
+    // All Screens live as aspect-correct shapes inside one shared normalized
+    // [0..1] workspace laid out as a simple grid. Each Screen's own UV space is
+    // its shape rect, so slice/perspective math stays screen-local.
+    struct OutputShape {
+        uint64_t screenId = 0;
+        bool enabled = true;
+        QRectF norm; // workspace-normalized rect [0..1]
+        QRectF rect; // current widget rect (after zoom/pan)
+    };
+    struct OutputGridMetrics {
+        int count = 0;
+        int cols = 1;
+        int rows = 1;
+        double worldW = 1.0;
+        double worldH = 1.0;
+    };
+    OutputGridMetrics outputGridMetrics() const {
+        OutputGridMetrics m;
+        if (!project_) return m;
+        m.count = static_cast<int>(project_->displays.size());
+        if (m.count <= 0) return m;
+        constexpr double kCellW = 16.0;
+        constexpr double kCellH = 9.0;
+        constexpr double kGapX = 2.0;
+        constexpr double kGapY = 2.0;
+        constexpr double kMargin = 2.0;
+        // Pick the column count that maximizes the smallest on-screen shape dimension
+        // for the current canvas aspect (e.g. two screens stack vertically in a near-square
+        // canvas but sit side by side in a wide one).
+        const double availW = std::max(1.0, static_cast<double>(width()) - 16.0);
+        const double availH = std::max(1.0, static_cast<double>(height()) - 16.0);
+        int bestCols = 1;
+        double bestScore = -1.0;
+        for (int c = 1; c <= m.count; ++c) {
+            const int r = (m.count + c - 1) / c;
+            const double wW = kMargin * 2.0 + c * kCellW + (c - 1) * kGapX;
+            const double wH = kMargin * 2.0 + r * kCellH + (r - 1) * kGapY;
+            const double scale = std::min(availW / wW, availH / wH);
+            const double score = std::min(kCellW * scale, kCellH * scale);
+            if (score > bestScore + 1e-6) {
+                bestScore = score;
+                bestCols = c;
+            }
+        }
+        m.cols = bestCols;
+        m.rows = (m.count + m.cols - 1) / m.cols;
+        m.worldW = kMargin * 2.0 + m.cols * kCellW + (m.cols - 1) * kGapX;
+        m.worldH = kMargin * 2.0 + m.rows * kCellH + (m.rows - 1) * kGapY;
+        return m;
+    }
+    double outputWorkspaceAspect() const {
+        const OutputGridMetrics m = outputGridMetrics();
+        return m.worldW / std::max(1.0, m.worldH);
+    }
+    QRectF outputFittedRect() const {
+        const double aspect = outputWorkspaceAspect();
+        const QRectF avail = QRectF(rect()).adjusted(8, 8, -8, -8);
+        double w = avail.width();
+        double h = w / aspect;
+        if (h > avail.height()) {
+            h = avail.height();
+            w = h * aspect;
+        }
+        return QRectF(avail.left() + (avail.width() - w) * 0.5,
+                      avail.top() + (avail.height() - h) * 0.5, w, h);
+    }
+    std::vector<OutputShape> outputLayouts() const {
+        std::vector<OutputShape> out;
+        if (!project_) return out;
+        const OutputGridMetrics gm = outputGridMetrics();
+        if (gm.count <= 0) return out;
+        constexpr double kCellW = 16.0;
+        constexpr double kCellH = 9.0;
+        constexpr double kGapX = 2.0;
+        constexpr double kGapY = 2.0;
+        constexpr double kMargin = 2.0;
+        const QRectF area = stageArea();
+        int idx = 0;
+        for (const ScreenDef& sc : project_->displays) {
+            const int col = idx % gm.cols;
+            const int row = idx / gm.cols;
+            const double cellX = kMargin + col * (kCellW + kGapX);
+            const double cellY = kMargin + row * (kCellH + kGapY);
+            const int sw = std::clamp(sc.width, d::kMinCanvasSize, d::kMaxScreenDim);
+            const int sh = std::clamp(sc.height, d::kMinCanvasSize, d::kMaxScreenDim);
+            const double screenAspect = static_cast<double>(sw) / std::max(1, sh);
+            double fw = kCellW;
+            double fh = fw / screenAspect;
+            if (fh > kCellH) {
+                fh = kCellH;
+                fw = fh * screenAspect;
+            }
+            const double fx = cellX + (kCellW - fw) * 0.5;
+            const double fy = cellY + (kCellH - fh) * 0.5;
+            OutputShape shape;
+            shape.screenId = sc.id;
+            shape.enabled = sc.enabled;
+            shape.norm = QRectF(fx / gm.worldW, fy / gm.worldH, fw / gm.worldW,
+                                fh / gm.worldH);
+            const QPointF tl =
+                uvToWidget({static_cast<float>(shape.norm.left()),
+                            static_cast<float>(shape.norm.top())},
+                           area);
+            const QPointF br =
+                uvToWidget({static_cast<float>(shape.norm.right()),
+                            static_cast<float>(shape.norm.bottom())},
+                           area);
+            shape.rect = QRectF(tl, br).normalized();
+            out.push_back(shape);
+            ++idx;
+        }
+        return out;
+    }
+    const ScreenDef* findOutputScreen(uint64_t id) const {
+        if (!project_) return nullptr;
+        for (const ScreenDef& s : project_->displays)
+            if (s.id == id) return &s;
+        return nullptr;
+    }
+    uint64_t outputScreenAt(const QPointF& pos) const {
+        const std::vector<OutputShape> shapes = outputLayouts();
+        for (auto it = shapes.rbegin(); it != shapes.rend(); ++it)
+            if (it->rect.contains(pos)) return it->screenId;
+        return 0;
+    }
+    /// Zoom/pan so one screen shape fills most of the canvas (right-click action).
+    void zoomToOutputScreen(uint64_t screenId) {
+        if (!project_ || screenId == 0) return;
+        const QRectF base = baseStageArea();
+        QRectF sb;
+        for (const OutputShape& sh : outputLayouts()) {
+            if (sh.screenId != screenId) continue;
+            const QPointF tl =
+                uvToWidget({static_cast<float>(sh.norm.left()),
+                            static_cast<float>(sh.norm.top())},
+                           base);
+            const QPointF br =
+                uvToWidget({static_cast<float>(sh.norm.right()),
+                            static_cast<float>(sh.norm.bottom())},
+                           base);
+            sb = QRectF(tl, br).normalized();
+            break;
+        }
+        if (sb.width() <= 1.0 || sb.height() <= 1.0) return;
+        const QRectF target = rect().adjusted(28, 28, -28, -28);
+        const double z = std::clamp(std::min(target.width() / sb.width(),
+                                             target.height() / sb.height()),
+                                    kMinViewZoom, kMaxViewZoom);
+        const QPointF baseCenter = base.center();
+        const QPointF shapeCenter = sb.center();
+        viewZoom_ = z;
+        viewPan_ = target.center() - baseCenter - (shapeCenter - baseCenter) * z;
+        update();
+    }
+    void showAllOutputScreens() { resetView(); }
+
+    // --- Output warp-mesh node handles ------------------------------------
+    // Widget-space position of every warp node for one slice inside its screen shape rect.
+    // Single source of truth shared by painting, hit-testing and dragging.
+    std::vector<QPointF> outputMeshNodePositions(const SliceDef& slice,
+                                                 const QRectF& shapeRect) const {
+        std::vector<QPointF> pts;
+        const WarpMesh& mesh = slice.output.mesh;
+        if (shapeRect.width() <= 0.0 || shapeRect.height() <= 0.0) return pts;
+        if (mesh.cols < 2 || mesh.rows < 2) return pts;
+        if (mesh.offsets.size() !=
+            static_cast<size_t>(mesh.cols) * static_cast<size_t>(mesh.rows))
+            return pts;
+        const auto H = computeHomographyForQuad(slice.output.perspective);
+        pts.resize(static_cast<size_t>(mesh.cols) * static_cast<size_t>(mesh.rows));
+        for (int r = 0; r < mesh.rows; ++r) {
+            for (int c = 0; c < mesh.cols; ++c) {
+                const float u = static_cast<float>(c) / static_cast<float>(mesh.cols - 1);
+                const float v = static_cast<float>(r) / static_cast<float>(mesh.rows - 1);
+                const Point2f off = evaluateWarpOffset(mesh, u, v);
+                const float cu = std::clamp(u + off.x, 0.0f, 1.0f);
+                const float cv = std::clamp(v + off.y, 0.0f, 1.0f);
+                const Point2f local = applyHomography3x3(H, cu, cv);
+                const Point2f out = forwardOut(slice.output, local.x, local.y);
+                pts[static_cast<size_t>(r) * mesh.cols + c] = uvToWidget(out, shapeRect);
+            }
+        }
+        return pts;
+    }
+    struct MeshNodeHit {
+        uint64_t sliceId = 0;
+        int node = -1;
+        QPointF pos;
+    };
+    /// Nearest draggable mesh node across all screen shapes. Only linear control grids are
+    /// direct-draggable: Bezier control points do not lie on the evaluated surface, so their
+    /// handles would not track the cursor 1:1.
+    MeshNodeHit outputMeshNodeAt(const QPointF& pos, double radius = 8.0) const {
+        MeshNodeHit best;
+        double bestDist = radius;
+        if (!project_) return best;
+        const std::vector<OutputShape> shapes = outputLayouts();
+        for (const SliceDef& s : project_->slices) {
+            if (!s.enabled || s.output.mesh.bezier) continue;
+            QRectF sr;
+            for (const OutputShape& sh : shapes)
+                if (sh.screenId == s.screenId) {
+                    sr = sh.rect;
+                    break;
+                }
+            if (sr.width() <= 0.0) continue;
+            const std::vector<QPointF> nodes = outputMeshNodePositions(s, sr);
+            for (int i = 0; i < static_cast<int>(nodes.size()); ++i) {
+                const double d = QLineF(nodes[static_cast<size_t>(i)], pos).length();
+                if (d < bestDist) {
+                    bestDist = d;
+                    best = MeshNodeHit{s.id, i, nodes[static_cast<size_t>(i)]};
+                }
+            }
+        }
+        return best;
+    }
+
+    /// Base Stage [0..1]x[0..1] rectangle in widget coordinates before user zoom/pan.
+    /// In Mode::Input this automatically zooms out when a native Display or Slice extends
+    /// beyond the Stage canvas so Displays larger than Stage remain fully visible and
+    /// draggable.
+    QRectF baseStageArea() const {
+        if (mode_ == Mode::Output) {
+            if (hasFrozenStageArea_) return frozenStageArea_;
+            return outputFittedRect();
+        }
+        if (mode_ != Mode::Input || !project_) return fittedRect();
+        if (hasFrozenStageArea_) return frozenStageArea_;
+        const StageDef* stage = activeStage(*project_);
+        if (!stage) return fittedRect();
+        float minU = 0.0f, minV = 0.0f, maxU = 1.0f, maxV = 1.0f;
+        auto include = [&](Point2f p) {
+            minU = std::min(minU, p.x);
+            minV = std::min(minV, p.y);
+            maxU = std::max(maxU, p.x);
+            maxV = std::max(maxV, p.y);
+        };
+        for (const ScreenDef& sc : project_->displays) {
+            if (!sc.enabled) continue;
+            for (const Point2f& c : screenStageCorners(sc, *stage)) include(c);
+        }
+        for (const SliceDef& s : project_->slices) {
+            if (!s.enabled) continue;
+            if (s.input.mode == RegionMode::Polygon && s.input.polygon.size() >= 3) {
+                for (const Point2f& p : s.input.polygon) include(p);
+            } else {
+                for (const Point2f& c : inputRectCorners(s.input)) include(c);
+            }
+        }
+        const bool outside =
+            minU < -0.001f || minV < -0.001f || maxU > 1.001f || maxV > 1.001f;
+        if (!outside) return fittedRect();
+        const float padU = (maxU - minU) * 0.05f;
+        const float padV = (maxV - minV) * 0.05f;
+        minU -= padU;
+        maxU += padU;
+        minV -= padV;
+        maxV += padV;
+        const float spanU = std::max(0.1f, maxU - minU);
+        const float spanV = std::max(0.1f, maxV - minV);
+        const float sw = static_cast<float>(std::max(1, stage->canvasWidth));
+        const float sh = static_cast<float>(std::max(1, stage->canvasHeight));
+        const float worldAspect = (spanU * sw) / std::max(1.0f, spanV * sh);
+        const QRectF avail = QRectF(rect()).adjusted(12, 12, -12, -12);
+        float w = static_cast<float>(avail.width());
+        float h = w / worldAspect;
+        if (h > avail.height()) {
+            h = static_cast<float>(avail.height());
+            w = h * worldAspect;
+        }
+        const QRectF world(avail.left() + (avail.width() - w) * 0.5,
+                           avail.top() + (avail.height() - h) * 0.5, w, h);
+        return QRectF(world.left() + (-minU / spanU) * world.width(),
+                      world.top() + (-minV / spanV) * world.height(),
+                      (1.0 / spanU) * world.width(),
+                      (1.0 / spanV) * world.height());
+    }
+    /// Returns the Stage [0..1]x[0..1] rectangle in widget coordinates after the user's
+    /// scroll-wheel zoom and middle-button pan. While a drag is active the area is frozen
+    /// so the dragged element tracks the pointer 1:1.
+    QRectF stageArea() const {
+        if (hasFrozenStageArea_) return frozenStageArea_;
+        const QRectF base = baseStageArea();
+        if (std::abs(viewZoom_ - 1.0) < 1e-6 && viewPan_.isNull()) return base;
+        const QPointF c = base.center();
+        const double w = base.width() * viewZoom_;
+        const double h = base.height() * viewZoom_;
+        return QRectF(c.x() - w * 0.5 + viewPan_.x(), c.y() - h * 0.5 + viewPan_.y(), w,
+                      h);
+    }
+    void zoomAt(const QPointF& anchor, double targetZoom) {
+        const double newZoom = std::clamp(targetZoom, kMinViewZoom, kMaxViewZoom);
+        const QRectF oldArea = stageArea();
+        if (oldArea.width() <= 0.0 || oldArea.height() <= 0.0) return;
+        if (std::abs(newZoom - viewZoom_) < 1e-9) return;
+        const double u = (anchor.x() - oldArea.left()) / oldArea.width();
+        const double v = (anchor.y() - oldArea.top()) / oldArea.height();
+        const QRectF base = baseStageArea();
+        viewZoom_ = newZoom;
+        const QPointF c = base.center();
+        const double newW = base.width() * viewZoom_;
+        const double newH = base.height() * viewZoom_;
+        viewPan_.setX(anchor.x() - u * newW - (c.x() - newW * 0.5));
+        viewPan_.setY(anchor.y() - v * newH - (c.y() - newH * 0.5));
+        update();
+    }
+    static QPointF rectRotationKnobPoint(const QPointF& center, const QPointF& topMid) {
+        const QPointF v = topMid - center;
+        const double len = std::hypot(v.x(), v.y());
+        if (len < 1.0) return topMid + QPointF(0.0, -26.0);
+        return topMid + v * (26.0 / len);
+    }
+    static RectF resizeRotatedUvRect(const RectF& start, float rotDeg, int handle,
+                                     const Point2f& uv, bool keepAspect) {
+        const Point2f signs = layerHandleSigns()[static_cast<size_t>(std::clamp(handle, 0, 7))];
+        const float cx = start.x + start.w * 0.5f;
+        const float cy = start.y + start.h * 0.5f;
+        const float rad = rotDeg * kPi / 180.0f;
+        const float c = std::cos(rad), s = std::sin(rad);
+        const float dx = uv.x - cx, dy = uv.y - cy;
+        const float lx = dx * c + dy * s;
+        const float ly = -dx * s + dy * c;
+        const float minSpan = 0.005f;
+        float lx0 = -start.w * 0.5f, lx1 = start.w * 0.5f;
+        float ly0 = -start.h * 0.5f, ly1 = start.h * 0.5f;
+        const float px = std::clamp(lx, -8.0f, 8.0f);
+        const float py = std::clamp(ly, -8.0f, 8.0f);
+        if (signs.x < 0.0f) lx0 = std::min(px, lx1 - minSpan);
+        if (signs.x > 0.0f) lx1 = std::max(px, lx0 + minSpan);
+        if (signs.y < 0.0f) ly0 = std::min(py, ly1 - minSpan);
+        if (signs.y > 0.0f) ly1 = std::max(py, ly0 + minSpan);
+        if (keepAspect) {
+            const float aspect = std::max(0.001f, start.w / std::max(0.001f, start.h));
+            float nw = lx1 - lx0;
+            float nh = ly1 - ly0;
+            if (signs.x != 0.0f && signs.y != 0.0f) {
+                if (nw / nh > aspect)
+                    nh = nw / aspect;
+                else
+                    nw = nh * aspect;
+                if (signs.x < 0.0f)
+                    lx0 = lx1 - nw;
+                else
+                    lx1 = lx0 + nw;
+                if (signs.y < 0.0f)
+                    ly0 = ly1 - nh;
+                else
+                    ly1 = ly0 + nh;
+            } else if (signs.x != 0.0f) {
+                nh = std::max(minSpan, nw / aspect);
+                const float midY = (ly0 + ly1) * 0.5f;
+                ly0 = midY - nh * 0.5f;
+                ly1 = midY + nh * 0.5f;
+            } else if (signs.y != 0.0f) {
+                nw = std::max(minSpan, nh * aspect);
+                const float midX = (lx0 + lx1) * 0.5f;
+                lx0 = midX - nw * 0.5f;
+                lx1 = midX + nw * 0.5f;
+            }
+        }
+        const float lcx = (lx0 + lx1) * 0.5f;
+        const float lcy = (ly0 + ly1) * 0.5f;
+        const float ncx = cx + lcx * c - lcy * s;
+        const float ncy = cy + lcx * s + lcy * c;
+        RectF r;
+        r.w = lx1 - lx0;
+        r.h = ly1 - ly0;
+        r.x = ncx - r.w * 0.5f;
+        r.y = ncy - r.h * 0.5f;
+        return r;
     }
     QPointF uvToWidget(Point2f uv, const QRectF& area) const {
         return QPointF(area.left() + uv.x * area.width(), area.top() + uv.y * area.height());
@@ -888,6 +2650,17 @@ private:
         const float rx = ox * c - oy * sn;
         const float ry = ox * sn + oy * c;
         return uvToWidget({cx + rx / sw, cy + ry / sh}, area);
+    }
+    /// Rotation knob sits 26 px outside the rotated top edge midpoint (widget space).
+    QPointF layerRotationHandlePoint(const LayerDef& layer, const StageDef& stage,
+                                     const QRectF& area) const {
+        const QPointF top = layerHandlePoint(layer, stage, 4, area);
+        const QPointF center = uvToWidget({layer.dest.x + layer.dest.w * 0.5f,
+                                           layer.dest.y + layer.dest.h * 0.5f}, area);
+        const QPointF v = top - center;
+        const float len = std::hypot(static_cast<float>(v.x()), static_cast<float>(v.y()));
+        if (len < 1.0f) return top + QPointF(0.0, -26.0);
+        return top + v * (26.0 / static_cast<double>(len));
     }
     /// Inverse of the rendered layer transform: pointer UV -> layer local pixel offset
     /// from the layer center (rotation removed). Returns true when inside the source quad.
@@ -953,30 +2726,46 @@ private:
             float top = -startHalfH, bottom = startHalfH;
             CropDef crop = dragStartCrop_;
             if (sx < 0.0f) {
-                const float x = std::clamp(lxPx, -startHalfW, startHalfW - minSize);
-                const float frac = (x + startHalfW) / (2.0f * startHalfW);
+                const float maxFrac = std::max(
+                    0.0f, (d::kMaxCropDrag - dragStartCrop_.left) / visibleW0);
+                const float rawFrac =
+                    (std::clamp(lxPx, -startHalfW, startHalfW - minSize) + startHalfW) /
+                    (2.0f * startHalfW);
+                const float frac = std::clamp(rawFrac, 0.0f, maxFrac);
                 crop.left = std::clamp(dragStartCrop_.left + visibleW0 * frac, 0.0f,
                                        d::kMaxCropDrag);
-                left = x;
+                left = -startHalfW + 2.0f * startHalfW * frac;
             } else if (sx > 0.0f) {
-                const float x = std::clamp(lxPx, -startHalfW + minSize, startHalfW);
-                const float frac = (startHalfW - x) / (2.0f * startHalfW);
+                const float maxFrac = std::max(
+                    0.0f, (d::kMaxCropDrag - dragStartCrop_.right) / visibleW0);
+                const float rawFrac =
+                    (startHalfW - std::clamp(lxPx, -startHalfW + minSize, startHalfW)) /
+                    (2.0f * startHalfW);
+                const float frac = std::clamp(rawFrac, 0.0f, maxFrac);
                 crop.right = std::clamp(dragStartCrop_.right + visibleW0 * frac, 0.0f,
                                         d::kMaxCropDrag);
-                right = x;
+                right = startHalfW - 2.0f * startHalfW * frac;
             }
             if (sy < 0.0f) {
-                const float y = std::clamp(lyPx, -startHalfH, startHalfH - minSize);
-                const float frac = (y + startHalfH) / (2.0f * startHalfH);
+                const float maxFrac =
+                    std::max(0.0f, (d::kMaxCropDrag - dragStartCrop_.top) / visibleH0);
+                const float rawFrac =
+                    (std::clamp(lyPx, -startHalfH, startHalfH - minSize) + startHalfH) /
+                    (2.0f * startHalfH);
+                const float frac = std::clamp(rawFrac, 0.0f, maxFrac);
                 crop.top = std::clamp(dragStartCrop_.top + visibleH0 * frac, 0.0f,
                                       d::kMaxCropDrag);
-                top = y;
+                top = -startHalfH + 2.0f * startHalfH * frac;
             } else if (sy > 0.0f) {
-                const float y = std::clamp(lyPx, -startHalfH + minSize, startHalfH);
-                const float frac = (startHalfH - y) / (2.0f * startHalfH);
+                const float maxFrac =
+                    std::max(0.0f, (d::kMaxCropDrag - dragStartCrop_.bottom) / visibleH0);
+                const float rawFrac =
+                    (startHalfH - std::clamp(lyPx, -startHalfH + minSize, startHalfH)) /
+                    (2.0f * startHalfH);
+                const float frac = std::clamp(rawFrac, 0.0f, maxFrac);
                 crop.bottom = std::clamp(dragStartCrop_.bottom + visibleH0 * frac, 0.0f,
                                          d::kMaxCropDrag);
-                bottom = y;
+                bottom = startHalfH - 2.0f * startHalfH * frac;
             }
             const float newHalfW = std::max(0.5f, (right - left) * 0.5f);
             const float newHalfH = std::max(0.5f, (bottom - top) * 0.5f);
@@ -1019,19 +2808,19 @@ private:
                 const float fixedY = -sy * startHalfH;
                 const float px = clampAxis(lxPx, fixedX, sx);
                 const float py = clampAxis(lyPx, fixedY, sy);
-                const float w = std::max(0.5f, std::abs(px - fixedX));
-                const float h = std::max(0.5f, std::abs(py - fixedY));
+                const float w = std::max(minSize, std::abs(px - fixedX));
+                const float h = std::max(minSize, std::abs(py - fixedY));
                 float nw = w, nh = h;
                 if (nw / nh > aspect)
                     nh = nw / aspect;
                 else
                     nw = nh * aspect;
-                if (nw < 0.5f) {
-                    nw = 0.5f;
+                if (nw < minSize) {
+                    nw = minSize;
                     nh = nw / aspect;
                 }
-                if (nh < 0.5f) {
-                    nh = 0.5f;
+                if (nh < minSize) {
+                    nh = minSize;
                     nw = nh * aspect;
                 }
                 newHalfW = nw * 0.5f;
@@ -1043,17 +2832,17 @@ private:
             } else if (sx != 0.0f) {
                 const float fixedX = -sx * startHalfW;
                 const float px = clampAxis(lxPx, fixedX, sx);
-                const float nw = std::max(0.5f, std::abs(px - fixedX));
+                const float nw = std::max(minSize, std::abs(px - fixedX));
                 newHalfW = nw * 0.5f;
-                newHalfH = std::max(0.5f, newHalfW / aspect);
+                newHalfH = std::max(minSize * 0.5f, newHalfW / aspect);
                 offX = (px + fixedX) * 0.5f;
                 offY = 0.0f;
             } else if (sy != 0.0f) {
                 const float fixedY = -sy * startHalfH;
                 const float py = clampAxis(lyPx, fixedY, sy);
-                const float nh = std::max(0.5f, std::abs(py - fixedY));
+                const float nh = std::max(minSize, std::abs(py - fixedY));
                 newHalfH = nh * 0.5f;
-                newHalfW = std::max(0.5f, newHalfH * aspect);
+                newHalfW = std::max(minSize * 0.5f, newHalfH * aspect);
                 offX = 0.0f;
                 offY = (py + fixedY) * 0.5f;
             }
@@ -1072,6 +2861,8 @@ private:
     StageProject* project_ = nullptr;
     const Image* stage_ = nullptr;
     const Image* screen_ = nullptr;
+    /// Output overview CPU previews keyed by screen id (owned by StageEditorWidget).
+    const std::map<uint64_t, Image>* outputPreviews_ = nullptr;
     uint64_t screenId_ = 0;
     uint64_t sliceId_ = 0;
     uint64_t selectedLayerId_ = 0;
@@ -1087,14 +2878,40 @@ private:
     std::vector<Point2f> dragStartPolygon_;
     float dragStartOutX_ = 0.0f;
     float dragStartOutY_ = 0.0f;
+    float dragStartScreenX_ = 0.0f;
+    float dragStartScreenY_ = 0.0f;
+    float dragStartScreenScaleX_ = 1.0f;
+    float dragStartScreenScaleY_ = 1.0f;
     float dragStartRotation_ = 0.0f;
+    float dragStartAngle_ = 0.0f;
+    bool inputFocusScreen_ = true;
+    bool dragTargetDisplay_ = false;
+    int selectedPointIndex_ = -1;
+    int hoveredPointIndex_ = -1;
+    // Output warp-mesh node handle interaction (dragKind_ == 5).
+    int dragMeshNode_ = -1;
+    int hoverMeshNode_ = -1;
+    uint64_t hoverMeshSlice_ = 0;
+    int selectedMeshNode_ = -1;
+    bool hasFrozenStageArea_ = false;
+    QRectF frozenStageArea_;
+    static constexpr double kMinViewZoom = 0.1;
+    static constexpr double kMaxViewZoom = 16.0;
+    double viewZoom_ = 1.0;
+    QPointF viewPan_{0.0, 0.0};
+    bool panning_ = false;
+    QPointF panStartMouse_{0.0, 0.0};
+    QPointF panStartPan_{0.0, 0.0};
+    std::vector<std::pair<uint64_t, QRectF>> displayTagRects_;
     std::shared_ptr<StageGpuRenderer> gpu_;
     StageGpuDisplay gpuDisplay_;
     std::string gpuKey_;
     StageGpuView gpuView_ = StageGpuView::Stage;
     std::atomic<uint64_t> gpuScreenId_{0};
+    std::atomic<float> gpuDpr_{1.0f};
     unsigned long long gpuWinId_ = 0;
     uint64_t overlayVersion_ = 0;
+    QImage overlayBuffer_;
     int aspectW_ = 16;
     int aspectH_ = 9;
 };
@@ -1129,7 +2946,8 @@ StageEditorWidget::StageEditorWidget(QWidget* parent) : QWidget(parent) {
             if (stageCanvas_) stageCanvas_->setGpuBackend(gpu_, "stage", StageGpuView::Stage);
             if (inputCanvas_) inputCanvas_->setGpuBackend(gpu_, "input", StageGpuView::Stage);
             if (outputCanvas_)
-                outputCanvas_->setGpuBackend(gpu_, "output", StageGpuView::ScreenPreview);
+                outputCanvas_->setGpuBackend(gpu_, "output-overview",
+                                             StageGpuView::ScreenOverview);
         } else {
             if (infoLabel_)
                 infoLabel_->setText(QStringLiteral("GPU pipeline unavailable: %1")
@@ -1281,7 +3099,7 @@ QWidget* StageEditorWidget::buildStageTab() {
     stageCombo_->setInsertPolicy(QComboBox::NoInsert);
     stageCombo_->setMinimumWidth(170);
     stageCombo_->setToolTip(QStringLiteral(
-        "Switch Stage (seperti Scene OBS). Edit nama untuk rename Stage aktif."));
+        "Switch Stage (Scene). Edit nama untuk rename Stage aktif."));
     auto* addStage = new QPushButton(QStringLiteral("Add Stage"), page);
     auto* dupStage = new QPushButton(QStringLiteral("Duplicate Stage"), page);
     auto* delStage = new QPushButton(QStringLiteral("Delete Stage"), page);
@@ -1298,12 +3116,16 @@ QWidget* StageEditorWidget::buildStageTab() {
     aspectCombo_ = new QComboBox(page);
     aspectCombo_->setEditable(true);
     aspectCombo_->setInsertPolicy(QComboBox::NoInsert);
+    // "Auto" unlocks the W/H ratio so the user can type a fully manual resolution. It stays
+    // the first row in the dropdown; the preset rows below keep the locked-ratio workflow.
+    aspectCombo_->addItem(QStringLiteral("Auto"), 0.0);
     for (const auto& [label, ratio] : aspectPresets()) {
         aspectCombo_->addItem(QString::fromLatin1(label), ratio);
     }
     aspectCombo_->setToolTip(QStringLiteral(
-        "Aspect ratio Stage (mis. 16:9 atau 1.777). Ubah Width atau Height saja; "
-        "dimensi lainnya terisi otomatis sesuai aspect ratio."));
+        "Aspect ratio Stage. Pilih preset (16:9, 4:3, ...) atau ketik rasio (mis. 1.777 atau "
+        "16:9) untuk mengunci rasio: mengubah W atau H akan mengisi dimensi lainnya. Pilih Auto "
+        "agar W dan H bebas - keduanya resolusi manual dan aspect mengikuti W x H."));
     aspectCombo_->setMinimumWidth(82);
     const StageDef* initialStage = activeStage(project_);
     const int initialW = initialStage ? initialStage->canvasWidth : d::kCanvasWidth;
@@ -1314,12 +3136,14 @@ QWidget* StageEditorWidget::buildStageTab() {
     canvasWidthSpin_->setRange(d::kMinCanvasSize, d::kMaxCanvasSize);
     canvasWidthSpin_->setKeyboardTracking(false);
     canvasWidthSpin_->setValue(initialW);
-    canvasWidthSpin_->setToolTip(QStringLiteral("Stage width — height mengikuti aspect ratio"));
+    canvasWidthSpin_->setToolTip(QStringLiteral(
+        "Stage width. Saat aspect terkunci, height menyesuaikan; pada mode Auto keduanya bebas."));
     canvasHeightSpin_ = new QSpinBox(page);
     canvasHeightSpin_->setRange(d::kMinCanvasSize, d::kMaxCanvasSize);
     canvasHeightSpin_->setKeyboardTracking(false);
     canvasHeightSpin_->setValue(initialH);
-    canvasHeightSpin_->setToolTip(QStringLiteral("Stage height — width mengikuti aspect ratio"));
+    canvasHeightSpin_->setToolTip(QStringLiteral(
+        "Stage height. Saat aspect terkunci, width menyesuaikan; pada mode Auto keduanya bebas."));
     row->addWidget(new QLabel(QStringLiteral("Aspect:"), page));
     row->addWidget(aspectCombo_);
     row->addWidget(new QLabel(QStringLiteral("W"), page));
@@ -1366,13 +3190,14 @@ QWidget* StageEditorWidget::buildStageTab() {
         refreshStageList();
         refreshLayerProperties();
         refreshSummary();
+        if (stageCanvas_) stageCanvas_->update();
+        pushGpuScene();
     };
     leftPanel->addWidget(stageList_, 1);
     // OBS-style source controls: Add Source at the bottom-left under the layer list.
     auto* addSourceButton = new QPushButton(QStringLiteral("+ Add Source"), page);
     addSourceButton->setToolTip(QStringLiteral(
-        "Seperti OBS: pilih jenis source (Rona, Spout, NDI, Media, Web) lalu tambahkan "
-        "ke Stage aktif."));
+        "Pilih jenis source (Rona, Spout, NDI, Media, Web) lalu tambahkan ke Stage aktif."));
     auto* addInstance = new QPushButton(QStringLiteral("Add Instance"), page);
     auto* deleteLayer = new QPushButton(QStringLiteral("Delete Layer"), page);
     auto* leftButtonsRow1 = new QHBoxLayout();
@@ -1387,7 +3212,7 @@ QWidget* StageEditorWidget::buildStageTab() {
     stageCanvas_->setProject(&project_);
     body->addWidget(stageCanvas_, 1);
 
-    auto* layerProps = new QGroupBox(QStringLiteral("Stage Layer — Transform (OBS)"), page);
+    auto* layerProps = new QGroupBox(QStringLiteral("Stage Layer - Transform"), page);
     layerProps->setMinimumWidth(250);
     layerProps->setMaximumWidth(310);
     auto* form = new QFormLayout(layerProps);
@@ -1464,42 +3289,114 @@ QWidget* StageEditorWidget::buildStageTab() {
     connect(dupStage, &QPushButton::clicked, this, [this] { onDuplicateStage(); });
     connect(delStage, &QPushButton::clicked, this, [this] { onDeleteStage(); });
 
-    connect(canvasWidthSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
-        StageDef* stage = activeStagePtr();
-        if (!stage) return;
-        const int width = std::clamp(v, d::kMinCanvasSize, d::kMaxCanvasSize);
-        stage->canvasWidth = width;
-        if (updatingCanvasSize_) return;
-        updatingCanvasSize_ = true;
-        const int height = std::clamp(
-            static_cast<int>(std::lround(static_cast<double>(width) / canvasAspect_)),
-            d::kMinCanvasSize, d::kMaxCanvasSize);
-        stage->canvasHeight = height;
-        setSilently(canvasHeightSpin_, height);
-        updatingCanvasSize_ = false;
-    });
-    connect(canvasHeightSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
-        StageDef* stage = activeStagePtr();
-        if (!stage) return;
-        const int height = std::clamp(v, d::kMinCanvasSize, d::kMaxCanvasSize);
-        stage->canvasHeight = height;
-        if (updatingCanvasSize_) return;
-        updatingCanvasSize_ = true;
-        const int width = std::clamp(
-            static_cast<int>(std::lround(static_cast<double>(height) * canvasAspect_)),
-            d::kMinCanvasSize, d::kMaxCanvasSize);
-        stage->canvasWidth = width;
-        setSilently(canvasWidthSpin_, width);
-        updatingCanvasSize_ = false;
-    });
-    auto applyAspectFromCombo = [this]() {
-        double ratio = 0.0;
-        if (!parseAspectText(aspectCombo_->currentText(), ratio)) {
-            aspectCombo_->setEditText(aspectLabel(canvasAspect_));
+    auto captureDisplayStageRects = [this](const StageDef& st) {
+        std::map<uint64_t, std::pair<RectF, float>> out;
+        for (const ScreenDef& sc : project_.displays)
+            out[sc.id] = {screenStageRect(sc, st), sc.stageRotationDeg};
+        return out;
+    };
+    auto applyDisplayStageRectsAfterResize =
+        [this](const std::map<uint64_t, std::pair<RectF, float>>& prev) {
+            for (const auto& [id, entry] : prev)
+                syncScreenSlicesToStageTransform(project_, id, entry.first, entry.second);
+        };
+
+    connect(canvasWidthSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this, captureDisplayStageRects, applyDisplayStageRectsAfterResize](int v) {
+                StageDef* stage = activeStagePtr();
+                if (!stage) return;
+                const auto prev = captureDisplayStageRects(*stage);
+                const int width = std::clamp(v, d::kMinCanvasSize, d::kMaxCanvasSize);
+                stage->canvasWidth = width;
+                if (!updatingCanvasSize_) {
+                    updatingCanvasSize_ = true;
+                    if (canvasRatioLocked_) {
+                        const int height = std::clamp(
+                            static_cast<int>(
+                                std::lround(static_cast<double>(width) / canvasAspect_)),
+                            d::kMinCanvasSize, d::kMaxCanvasSize);
+                        stage->canvasHeight = height;
+                        setSilently(canvasHeightSpin_, height);
+                    } else {
+                        // Auto: leave Height untouched and derive the ratio from W x H.
+                        canvasAspect_ = static_cast<double>(stage->canvasWidth) /
+                                        static_cast<double>(std::max(1, stage->canvasHeight));
+                    }
+                    updatingCanvasSize_ = false;
+                }
+                applyDisplayStageRectsAfterResize(prev);
+                if (stageCanvas_) stageCanvas_->setAspect(stage->canvasWidth, stage->canvasHeight);
+                if (inputCanvas_) {
+                    inputCanvas_->setAspect(stage->canvasWidth, stage->canvasHeight);
+                    inputCanvas_->update();
+                }
+                refreshLayerProperties();
+                refreshProperties();
+                pushGpuScene();
+            });
+    connect(canvasHeightSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this, captureDisplayStageRects, applyDisplayStageRectsAfterResize](int v) {
+                StageDef* stage = activeStagePtr();
+                if (!stage) return;
+                const auto prev = captureDisplayStageRects(*stage);
+                const int height = std::clamp(v, d::kMinCanvasSize, d::kMaxCanvasSize);
+                stage->canvasHeight = height;
+                if (!updatingCanvasSize_) {
+                    updatingCanvasSize_ = true;
+                    if (canvasRatioLocked_) {
+                        const int width = std::clamp(
+                            static_cast<int>(
+                                std::lround(static_cast<double>(height) * canvasAspect_)),
+                            d::kMinCanvasSize, d::kMaxCanvasSize);
+                        stage->canvasWidth = width;
+                        setSilently(canvasWidthSpin_, width);
+                    } else {
+                        // Auto: leave Width untouched and derive the ratio from W x H.
+                        canvasAspect_ = static_cast<double>(stage->canvasWidth) /
+                                        static_cast<double>(std::max(1, stage->canvasHeight));
+                    }
+                    updatingCanvasSize_ = false;
+                }
+                applyDisplayStageRectsAfterResize(prev);
+                if (stageCanvas_) stageCanvas_->setAspect(stage->canvasWidth, stage->canvasHeight);
+                if (inputCanvas_) {
+                    inputCanvas_->setAspect(stage->canvasWidth, stage->canvasHeight);
+                    inputCanvas_->update();
+                }
+                refreshLayerProperties();
+                refreshProperties();
+                pushGpuScene();
+            });
+    auto applyAspectFromCombo = [this, captureDisplayStageRects,
+                                 applyDisplayStageRectsAfterResize]() {
+        const QString typed = aspectCombo_->currentText().trimmed();
+        if (typed.compare(QStringLiteral("Auto"), Qt::CaseInsensitive) == 0) {
+            // Auto = free manual resolution: W and H are independent, and the aspect ratio is
+            // derived from whatever the user types. No dimension is resized when entering Auto.
+            canvasRatioLocked_ = false;
+            if (const StageDef* current = activeStagePtr()) {
+                canvasAspect_ = static_cast<double>(current->canvasWidth) /
+                                static_cast<double>(std::max(1, current->canvasHeight));
+            }
+            aspectCombo_->setEditText(QStringLiteral("Auto"));
+            if (canvasWidthSpin_)
+                canvasWidthSpin_->setToolTip(QStringLiteral(
+                    "Stage width (Auto): bebas, Height tidak diubah. Aspect mengikuti W x H."));
+            if (canvasHeightSpin_)
+                canvasHeightSpin_->setToolTip(QStringLiteral(
+                    "Stage height (Auto): bebas, Width tidak diubah. Aspect mengikuti W x H."));
             return;
         }
+        double ratio = 0.0;
+        if (!parseAspectText(typed, ratio)) {
+            aspectCombo_->setEditText(canvasRatioLocked_ ? aspectLabel(canvasAspect_)
+                                                         : QStringLiteral("Auto"));
+            return;
+        }
+        canvasRatioLocked_ = true;
         canvasAspect_ = ratio;
         if (StageDef* stage = activeStagePtr()) {
+            const auto prev = captureDisplayStageRects(*stage);
             updatingCanvasSize_ = true;
             const int height = std::clamp(stage->canvasHeight, d::kMinCanvasSize, d::kMaxCanvasSize);
             const int width = std::clamp(
@@ -1509,7 +3406,22 @@ QWidget* StageEditorWidget::buildStageTab() {
             setSilently(canvasWidthSpin_, width);
             setSilently(canvasHeightSpin_, height);
             updatingCanvasSize_ = false;
+            applyDisplayStageRectsAfterResize(prev);
+            if (stageCanvas_) stageCanvas_->setAspect(stage->canvasWidth, stage->canvasHeight);
+            if (inputCanvas_) {
+                inputCanvas_->setAspect(stage->canvasWidth, stage->canvasHeight);
+                inputCanvas_->update();
+            }
+            refreshLayerProperties();
+            refreshProperties();
+            pushGpuScene();
         }
+        if (canvasWidthSpin_)
+            canvasWidthSpin_->setToolTip(QStringLiteral(
+                "Stage width - Height mengikuti aspect ratio. Pilih Auto untuk W/H bebas."));
+        if (canvasHeightSpin_)
+            canvasHeightSpin_->setToolTip(QStringLiteral(
+                "Stage height - Width mengikuti aspect ratio. Pilih Auto untuk W/H bebas."));
         aspectCombo_->setEditText(aspectLabel(canvasAspect_));
     };
     connect(aspectCombo_, QOverload<int>::of(&QComboBox::activated), this,
@@ -1580,6 +3492,7 @@ QWidget* StageEditorWidget::buildStageTab() {
                 layer->crop = CropDef{};
             refreshLayerProperties();
             if (stageCanvas_) stageCanvas_->update();
+            pushGpuScene();
         } else if (chosen == bringFrontAction || chosen == forwardAction ||
                    chosen == backwardAction || chosen == backAction) {
             StageDef* stage = activeStagePtr();
@@ -1613,6 +3526,7 @@ QWidget* StageEditorWidget::buildStageTab() {
                 refreshLayerProperties();
                 refreshSummary();
                 if (stageCanvas_) stageCanvas_->update();
+                pushGpuScene();
             }
         } else if (chosen == renameAction) {
             LayerDef* layer = selectedLayer();
@@ -1666,6 +3580,7 @@ QWidget* StageEditorWidget::buildStageTab() {
             refreshStageList();
             refreshLayerProperties();
             refreshSummary();
+            pushGpuScene();
         } else if (chosen == duplicateLayer) {
             StageDef* stage = activeStagePtr();
             LayerDef* layer = selectedLayer();
@@ -1684,7 +3599,11 @@ QWidget* StageEditorWidget::buildStageTab() {
             refreshStageList();
             refreshLayerProperties();
             refreshSummary();
-            if (stageCanvas_) stageCanvas_->setSelectedLayer(selectedLayerId_);
+            if (stageCanvas_) {
+                stageCanvas_->setSelectedLayer(selectedLayerId_);
+                stageCanvas_->update();
+            }
+            pushGpuScene();
         } else if (chosen == deleteLayer) {
             onDeleteLayer();
         }
@@ -1695,58 +3614,73 @@ QWidget* StageEditorWidget::buildStageTab() {
         pushGpuScene();
     };
 
-    auto bindLayerSpin = [this](QDoubleSpinBox* spin, std::function<void(LayerDef&, float)> apply) {
+    auto syncStageLayerEdit = [this]() {
+        if (stageCanvas_) {
+            stageCanvas_->setSelectedLayer(selectedLayerId_);
+            stageCanvas_->update();
+        }
+        pushGpuScene();
+    };
+    auto bindLayerSpin = [this, syncStageLayerEdit](
+                             QDoubleSpinBox* spin, std::function<void(LayerDef&, float)> apply) {
         connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                [this, apply](double v) {
+                [this, apply, syncStageLayerEdit](double v) {
                     if (LayerDef* layer = selectedLayer()) {
                         apply(*layer, static_cast<float>(v));
-                        if (stageCanvas_) {
-                            stageCanvas_->setSelectedLayer(selectedLayerId_);
-                        }
+                        syncStageLayerEdit();
                     }
                 });
     };
-    connect(layerX_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
-        StageDef* stage = activeStagePtr();
-        LayerDef* layer = selectedLayer();
-        if (stage && layer)
-            layer->dest.x = static_cast<float>(v) / std::max(1, stage->canvasWidth);
-    });
-    connect(layerY_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
-        StageDef* stage = activeStagePtr();
-        LayerDef* layer = selectedLayer();
-        if (stage && layer)
-            layer->dest.y = static_cast<float>(v) / std::max(1, stage->canvasHeight);
-    });
-    connect(layerW_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
-        StageDef* stage = activeStagePtr();
-        LayerDef* layer = selectedLayer();
-        if (stage && layer)
-            layer->dest.w = std::max(0.005f, static_cast<float>(v) /
-                                                std::max(1, stage->canvasWidth));
-    });
-    connect(layerH_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
-        StageDef* stage = activeStagePtr();
-        LayerDef* layer = selectedLayer();
-        if (stage && layer)
-            layer->dest.h = std::max(0.005f, static_cast<float>(v) /
-                                                std::max(1, stage->canvasHeight));
-    });
+    connect(layerX_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+            [this, syncStageLayerEdit](double v) {
+                StageDef* stage = activeStagePtr();
+                LayerDef* layer = selectedLayer();
+                if (stage && layer) {
+                    layer->dest.x = static_cast<float>(v) / std::max(1, stage->canvasWidth);
+                    syncStageLayerEdit();
+                }
+            });
+    connect(layerY_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+            [this, syncStageLayerEdit](double v) {
+                StageDef* stage = activeStagePtr();
+                LayerDef* layer = selectedLayer();
+                if (stage && layer) {
+                    layer->dest.y = static_cast<float>(v) / std::max(1, stage->canvasHeight);
+                    syncStageLayerEdit();
+                }
+            });
+    connect(layerW_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+            [this, syncStageLayerEdit](double v) {
+                StageDef* stage = activeStagePtr();
+                LayerDef* layer = selectedLayer();
+                if (stage && layer) {
+                    layer->dest.w = std::max(
+                        0.005f, static_cast<float>(v) / std::max(1, stage->canvasWidth));
+                    syncStageLayerEdit();
+                }
+            });
+    connect(layerH_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+            [this, syncStageLayerEdit](double v) {
+                StageDef* stage = activeStagePtr();
+                LayerDef* layer = selectedLayer();
+                if (stage && layer) {
+                    layer->dest.h = std::max(
+                        0.005f, static_cast<float>(v) / std::max(1, stage->canvasHeight));
+                    syncStageLayerEdit();
+                }
+            });
     bindLayerSpin(layerOpacity_, [](LayerDef& l, float v) { l.opacity = std::clamp(v, 0.0f, 1.0f); });
     bindLayerSpin(layerRotation_, [](LayerDef& l, float v) { l.rotationDeg = v; });
-    auto bindCropSpin = [this](QDoubleSpinBox* spin, float CropDef::*field,
-                               float CropDef::*other) {
+    auto bindCropSpin = [this, syncStageLayerEdit](
+                            QDoubleSpinBox* spin, float CropDef::*field, float CropDef::*other) {
         connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                [this, field, other](double v) {
+                [this, field, other, syncStageLayerEdit](double v) {
                     if (LayerDef* layer = selectedLayer()) {
                         const float maxValue =
                             std::max(0.0f, d::kMaxCrop - layer->crop.*other);
                         layer->crop.*field =
                             std::clamp(static_cast<float>(v) / 100.0f, 0.0f, maxValue);
-                        if (stageCanvas_) {
-                            stageCanvas_->setSelectedLayer(selectedLayerId_);
-                            stageCanvas_->update();
-                        }
+                        syncStageLayerEdit();
                     }
                 });
     };
@@ -1754,55 +3688,62 @@ QWidget* StageEditorWidget::buildStageTab() {
     bindCropSpin(layerCropR_, &CropDef::right, &CropDef::left);
     bindCropSpin(layerCropT_, &CropDef::top, &CropDef::bottom);
     bindCropSpin(layerCropB_, &CropDef::bottom, &CropDef::top);
-    connect(fitButton, &QPushButton::clicked, this, [this] {
+    connect(fitButton, &QPushButton::clicked, this, [this, syncStageLayerEdit] {
         StageDef* stage = activeStagePtr();
         LayerDef* layer = selectedLayer();
         if (!stage || !layer) return;
         fitLayerToStage(*layer, *stage, runtime_);
         refreshLayerProperties();
-        if (stageCanvas_) stageCanvas_->update();
+        syncStageLayerEdit();
     });
-    connect(stretchButton, &QPushButton::clicked, this, [this] {
+    connect(stretchButton, &QPushButton::clicked, this, [this, syncStageLayerEdit] {
         if (LayerDef* layer = selectedLayer()) {
             stretchLayerToStage(*layer);
             refreshLayerProperties();
-            if (stageCanvas_) stageCanvas_->update();
+            syncStageLayerEdit();
         }
     });
-    connect(centerButton, &QPushButton::clicked, this, [this] {
+    connect(centerButton, &QPushButton::clicked, this, [this, syncStageLayerEdit] {
         if (LayerDef* layer = selectedLayer()) {
             centerLayerInStage(*layer);
             refreshLayerProperties();
-            if (stageCanvas_) stageCanvas_->update();
+            syncStageLayerEdit();
         }
     });
-    connect(rotateButton, &QPushButton::clicked, this, [this] {
+    connect(rotateButton, &QPushButton::clicked, this, [this, syncStageLayerEdit] {
         if (LayerDef* layer = selectedLayer()) {
             layer->rotationDeg = std::fmod(layer->rotationDeg + 90.0f, 360.0f);
             refreshLayerProperties();
-            if (stageCanvas_) stageCanvas_->update();
+            syncStageLayerEdit();
         }
     });
-    connect(flipHButton, &QPushButton::clicked, this, [this] {
+    connect(flipHButton, &QPushButton::clicked, this, [this, syncStageLayerEdit] {
         if (LayerDef* layer = selectedLayer()) {
             layer->flipH = !layer->flipH;
             refreshLayerProperties();
-            if (stageCanvas_) stageCanvas_->update();
+            syncStageLayerEdit();
         }
     });
-    connect(resetCropButton, &QPushButton::clicked, this, [this] {
+    connect(resetCropButton, &QPushButton::clicked, this, [this, syncStageLayerEdit] {
         if (LayerDef* layer = selectedLayer()) {
             layer->crop = CropDef{};
             refreshLayerProperties();
-            if (stageCanvas_) stageCanvas_->update();
+            syncStageLayerEdit();
         }
     });
-    connect(layerBlend_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
-        if (LayerDef* layer = selectedLayer())
-            layer->blend = static_cast<BlendMode>(layerBlend_->currentData().toInt());
-    });
-    connect(layerVisible_, &QCheckBox::toggled, this, [this](bool on) {
-        if (LayerDef* layer = selectedLayer()) layer->visible = on;
+    connect(layerBlend_, QOverload<int>::of(&QComboBox::activated), this,
+            [this, syncStageLayerEdit](int) {
+                if (LayerDef* layer = selectedLayer()) {
+                    layer->blend = static_cast<BlendMode>(layerBlend_->currentData().toInt());
+                    syncStageLayerEdit();
+                }
+            });
+    connect(layerVisible_, &QCheckBox::toggled, this, [this, syncStageLayerEdit](bool on) {
+        if (LayerDef* layer = selectedLayer()) {
+            layer->visible = on;
+            refreshStageList();
+            syncStageLayerEdit();
+        }
     });
     connect(deleteLayer, &QPushButton::clicked, this, [this] { onDeleteLayer(); });
     return page;
@@ -1832,22 +3773,107 @@ QWidget* StageEditorWidget::buildInputTab() {
     inputCanvas_ = new StageCanvasWidget(StageCanvasWidget::Mode::Input, page);
     inputCanvas_->setProject(&project_);
     inputCanvas_->setCalibration(project_.showCalibration);
+    inputCanvas_->setInputFocusScreen(inputFocusScreen_);
     layout->addWidget(inputCanvas_, 1);
 
-    auto* props = new QGroupBox(QStringLiteral("Input Selection (from Stage)"), page);
-    props->setMinimumWidth(260);
-    props->setMaximumWidth(320);
+    auto* rightScroll = new QScrollArea(page);
+    rightScroll->setWidgetResizable(true);
+    rightScroll->setMinimumWidth(285);
+    rightScroll->setMaximumWidth(345);
+    auto* rightHost = new QWidget(rightScroll);
+    auto* rightCol = new QVBoxLayout(rightHost);
+    rightCol->setContentsMargins(4, 4, 4, 4);
+    rightCol->setSpacing(6);
+
+    // Edge Blending suggestion banner (visible whenever 2+ Displays overlap on Stage).
+    inOverlapBox_ = new QGroupBox(QStringLiteral("Edge Blending Suggestion"), rightHost);
+    auto* overlapLayout = new QVBoxLayout(inOverlapBox_);
+    overlapLayout->setContentsMargins(8, 8, 8, 8);
+    overlapLayout->setSpacing(6);
+    inOverlapLabel_ = new QLabel(inOverlapBox_);
+    inOverlapLabel_->setWordWrap(true);
+    inApplyOverlapBlendBtn_ =
+        new QPushButton(QStringLiteral("Aktifkan Auto Edge Blend"), inOverlapBox_);
+    overlapLayout->addWidget(inOverlapLabel_);
+    overlapLayout->addWidget(inApplyOverlapBlendBtn_);
+    inOverlapBox_->setVisible(false);
+    rightCol->addWidget(inOverlapBox_);
+
+    inputInspectorStack_ = new QStackedWidget(rightHost);
+
+    // Page 0: Selected Display (Input) — native resolution & Stage transform
+    auto* displayGroup = new QGroupBox(QStringLiteral("Display Terpilih (Input)"), rightHost);
+    auto* dispForm = new QFormLayout(displayGroup);
+    inDisplayTitleLabel_ = new QLabel(QStringLiteral("No display selected"), displayGroup);
+    inDisplayTitleLabel_->setWordWrap(true);
+    dispForm->addRow(inDisplayTitleLabel_);
+    inDisplayName_ = new QLineEdit(displayGroup);
+    dispForm->addRow(QStringLiteral("Nama Display"), inDisplayName_);
+    inDisplayEnabled_ = new QCheckBox(QStringLiteral("Enabled"), displayGroup);
+    dispForm->addRow(inDisplayEnabled_);
+    inDisplayDeviceLabel_ = new QLabel(displayGroup);
+    inDisplayDeviceLabel_->setWordWrap(true);
+    dispForm->addRow(QStringLiteral("Output Patch"), inDisplayDeviceLabel_);
+    inDisplayNativeW_ = new QSpinBox(displayGroup);
+    inDisplayNativeW_->setRange(d::kMinCanvasSize, d::kMaxScreenDim);
+    inDisplayNativeW_->setSuffix(QStringLiteral(" px"));
+    inDisplayNativeH_ = new QSpinBox(displayGroup);
+    inDisplayNativeH_->setRange(d::kMinCanvasSize, d::kMaxScreenDim);
+    inDisplayNativeH_->setSuffix(QStringLiteral(" px"));
+    dispForm->addRow(QStringLiteral("Native Width"), inDisplayNativeW_);
+    dispForm->addRow(QStringLiteral("Native Height"), inDisplayNativeH_);
+    inDisplayVsStageLabel_ = new QLabel(displayGroup);
+    inDisplayVsStageLabel_->setWordWrap(true);
+    dispForm->addRow(QStringLiteral("Vs Stage"), inDisplayVsStageLabel_);
+    inDisplayStageX_ = makeSpin(displayGroup, d::kPositionMinPx, d::kPositionMaxPx, 1.0, 1);
+    inDisplayStageY_ = makeSpin(displayGroup, d::kPositionMinPx, d::kPositionMaxPx, 1.0, 1);
+    inDisplayStageW_ = makeSpin(displayGroup, d::kSizeMinPx, d::kSizeMaxPx, 1.0, 1);
+    inDisplayStageH_ = makeSpin(displayGroup, d::kSizeMinPx, d::kSizeMaxPx, 1.0, 1);
+    inDisplayScaleX_ = makeSpin(displayGroup, d::kMinScale, d::kMaxScale, 0.05, 3);
+    inDisplayScaleY_ = makeSpin(displayGroup, d::kMinScale, d::kMaxScale, 0.05, 3);
+    inDisplayRotation_ = makeSpin(displayGroup, -360.0, 360.0, 1.0, 1);
+    dispForm->addRow(QStringLiteral("Stage X (px)"), inDisplayStageX_);
+    dispForm->addRow(QStringLiteral("Stage Y (px)"), inDisplayStageY_);
+    dispForm->addRow(QStringLiteral("Stage W (px)"), inDisplayStageW_);
+    dispForm->addRow(QStringLiteral("Stage H (px)"), inDisplayStageH_);
+    dispForm->addRow(QStringLiteral("Scale X"), inDisplayScaleX_);
+    dispForm->addRow(QStringLiteral("Scale Y"), inDisplayScaleY_);
+    dispForm->addRow(QStringLiteral("Rotation (°)"), inDisplayRotation_);
+    auto* dispBtnRow1 = new QHBoxLayout();
+    auto* dispNativeBtn = new QPushButton(QStringLiteral("Native 1:1"), displayGroup);
+    auto* dispFitStageBtn = new QPushButton(QStringLiteral("Fit Stage"), displayGroup);
+    auto* dispCenterBtn = new QPushButton(QStringLiteral("Center"), displayGroup);
+    dispBtnRow1->addWidget(dispNativeBtn);
+    dispBtnRow1->addWidget(dispFitStageBtn);
+    dispBtnRow1->addWidget(dispCenterBtn);
+    dispForm->addRow(dispBtnRow1);
+    auto* dispBtnRow2 = new QHBoxLayout();
+    auto* dispSyncSliceBtn = new QPushButton(QStringLiteral("Sync Slice"), displayGroup);
+    auto* dispEditSliceBtn = new QPushButton(QStringLiteral("Edit Slice"), displayGroup);
+    dispBtnRow2->addWidget(dispSyncSliceBtn);
+    dispBtnRow2->addWidget(dispEditSliceBtn);
+    dispForm->addRow(dispBtnRow2);
+    inDisplaySlicesLabel_ = new QLabel(displayGroup);
+    inDisplaySlicesLabel_->setWordWrap(true);
+    dispForm->addRow(inDisplaySlicesLabel_);
+    inputInspectorStack_->addWidget(displayGroup);
+
+    // Page 1: Selected Slice (Input Selection from Stage)
+    auto* props = new QGroupBox(QStringLiteral("Input Selection (Slice)"), rightHost);
     auto* form = new QFormLayout(props);
     inputSliceLabel_ = new QLabel(QStringLiteral("No slice selected"), props);
     form->addRow(inputSliceLabel_);
+    inSelectedPointLabel_ = new QLabel(props);
+    inSelectedPointLabel_->setWordWrap(true);
+    form->addRow(inSelectedPointLabel_);
     inMode_ = new QComboBox(props);
     inMode_->addItem(QStringLiteral("Rect"), static_cast<int>(RegionMode::Rect));
     inMode_->addItem(QStringLiteral("Polygon"), static_cast<int>(RegionMode::Polygon));
     form->addRow(QStringLiteral("Region Mode"), inMode_);
-    inX_ = makeSpin(props, -2.0, 3.0, 0.01);
-    inY_ = makeSpin(props, -2.0, 3.0, 0.01);
-    inW_ = makeSpin(props, 0.01, 4.0, 0.01);
-    inH_ = makeSpin(props, 0.01, 4.0, 0.01);
+    inX_ = makeSpin(props, -4.0, 5.0, 0.01);
+    inY_ = makeSpin(props, -4.0, 5.0, 0.01);
+    inW_ = makeSpin(props, 0.005, 8.0, 0.01);
+    inH_ = makeSpin(props, 0.005, 8.0, 0.01);
     inRotation_ = makeSpin(props, -360.0, 360.0, 1.0, 1);
     form->addRow(QStringLiteral("Stage X"), inX_);
     form->addRow(QStringLiteral("Stage Y"), inY_);
@@ -1876,9 +3902,16 @@ QWidget* StageEditorWidget::buildInputTab() {
     form->addRow(inMaskBezier_, inMaskInvert_);
     auto* applyMask = new QPushButton(QStringLiteral("Apply Input Mask"), props);
     form->addRow(applyMask);
+    auto* resetToDisplay = new QPushButton(QStringLiteral("Match Slice ke Display"), props);
+    form->addRow(resetToDisplay);
     auto* resetRegion = new QPushButton(QStringLiteral("Reset Region (Full Stage)"), props);
     form->addRow(resetRegion);
-    layout->addWidget(props);
+    inputInspectorStack_->addWidget(props);
+
+    rightCol->addWidget(inputInspectorStack_);
+    rightCol->addStretch(1);
+    rightScroll->setWidget(rightHost);
+    layout->addWidget(rightScroll);
 
     connect(inputList_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (!item) return;
@@ -1893,10 +3926,157 @@ QWidget* StageEditorWidget::buildInputTab() {
     connect(inputList_, &QWidget::customContextMenuRequested, this,
             [this](const QPoint& pos) { showScreenPatchMenu(inputList_, pos); });
     inputCanvas_->onSelectSlice = [this](uint64_t id) { selectSlice(id); };
+    inputCanvas_->onSelectScreen = [this](uint64_t id) { selectScreen(id); };
+    inputCanvas_->onSelectionDetailChanged = [this] { refreshProperties(); };
     inputCanvas_->onChanged = [this] {
         refreshProperties();
         pushGpuScene();
     };
+
+    connect(inApplyOverlapBlendBtn_, &QPushButton::clicked, this, [this] {
+        if (applyRecommendedEdgeBlend(project_, 0)) {
+            refreshProperties();
+            if (inputCanvas_) inputCanvas_->update();
+            updateOutputCanvases();
+            pushGpuScene();
+        }
+    });
+
+    auto syncInputDisplayEdit = [this](bool refreshLists = false) {
+        if (refreshLists) refreshSliceLists();
+        refreshProperties();
+        if (inputCanvas_) inputCanvas_->update();
+        updateOutputCanvases();
+        pushGpuScene();
+    };
+    connect(inDisplayName_, &QLineEdit::editingFinished, this, [this, syncInputDisplayEdit] {
+        ScreenDef* sc = selectedScreen();
+        if (!sc) return;
+        const QString name = inDisplayName_->text().trimmed();
+        if (!name.isEmpty() && name.toStdString() != sc->name) {
+            const bool sameOutput = sc->outputName == sc->name;
+            sc->name = name.toStdString();
+            if (sameOutput && sc->outputType != ScreenOutputType::Display)
+                sc->outputName = sc->name;
+            syncInputDisplayEdit(true);
+        }
+    });
+    connect(inDisplayEnabled_, &QCheckBox::toggled, this, [this, syncInputDisplayEdit](bool on) {
+        if (ScreenDef* sc = selectedScreen()) {
+            sc->enabled = on;
+            syncInputDisplayEdit(true);
+        }
+    });
+    connect(inDisplayNativeW_, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this, syncInputDisplayEdit](int v) {
+                ScreenDef* sc = selectedScreen();
+                const StageDef* st = activeStage(project_);
+                if (!sc || !st) return;
+                const RectF prev = screenStageRect(*sc, *st);
+                sc->width = std::clamp(v, d::kMinCanvasSize, d::kMaxScreenDim);
+                syncScreenSlicesToStageTransform(project_, sc->id, prev, sc->stageRotationDeg);
+                syncInputDisplayEdit(true);
+            });
+    connect(inDisplayNativeH_, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this, syncInputDisplayEdit](int v) {
+                ScreenDef* sc = selectedScreen();
+                const StageDef* st = activeStage(project_);
+                if (!sc || !st) return;
+                const RectF prev = screenStageRect(*sc, *st);
+                sc->height = std::clamp(v, d::kMinCanvasSize, d::kMaxScreenDim);
+                syncScreenSlicesToStageTransform(project_, sc->id, prev, sc->stageRotationDeg);
+                syncInputDisplayEdit(true);
+            });
+    auto bindDisplayTransform =
+        [this, syncInputDisplayEdit](QDoubleSpinBox* spin,
+                                     std::function<void(ScreenDef&, float)> fn) {
+            connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                    [this, fn, syncInputDisplayEdit](double v) {
+                        ScreenDef* sc = selectedScreen();
+                        const StageDef* st = activeStage(project_);
+                        if (!sc || !st) return;
+                        const RectF prev = screenStageRect(*sc, *st);
+                        const float prevRot = sc->stageRotationDeg;
+                        fn(*sc, static_cast<float>(v));
+                        syncScreenSlicesToStageTransform(project_, sc->id, prev, prevRot);
+                        syncInputDisplayEdit(false);
+                    });
+        };
+    bindDisplayTransform(inDisplayStageX_, [](ScreenDef& sc, float v) { sc.stageX = v; });
+    bindDisplayTransform(inDisplayStageY_, [](ScreenDef& sc, float v) { sc.stageY = v; });
+    bindDisplayTransform(inDisplayStageW_, [](ScreenDef& sc, float v) {
+        sc.stageScaleX = std::clamp(v / static_cast<float>(std::max(1, sc.width)),
+                                    d::kMinScale, d::kMaxScale);
+    });
+    bindDisplayTransform(inDisplayStageH_, [](ScreenDef& sc, float v) {
+        sc.stageScaleY = std::clamp(v / static_cast<float>(std::max(1, sc.height)),
+                                    d::kMinScale, d::kMaxScale);
+    });
+    bindDisplayTransform(inDisplayScaleX_, [](ScreenDef& sc, float v) {
+        sc.stageScaleX = std::clamp(v, d::kMinScale, d::kMaxScale);
+    });
+    bindDisplayTransform(inDisplayScaleY_, [](ScreenDef& sc, float v) {
+        sc.stageScaleY = std::clamp(v, d::kMinScale, d::kMaxScale);
+    });
+    bindDisplayTransform(inDisplayRotation_,
+                         [](ScreenDef& sc, float v) { sc.stageRotationDeg = v; });
+
+    connect(dispNativeBtn, &QPushButton::clicked, this, [this, syncInputDisplayEdit] {
+        ScreenDef* sc = selectedScreen();
+        const StageDef* st = activeStage(project_);
+        if (!sc || !st) return;
+        const RectF prev = screenStageRect(*sc, *st);
+        const float prevRot = sc->stageRotationDeg;
+        sc->stageScaleX = 1.0f;
+        sc->stageScaleY = 1.0f;
+        sc->stageRotationDeg = 0.0f;
+        syncScreenSlicesToStageTransform(project_, sc->id, prev, prevRot);
+        syncInputDisplayEdit(false);
+    });
+    connect(dispFitStageBtn, &QPushButton::clicked, this, [this, syncInputDisplayEdit] {
+        ScreenDef* sc = selectedScreen();
+        const StageDef* st = activeStage(project_);
+        if (!sc || !st) return;
+        const RectF prev = screenStageRect(*sc, *st);
+        const float prevRot = sc->stageRotationDeg;
+        const float sx = static_cast<float>(st->canvasWidth) / std::max(1, sc->width);
+        const float sy = static_cast<float>(st->canvasHeight) / std::max(1, sc->height);
+        const float s = std::clamp(std::min(sx, sy), d::kMinScale, d::kMaxScale);
+        sc->stageScaleX = s;
+        sc->stageScaleY = s;
+        sc->stageRotationDeg = 0.0f;
+        sc->stageX = (st->canvasWidth - sc->width * s) * 0.5f;
+        sc->stageY = (st->canvasHeight - sc->height * s) * 0.5f;
+        syncScreenSlicesToStageTransform(project_, sc->id, prev, prevRot);
+        syncInputDisplayEdit(false);
+    });
+    connect(dispCenterBtn, &QPushButton::clicked, this, [this, syncInputDisplayEdit] {
+        ScreenDef* sc = selectedScreen();
+        const StageDef* st = activeStage(project_);
+        if (!sc || !st) return;
+        const RectF prev = screenStageRect(*sc, *st);
+        sc->stageX = (st->canvasWidth - sc->width * sc->stageScaleX) * 0.5f;
+        sc->stageY = (st->canvasHeight - sc->height * sc->stageScaleY) * 0.5f;
+        syncScreenSlicesToStageTransform(project_, sc->id, prev, sc->stageRotationDeg);
+        syncInputDisplayEdit(false);
+    });
+    connect(dispSyncSliceBtn, &QPushButton::clicked, this, [this, syncInputDisplayEdit] {
+        if (ScreenDef* sc = selectedScreen()) {
+            matchScreenSlicesToDisplay(project_, sc->id);
+            syncInputDisplayEdit(true);
+        }
+    });
+    connect(dispEditSliceBtn, &QPushButton::clicked, this, [this] {
+        ScreenDef* sc = selectedScreen();
+        if (!sc) return;
+        for (const SliceDef& s : project_.slices) {
+            if (s.screenId == sc->id) {
+                selectSlice(s.id);
+                return;
+            }
+        }
+        onAddSlice();
+    });
 
     auto bindInputSpin = [this](QDoubleSpinBox* spin, std::function<void(InputSelection&, float)> apply) {
         connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
@@ -1904,6 +4084,7 @@ QWidget* StageEditorWidget::buildInputTab() {
                     if (SliceDef* s = selectedSlice()) {
                         apply(s->input, static_cast<float>(v));
                         if (inputCanvas_) inputCanvas_->update();
+                        pushGpuScene();
                     }
                 });
     };
@@ -1914,8 +4095,10 @@ QWidget* StageEditorWidget::buildInputTab() {
         if (mode == RegionMode::Polygon && s->input.polygon.size() < 3)
             s->input.polygon = polygonFromRegion(s->input.region);
         s->input.mode = mode;
+        if (inputCanvas_) inputCanvas_->setSelectedPointIndex(-1);
         refreshProperties();
         if (inputCanvas_) inputCanvas_->update();
+        pushGpuScene();
     });
     connect(inUseStageLayer_, &QCheckBox::toggled, this, [this](bool on) {
         SliceDef* s = selectedSlice();
@@ -1928,6 +4111,7 @@ QWidget* StageEditorWidget::buildInputTab() {
         }
         refreshProperties();
         if (inputCanvas_) inputCanvas_->update();
+        pushGpuScene();
     });
     connect(inStageLayer_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
         SliceDef* s = selectedSlice();
@@ -1935,19 +4119,24 @@ QWidget* StageEditorWidget::buildInputTab() {
         s->input.stageLayerId = inStageLayer_->currentData().toULongLong();
         refreshProperties();
         if (inputCanvas_) inputCanvas_->update();
+        pushGpuScene();
     });
     bindInputSpin(inX_, [](InputSelection& in, float v) { in.region.x = v; });
     bindInputSpin(inY_, [](InputSelection& in, float v) { in.region.y = v; });
-    bindInputSpin(inW_, [](InputSelection& in, float v) { in.region.w = std::max(0.01f, v); });
-    bindInputSpin(inH_, [](InputSelection& in, float v) { in.region.h = std::max(0.01f, v); });
+    bindInputSpin(inW_, [](InputSelection& in, float v) { in.region.w = std::max(0.005f, v); });
+    bindInputSpin(inH_, [](InputSelection& in, float v) { in.region.h = std::max(0.005f, v); });
     bindInputSpin(inRotation_, [](InputSelection& in, float v) { in.rotationDeg = v; });
     connect(inBypass_, &QCheckBox::toggled, this, [this](bool on) {
         if (SliceDef* s = selectedSlice()) s->input.bypass = on;
+        refreshProperties();
         refreshSummary();
+        pushGpuScene();
     });
     connect(inSolo_, &QCheckBox::toggled, this, [this](bool on) {
         if (SliceDef* s = selectedSlice()) s->input.solo = on;
+        refreshProperties();
         refreshSummary();
+        pushGpuScene();
     });
     connect(addScreenBtn, &QPushButton::clicked, this, [this] { onAddScreen(); });
     connect(addSliceBtn, &QPushButton::clicked, this, [this] { onAddSlice(); });
@@ -1964,6 +4153,25 @@ QWidget* StageEditorWidget::buildInputTab() {
             s->input.mask.invert = inMaskInvert_->isChecked();
         }
         refreshProperties();
+        pushGpuScene();
+    });
+    connect(resetToDisplay, &QPushButton::clicked, this, [this] {
+        SliceDef* s = selectedSlice();
+        const StageDef* st = activeStage(project_);
+        if (!s || !st) return;
+        for (const ScreenDef& sc : project_.displays) {
+            if (sc.id != s->screenId) continue;
+            s->input.region = screenStageRect(sc, *st);
+            s->input.rotationDeg = sc.stageRotationDeg;
+            if (s->input.mode == RegionMode::Polygon) {
+                const auto c = screenStageCorners(sc, *st);
+                s->input.polygon.assign(c.begin(), c.end());
+            }
+            break;
+        }
+        refreshProperties();
+        if (inputCanvas_) inputCanvas_->update();
+        pushGpuScene();
     });
     connect(resetRegion, &QPushButton::clicked, this, [this] {
         SliceDef* s = selectedSlice();
@@ -1973,6 +4181,8 @@ QWidget* StageEditorWidget::buildInputTab() {
         s->input.polygon.clear();
         s->input.rotationDeg = 0.0f;
         refreshProperties();
+        if (inputCanvas_) inputCanvas_->update();
+        pushGpuScene();
     });
     return page;
 }
@@ -1992,10 +4202,32 @@ QWidget* StageEditorWidget::buildOutputTab() {
     left->addWidget(openOutput);
     layout->addLayout(left);
 
-    outputCanvas_ = new StageCanvasWidget(StageCanvasWidget::Mode::Output, page);
+    auto* center = new QVBoxLayout();
+    center->setContentsMargins(0, 0, 0, 0);
+    center->setSpacing(4);
+    auto* outputHint = new QLabel(
+        QStringLiteral("Scroll: zoom  •  Middle drag: pan  •  Klik kanan pada screen: "
+                       "Zoom to Selected Screen / Show All (Zoom Out)"),
+        page);
+    outputHint->setWordWrap(true);
+    center->addWidget(outputHint);
+    // Satu canvas/panel bersama: semua Screen tampil sebagai shape di dalamnya.
+    auto* outputPanel = new QFrame(page);
+    outputPanel->setFrameShape(QFrame::StyledPanel);
+    auto* outputPanelLayout = new QVBoxLayout(outputPanel);
+    outputPanelLayout->setContentsMargins(2, 2, 2, 2);
+    outputCanvas_ = new StageCanvasWidget(StageCanvasWidget::Mode::Output, outputPanel);
     outputCanvas_->setProject(&project_);
     outputCanvas_->setCalibration(project_.showCalibration);
-    layout->addWidget(outputCanvas_, 1);
+    outputCanvas_->onSelectSlice = [this](uint64_t id) { selectSlice(id); };
+    outputCanvas_->onSelectScreen = [this](uint64_t id) { selectScreen(id); };
+    outputCanvas_->onChanged = [this] {
+        refreshProperties();
+        pushGpuScene();
+    };
+    outputPanelLayout->addWidget(outputCanvas_);
+    center->addWidget(outputPanel, 1);
+    layout->addLayout(center, 1);
 
     auto* scroll = new QScrollArea(page);
     scroll->setWidgetResizable(true);
@@ -2119,6 +4351,12 @@ QWidget* StageEditorWidget::buildOutputTab() {
         "Grid warp cubic Bezier (4/7/10... node) atau Catmull-Rom; port dari openVJ PointMode."));
     sliceForm->addRow(QStringLiteral("Mesh Cols"), meshCols_);
     sliceForm->addRow(QStringLiteral("Mesh Rows"), meshRows_);
+    auto* meshSubdivide = new QPushButton(QStringLiteral("Subdivide Mesh"), sliceGroup);
+    meshSubdivide->setToolTip(QStringLiteral(
+        "Subdivide grid warp Output: sisipkan satu titik tengah di setiap sel (jumlah node per "
+        "sumbu menjadi 2x-1) sambil mempertahankan offset warp yang sudah ada. Klik berulang "
+        "untuk mesh yang lebih rapat (maks. 32 node/sumbu)."));
+    sliceForm->addRow(meshSubdivide);
     sliceForm->addRow(meshBezier_);
     auto* meshReset = new QPushButton(QStringLiteral("Apply/Reset Mesh"), sliceGroup);
     sliceForm->addRow(meshReset);
@@ -2158,11 +4396,6 @@ QWidget* StageEditorWidget::buildOutputTab() {
         if (index >= 0)
             selectScreen(screenCombo_->itemData(index).toULongLong());
     });
-    outputCanvas_->onSelectSlice = [this](uint64_t id) { selectSlice(id); };
-    outputCanvas_->onChanged = [this] {
-        refreshProperties();
-        pushGpuScene();
-    };
     connect(openOutput, &QPushButton::clicked, this, [this] { onOpenOutput(); });
 
     auto bindScreenSpin = [this](QDoubleSpinBox* spin, std::function<void(ScreenAdjustments&, float)> apply) {
@@ -2176,7 +4409,7 @@ QWidget* StageEditorWidget::buildOutputTab() {
                 [this, apply](double v) {
                     if (SliceDef* s = selectedSlice()) {
                         apply(s->output, static_cast<float>(v));
-                        if (outputCanvas_) outputCanvas_->update();
+                        updateOutputCanvases();
                     }
                 });
     };
@@ -2191,25 +4424,52 @@ QWidget* StageEditorWidget::buildOutputTab() {
             s->outputName = screenOutputName_->text().trimmed().toStdString();
     });
     connect(screenWidth_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
-        if (ScreenDef* s = selectedScreen()) s->width = std::max(16, v);
+        ScreenDef* s = selectedScreen();
+        const StageDef* st = activeStage(project_);
+        if (!s || !st) return;
+        const RectF prev = screenStageRect(*s, *st);
+        s->width = std::max(16, v);
+        syncScreenSlicesToStageTransform(project_, s->id, prev, s->stageRotationDeg);
+        refreshSliceLists();
+        refreshProperties();
+        if (inputCanvas_) inputCanvas_->update();
+        updateOutputCanvases();
+        pushGpuScene();
     });
     connect(screenHeight_, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
-        if (ScreenDef* s = selectedScreen()) s->height = std::max(16, v);
+        ScreenDef* s = selectedScreen();
+        const StageDef* st = activeStage(project_);
+        if (!s || !st) return;
+        const RectF prev = screenStageRect(*s, *st);
+        s->height = std::max(16, v);
+        syncScreenSlicesToStageTransform(project_, s->id, prev, s->stageRotationDeg);
+        refreshSliceLists();
+        refreshProperties();
+        if (inputCanvas_) inputCanvas_->update();
+        updateOutputCanvases();
+        pushGpuScene();
     });
     connect(screenEnabled_, &QCheckBox::toggled, this, [this](bool on) {
-        if (ScreenDef* s = selectedScreen()) s->enabled = on;
+        if (ScreenDef* s = selectedScreen()) {
+            s->enabled = on;
+            refreshSliceLists();
+            refreshProperties();
+            if (inputCanvas_) inputCanvas_->update();
+            updateOutputCanvases();
+            pushGpuScene();
+        }
     });
     connect(screenTestMode_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
         if (ScreenDef* s = selectedScreen()) {
             screenDiagnostics_[s->id].mode =
                 static_cast<TestPatternMode>(screenTestMode_->currentData().toInt());
-            if (outputCanvas_) outputCanvas_->update();
+            updateOutputCanvases();
         }
     });
     connect(renderInfoCheck_, &QCheckBox::toggled, this, [this](bool on) {
         if (ScreenDef* s = selectedScreen()) {
             screenDiagnostics_[s->id].renderInfo = on;
-            if (outputCanvas_) outputCanvas_->update();
+            updateOutputCanvases();
         }
     });
     bindScreenSpin(screenOpacity_, [](ScreenAdjustments& a, float v) { a.opacity = v; });
@@ -2255,13 +4515,13 @@ QWidget* StageEditorWidget::buildOutputTab() {
         if (SliceDef* s = selectedSlice()) {
             s->output.blend.autoOverlap = on;
             refreshProperties();
-            if (outputCanvas_) outputCanvas_->update();
+            updateOutputCanvases();
         }
     });
     connect(meshBezier_, &QCheckBox::toggled, this, [this](bool on) {
         if (SliceDef* s = selectedSlice()) {
             s->output.mesh.bezier = on;
-            if (outputCanvas_) outputCanvas_->update();
+            updateOutputCanvases();
         }
     });
     connect(meshReset, &QPushButton::clicked, this, [this] {
@@ -2277,6 +4537,26 @@ QWidget* StageEditorWidget::buildOutputTab() {
             s->output.mesh = WarpMesh{};
         }
         refreshProperties();
+    });
+    connect(meshSubdivide, &QPushButton::clicked, this, [this] {
+        SliceDef* s = selectedSlice();
+        if (!s) {
+            setInfoText(QStringLiteral("Pilih slice Output terlebih dahulu untuk subdivide mesh."));
+            return;
+        }
+        if (subdivideWarpMesh(s->output.mesh, 32)) {
+            refreshProperties();
+            updateOutputCanvases();
+            pushGpuScene();
+            syncGpuOverlays();
+            setInfoText(QStringLiteral(
+                "Mesh Output disubdivide menjadi %1 x %2 node (offset warp dipertahankan).")
+                            .arg(s->output.mesh.cols)
+                            .arg(s->output.mesh.rows));
+        } else {
+            setInfoText(QStringLiteral(
+                "Subdivide Mesh: grid sudah pada batas 32 node per sumbu."));
+        }
     });
     connect(perspReset, &QPushButton::clicked, this, [this] {
         SliceDef* s = selectedSlice();
@@ -2320,12 +4600,11 @@ void StageEditorWidget::setProject(StageProject project) {
     project_ = std::move(project);
     gpuSourceCache_.clear();
     gpuRonaBase_.reset();
-    gpuRonaBaseSeq_ = 0;
+    gpuRonaBaseRevision_ = 0;
     gpuOverlayFingerprint_ = 0;
     gpuSceneHash_ = 0;
     gpuSceneKnown_ = false;
     stagePreview_ = Image{};
-    screenPreview_ = Image{};
     stageRaster_ = Image{};
     selectedScreenId_ = project_.displays.empty() ? 0 : project_.displays.front().id;
     selectedSliceId_ = 0;
@@ -2334,6 +4613,7 @@ void StageEditorWidget::setProject(StageProject project) {
             selectedSliceId_ = s.id;
             break;
         }
+    inputFocusScreen_ = true;
     selectedLayerId_ = 0;
     if (const StageDef* stage = activeStage(project_)) {
         if (!stage->layers.empty()) selectedLayerId_ = stage->layers.front().id;
@@ -2343,15 +4623,26 @@ void StageEditorWidget::setProject(StageProject project) {
                         static_cast<double>(std::max(1, stage->canvasHeight));
         if (aspectCombo_) {
             const QSignalBlocker block(aspectCombo_);
-            aspectCombo_->setEditText(aspectLabel(canvasAspect_));
+            aspectCombo_->setEditText(canvasRatioLocked_ ? aspectLabel(canvasAspect_)
+                                                         : QStringLiteral("Auto"));
         }
     }
     if (stageCanvas_) {
         stageCanvas_->setProject(&project_);
         stageCanvas_->setSelectedLayer(selectedLayerId_);
     }
-    if (inputCanvas_) inputCanvas_->setProject(&project_);
-    if (outputCanvas_) outputCanvas_->setProject(&project_);
+    if (inputCanvas_) {
+        inputCanvas_->setProject(&project_);
+        inputCanvas_->setInputFocusScreen(inputFocusScreen_);
+        inputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
+    }
+    screenPreviews_.clear();
+    if (outputCanvas_) {
+        outputCanvas_->setOutputPreviews(nullptr);
+        outputCanvas_->setImages(nullptr, nullptr);
+        outputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
+        outputCanvas_->update();
+    }
     if (calibrationCheck_) setCheckedSilently(calibrationCheck_, project_.showCalibration);
     if (ronaDefaultCheck_) setCheckedSilently(ronaDefaultCheck_, project_.useRonaDefault);
     if (testCardCheck_) setCheckedSilently(testCardCheck_, project_.useTestCard);
@@ -2570,7 +4861,8 @@ void StageEditorWidget::switchStage(uint64_t stageId) {
                         static_cast<double>(std::max(1, stage->canvasHeight));
         if (aspectCombo_) {
             const QSignalBlocker block(aspectCombo_);
-            aspectCombo_->setEditText(aspectLabel(canvasAspect_));
+            aspectCombo_->setEditText(canvasRatioLocked_ ? aspectLabel(canvasAspect_)
+                                                         : QStringLiteral("Auto"));
         }
     }
     if (stageCanvas_) stageCanvas_->setSelectedLayer(selectedLayerId_);
@@ -2627,6 +4919,10 @@ void StageEditorWidget::showScreenPatchMenu(QListWidget* list, const QPoint& pos
         refreshDisplays();
         return;
     }
+    const StageDef* patchStage = activeStage(project_);
+    const RectF prevStageRect =
+        patchStage ? screenStageRect(*screen, *patchStage) : RectF{0.0f, 0.0f, 1.0f, 1.0f};
+    const float prevStageRot = screen->stageRotationDeg;
     if (chosen == virtualAction)
         changed = patchScreenVirtual(project_, screenId);
     else if (chosen == spoutAction)
@@ -2637,6 +4933,10 @@ void StageEditorWidget::showScreenPatchMenu(QListWidget* list, const QPoint& pos
         for (size_t i = 0; i < displayActions.size(); ++i) {
             if (chosen == displayActions[i]) {
                 changed = patchScreenDisplay(project_, screenId, displays[i]);
+                if (changed && patchStage) {
+                    syncScreenSlicesToStageTransform(project_, screenId, prevStageRect,
+                                                     prevStageRot);
+                }
                 break;
             }
         }
@@ -2645,12 +4945,19 @@ void StageEditorWidget::showScreenPatchMenu(QListWidget* list, const QPoint& pos
     refreshSliceLists();
     refreshProperties();
     refreshSummary();
-    if (outputCanvas_) outputCanvas_->update();
+    if (inputCanvas_) inputCanvas_->update();
+    updateOutputCanvases();
+    pushGpuScene();
 }
 
 void StageEditorWidget::selectLayer(uint64_t layerId) {
     selectedLayerId_ = layerId;
-    if (stageCanvas_) stageCanvas_->setSelectedLayer(layerId);
+    if (stageCanvas_) {
+        stageCanvas_->setSelectedLayer(layerId);
+        // Force an overlay refresh even when the canvas already held this id (e.g. after
+        // project reload / list refresh) so the transform guide always appears.
+        stageCanvas_->update();
+    }
     refreshStageList();
     refreshLayerProperties();
 }
@@ -2674,20 +4981,25 @@ void StageEditorWidget::refreshSliceLists() {
             }
     }
 
-    auto fillList = [this](QListWidget* list) {
+    auto fillList = [this](QListWidget* list, bool isInputList) {
         if (!list) return;
         const QSignalBlocker block(list);
         list->clear();
         for (const ScreenDef& screen : project_.displays) {
             auto* screenItem = new QListWidgetItem(
-                QStringLiteral("Screen: %1  [%2]  %3x%4")
+                QStringLiteral("Display: %1  [%2]  %3x%4%5")
                     .arg(QString::fromStdString(screen.name))
                     .arg(QString::fromLatin1(screenOutputLabel(screen.outputType)))
                     .arg(screen.width)
-                    .arg(screen.height));
+                    .arg(screen.height)
+                    .arg(screen.enabled ? QString() : QStringLiteral(" (off)")));
             screenItem->setData(Qt::UserRole, static_cast<qulonglong>(screen.id));
             screenItem->setData(Qt::UserRole + 1, static_cast<qulonglong>(0));
             list->addItem(screenItem);
+            if (isInputList && inputFocusScreen_ && screen.id == selectedScreenId_)
+                list->setCurrentItem(screenItem);
+            else if (!isInputList && selectedSliceId_ == 0 && screen.id == selectedScreenId_)
+                list->setCurrentItem(screenItem);
             for (const SliceDef& slice : project_.slices) {
                 if (slice.screenId != screen.id) continue;
                 auto* sliceItem = new QListWidgetItem(
@@ -2697,12 +5009,17 @@ void StageEditorWidget::refreshSliceLists() {
                 sliceItem->setData(Qt::UserRole, static_cast<qulonglong>(screen.id));
                 sliceItem->setData(Qt::UserRole + 1, static_cast<qulonglong>(slice.id));
                 list->addItem(sliceItem);
-                if (slice.id == selectedSliceId_) list->setCurrentItem(sliceItem);
+                if (isInputList) {
+                    if (!inputFocusScreen_ && slice.id == selectedSliceId_)
+                        list->setCurrentItem(sliceItem);
+                } else if (slice.id == selectedSliceId_) {
+                    list->setCurrentItem(sliceItem);
+                }
             }
         }
     };
-    fillList(inputList_);
-    fillList(outputList_);
+    fillList(inputList_, true);
+    fillList(outputList_, false);
 
     if (screenCombo_) {
         const QSignalBlocker block(screenCombo_);
@@ -2719,9 +5036,24 @@ void StageEditorWidget::refreshSliceLists() {
         const int idx = screenCombo_->findData(static_cast<qulonglong>(selectedScreenId_));
         if (idx >= 0) screenCombo_->setCurrentIndex(idx);
     }
+    if (outputCanvas_) {
+        outputCanvas_->setCalibration(project_.showCalibration);
+        outputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
+        outputCanvas_->update();
+    }
+}
+
+void StageEditorWidget::updateOutputCanvases() {
+    if (outputCanvas_) outputCanvas_->update();
+}
+
+void StageEditorWidget::syncCanvasSelections() {
+    if (inputCanvas_) inputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
+    if (outputCanvas_) outputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
 }
 
 void StageEditorWidget::selectSlice(uint64_t sliceId) {
+    inputFocusScreen_ = false;
     for (const SliceDef& slice : project_.slices) {
         if (slice.id != sliceId) continue;
         selectedSliceId_ = sliceId;
@@ -2729,18 +5061,18 @@ void StageEditorWidget::selectSlice(uint64_t sliceId) {
         break;
     }
     if (inputCanvas_) {
+        inputCanvas_->setInputFocusScreen(false);
         inputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
         inputCanvas_->update();
     }
-    if (outputCanvas_) {
-        outputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
-        outputCanvas_->update();
-    }
+    syncCanvasSelections();
+    updateOutputCanvases();
     refreshSliceLists();
     refreshProperties();
 }
 
 void StageEditorWidget::selectScreen(uint64_t screenId) {
+    inputFocusScreen_ = true;
     selectedScreenId_ = screenId;
     bool found = false;
     for (const SliceDef& slice : project_.slices)
@@ -2753,11 +5085,13 @@ void StageEditorWidget::selectScreen(uint64_t screenId) {
                 break;
             }
     }
-    if (inputCanvas_) inputCanvas_->update();
-    if (outputCanvas_) {
-        outputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
-        outputCanvas_->update();
+    if (inputCanvas_) {
+        inputCanvas_->setInputFocusScreen(true);
+        inputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
+        inputCanvas_->update();
     }
+    syncCanvasSelections();
+    updateOutputCanvases();
     refreshSliceLists();
     refreshProperties();
 }
@@ -2793,13 +5127,194 @@ void StageEditorWidget::refreshInputLayerCombo() {
 void StageEditorWidget::refreshProperties() {
     SliceDef* slice = selectedSlice();
     ScreenDef* screen = selectedScreen();
+    const StageDef* stage = activeStage(project_);
 
-    // Input tab
+    // Input tab — Switch right-hand inspector between Selected Display and Selected Slice
+    if (inputInspectorStack_) {
+        inputInspectorStack_->setCurrentIndex(inputFocusScreen_ ? 0 : 1);
+    }
+
+    // Input tab — Edge Blending suggestion banner whenever 2+ Displays overlap on Stage
+    if (inOverlapBox_ && inOverlapLabel_ && inApplyOverlapBlendBtn_) {
+        const auto overlaps = detectDisplayOverlaps(project_);
+        if (overlaps.empty()) {
+            inOverlapBox_->setVisible(false);
+        } else {
+            auto findName = [&](uint64_t id) {
+                for (const ScreenDef& s : project_.displays)
+                    if (s.id == id) return QString::fromStdString(s.name);
+                return QStringLiteral("Display");
+            };
+            QStringList lines;
+            bool anyUnblendedPartial = false;
+            for (const DisplayOverlapInfo& ov : overlaps) {
+                const QString a = findName(ov.screenA);
+                const QString b = findName(ov.screenB);
+                if (ov.fullStack) {
+                    lines << QStringLiteral("• %1 & %2 menumpuk penuh — geser posisi display "
+                                            "agar berdampingan untuk Edge Blend.")
+                                 .arg(a, b);
+                } else {
+                    const int px = static_cast<int>(std::lround(
+                        ov.horizontal ? ov.overlapWidthPx : ov.overlapHeightPx));
+                    const double pct =
+                        static_cast<double>(std::max(ov.recommendedFractionA,
+                                                     ov.recommendedFractionB)) *
+                        100.0;
+                    if (ov.blendConfigured) {
+                        lines << QStringLiteral("✓ %1 ↔ %2: overlap %3 px (%4%) — Edge Blend aktif.")
+                                     .arg(a, b)
+                                     .arg(px)
+                                     .arg(pct, 0, 'f', 1);
+                    } else {
+                        anyUnblendedPartial = true;
+                        lines << QStringLiteral("⚠ %1 ↔ %2: overlap %3 px (%4%) — disarankan "
+                                                "mengaktifkan Edge Blending.")
+                                     .arg(a, b)
+                                     .arg(px)
+                                     .arg(pct, 0, 'f', 1);
+                    }
+                }
+            }
+            inOverlapLabel_->setText(lines.join(QLatin1Char('\n')));
+            inApplyOverlapBlendBtn_->setVisible(anyUnblendedPartial);
+            inOverlapBox_->setVisible(true);
+        }
+    }
+
+    // Input tab — Selected Display page
+    if (inDisplayTitleLabel_) {
+        const bool hasScreen = screen != nullptr;
+        inDisplayTitleLabel_->setText(
+            hasScreen ? QStringLiteral("Display: %1  [#%2]")
+                            .arg(QString::fromStdString(screen->name))
+                            .arg(screen->id)
+                      : QStringLiteral("No display selected"));
+        if (inDisplayName_) {
+            const QSignalBlocker block(inDisplayName_);
+            inDisplayName_->setText(hasScreen ? QString::fromStdString(screen->name) : QString());
+            inDisplayName_->setEnabled(hasScreen);
+        }
+        setCheckedSilently(inDisplayEnabled_, hasScreen ? screen->enabled : false);
+        if (inDisplayEnabled_) inDisplayEnabled_->setEnabled(hasScreen);
+        if (inDisplayDeviceLabel_) {
+            if (!hasScreen) {
+                inDisplayDeviceLabel_->setText(QStringLiteral("-"));
+            } else {
+                const QString dev = screen->outputName.empty()
+                                        ? QString::fromStdString(screen->name)
+                                        : QString::fromStdString(screen->outputName);
+                inDisplayDeviceLabel_->setText(
+                    QStringLiteral("%1 (%2)\nKlik kanan di list untuk Patch Device")
+                        .arg(QString::fromLatin1(screenOutputLabel(screen->outputType)), dev));
+            }
+        }
+        const int natW = hasScreen ? screen->width : d::kScreenWidth;
+        const int natH = hasScreen ? screen->height : d::kScreenHeight;
+        const bool editableRes = hasScreen && screen->outputType != ScreenOutputType::Display;
+        setSilently(inDisplayNativeW_, natW);
+        setSilently(inDisplayNativeH_, natH);
+        if (inDisplayNativeW_) inDisplayNativeW_->setEnabled(editableRes);
+        if (inDisplayNativeH_) inDisplayNativeH_->setEnabled(editableRes);
+
+        const int stW = stage ? std::max(1, stage->canvasWidth) : d::kCanvasWidth;
+        const int stH = stage ? std::max(1, stage->canvasHeight) : d::kCanvasHeight;
+        if (inDisplayVsStageLabel_) {
+            if (!hasScreen) {
+                inDisplayVsStageLabel_->setText(QStringLiteral("-"));
+            } else {
+                const double pctW = (static_cast<double>(natW) * screen->stageScaleX * 100.0) / stW;
+                const double pctH = (static_cast<double>(natH) * screen->stageScaleY * 100.0) / stH;
+                const QString cmp = (natW > stW || natH > stH)
+                                        ? QStringLiteral("Display > Stage")
+                                        : ((natW < stW || natH < stH)
+                                               ? QStringLiteral("Display < Stage")
+                                               : QStringLiteral("Display = Stage"));
+                inDisplayVsStageLabel_->setText(
+                    QStringLiteral("%1 (%2% x %3% dari Stage %4x%5)")
+                        .arg(cmp)
+                        .arg(pctW, 0, 'f', 1)
+                        .arg(pctH, 0, 'f', 1)
+                        .arg(stW)
+                        .arg(stH));
+            }
+        }
+        setSilently(inDisplayStageX_, hasScreen ? static_cast<double>(screen->stageX) : 0.0);
+        setSilently(inDisplayStageY_, hasScreen ? static_cast<double>(screen->stageY) : 0.0);
+        setSilently(inDisplayStageW_,
+                    hasScreen ? static_cast<double>(natW * screen->stageScaleX) : 0.0);
+        setSilently(inDisplayStageH_,
+                    hasScreen ? static_cast<double>(natH * screen->stageScaleY) : 0.0);
+        setSilently(inDisplayScaleX_, hasScreen ? static_cast<double>(screen->stageScaleX) : 1.0);
+        setSilently(inDisplayScaleY_, hasScreen ? static_cast<double>(screen->stageScaleY) : 1.0);
+        setSilently(inDisplayRotation_,
+                    hasScreen ? static_cast<double>(screen->stageRotationDeg) : 0.0);
+        for (QWidget* w :
+             {static_cast<QWidget*>(inDisplayStageX_), static_cast<QWidget*>(inDisplayStageY_),
+              static_cast<QWidget*>(inDisplayStageW_), static_cast<QWidget*>(inDisplayStageH_),
+              static_cast<QWidget*>(inDisplayScaleX_), static_cast<QWidget*>(inDisplayScaleY_),
+              static_cast<QWidget*>(inDisplayRotation_)}) {
+            if (w) w->setEnabled(hasScreen);
+        }
+        if (inDisplaySlicesLabel_) {
+            int sliceCount = 0;
+            if (hasScreen) {
+                for (const SliceDef& s : project_.slices)
+                    if (s.screenId == screen->id) ++sliceCount;
+            }
+            const int pt = inputCanvas_ ? inputCanvas_->selectedPointIndex() : -1;
+            const QString ptHint =
+                pt >= 0 ? QStringLiteral("Titik aktif: #%1 (Arrow=1px, Shift=10px, Alt=0.25px)")
+                              .arg(pt + 1)
+                        : QStringLiteral("Drag / Arrow di kanvas untuk geser Display "
+                                         "(Tab = pilih titik)");
+            inDisplaySlicesLabel_->setText(
+                QStringLiteral("Slices: %1  |  %2").arg(sliceCount).arg(ptHint));
+        }
+    }
+
+    // Input tab — Selected Slice page
     if (inputSliceLabel_) {
         inputSliceLabel_->setText(slice ? QStringLiteral("Slice: %1")
                                               .arg(QString::fromStdString(slice->name))
                                         : QStringLiteral("No slice selected"));
         const InputSelection in = slice ? slice->input : InputSelection{};
+        if (inSelectedPointLabel_) {
+            const int pt = inputCanvas_ ? inputCanvas_->selectedPointIndex() : -1;
+            if (!slice) {
+                inSelectedPointLabel_->setText(QString());
+            } else if (in.mode == RegionMode::Polygon && in.polygon.size() >= 3) {
+                if (pt >= 0 && static_cast<size_t>(pt) < in.polygon.size()) {
+                    const Point2f p = in.polygon[static_cast<size_t>(pt)];
+                    inSelectedPointLabel_->setText(
+                        QStringLiteral("Titik aktif: Vertex P%1 (%2, %3)\n"
+                                       "Arrow=1px • Shift+Arrow=10px • Tab=ganti titik • Esc=lepas")
+                            .arg(pt + 1)
+                            .arg(p.x, 0, 'f', 3)
+                            .arg(p.y, 0, 'f', 3));
+                } else {
+                    inSelectedPointLabel_->setText(
+                        QStringLiteral("Seluruh Polygon aktif — klik titik P1..P%1 atau tekan Tab "
+                                       "untuk menggeser per titik dengan Arrow.")
+                            .arg(in.polygon.size()));
+                }
+            } else {
+                static const char* kRectNames[9] = {"Corner TL", "Corner TR", "Corner BR",
+                                                    "Corner BL", "Edge Top",  "Edge Right",
+                                                    "Edge Bottom", "Edge Left", "Rotation"};
+                if (pt >= 0 && pt <= 8) {
+                    inSelectedPointLabel_->setText(
+                        QStringLiteral("Titik aktif: %1 (#%2)\n"
+                                       "Arrow=1px • Shift+Arrow=10px • Tab=ganti titik • Esc=lepas")
+                            .arg(QLatin1String(kRectNames[pt]))
+                            .arg(pt + 1));
+                } else {
+                    inSelectedPointLabel_->setText(
+                        QStringLiteral("Seluruh Rect aktif — klik titik sudut/sisi atau tekan Tab "
+                                       "untuk kontrol dengan Arrow."));
+                }
+            }
+        }
         if (inMode_) {
             const QSignalBlocker blockMode(inMode_);
             const int modeIdx = inMode_->findData(static_cast<int>(in.mode));
@@ -2951,8 +5466,8 @@ void StageEditorWidget::refreshSummary() {
                             ? (ronaDefaultFrame_.valid() ? QStringLiteral("RONA (LIVE)")
                                                          : QStringLiteral("RONA (WAITING)"))
                             : QStringLiteral("sources/layers")));
-    summaryLabel_->setText(
-        (gpuActive_ ? QStringLiteral("[GPU libobs] ") : QStringLiteral("[CPU] ")) + summaryText);
+    summaryLabel_->setText((gpuActive_ ? QStringLiteral("[GPU] ") : QStringLiteral("[CPU] ")) +
+                           summaryText);
 }
 
 StageDef* StageEditorWidget::activeStagePtr() { return activeStage(project_); }
@@ -3031,6 +5546,7 @@ void StageEditorWidget::tick() {
             if (ronaDefaultReader_->poll(fresh, sequence, stamp)) {
                 ronaDefaultFrame_ = std::move(fresh);
                 ronaDefaultSequence_ = sequence;
+                ++ronaDefaultRevision_;
             }
         }
     }
@@ -3079,14 +5595,17 @@ void StageEditorWidget::tick() {
             inputCanvas_->setAspect(stageAspectW, stageAspectH);
             inputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
         }
-        ScreenDef* gpuScreen = selectedScreen();
         if (outputCanvas_) {
-            if (gpuScreen) {
-                const int sw = std::clamp(gpuScreen->width, d::kMinCanvasSize, d::kMaxScreenDim);
-                const int sh = std::clamp(gpuScreen->height, d::kMinCanvasSize, d::kMaxScreenDim);
-                outputCanvas_->setAspect(sw, sh);
-                outputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
-                outputCanvas_->setGpuScreenId(gpuScreen->id);
+            outputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
+            const ScreenDef* gpuScreen = nullptr;
+            for (const ScreenDef& s : project_.displays)
+                if (s.id == selectedScreenId_) {
+                    gpuScreen = &s;
+                    break;
+                }
+            if (!gpuScreen) {
+                outputCanvas_->setRenderInfo(false, QString());
+            } else {
                 const TestPatternMode previewMode = screenRuntimeMode(selectedScreenId_);
                 const bool infoOn = screenRuntimeRenderInfo(selectedScreenId_);
                 const QString infoText =
@@ -3098,9 +5617,6 @@ void StageEditorWidget::tick() {
                                  .arg(previewFps_, 0, 'f', 1)
                            : QString();
                 outputCanvas_->setRenderInfo(infoOn, infoText);
-            } else {
-                outputCanvas_->setGpuScreenId(0);
-                outputCanvas_->setRenderInfo(false, QString());
             }
         }
         syncGpuOverlays();
@@ -3149,35 +5665,43 @@ void StageEditorWidget::tick() {
             previewLayerRasters[slice.input.stageLayerId] =
                 compositor_.renderStageLayer(previewProject, runtime_, slice.input.stageLayerId);
         }
-        ScreenDef* screen = selectedScreen();
+        // Render every Screen preview; the single Output canvas draws them as shapes.
+        for (const ScreenDef& screen : project_.displays) {
+            const ScreenDef previewScreen = scaledScreen(screen, d::kPreviewScreenMaxDim);
+            const TestPatternMode previewMode = screenRuntimeMode(screen.id);
+            // CPU preview keeps the raster clean; calibration guides are painted by
+            // paintContent() as the Qt overlay (same as the GPU preview path).
+            Image& screenPreview = screenPreviews_[screen.id];
+            screenPreview = compositor_.renderScreen(
+                previewProject, stagePreview_, previewScreen, false,
+                previewLayerRasters.empty() ? nullptr : &previewLayerRasters, previewMode);
+        }
+        for (auto it = screenPreviews_.begin(); it != screenPreviews_.end();) {
+            bool live = false;
+            for (const ScreenDef& s : project_.displays)
+                if (s.id == it->first) { live = true; break; }
+            if (!live)
+                it = screenPreviews_.erase(it);
+            else
+                ++it;
+        }
         if (outputCanvas_) {
-            if (screen) {
-                const int sw = std::clamp(screen->width, d::kMinCanvasSize, d::kMaxScreenDim);
-                const int sh = std::clamp(screen->height, d::kMinCanvasSize, d::kMaxScreenDim);
-                outputCanvas_->setAspect(sw, sh);
-                const ScreenDef previewScreen = scaledScreen(*screen, d::kPreviewScreenMaxDim);
-                const TestPatternMode previewMode = screenRuntimeMode(selectedScreenId_);
-                // CPU preview keeps the raster clean; calibration guides are painted by
-                // paintContent() as the Qt overlay (same as the GPU preview path).
-                screenPreview_ = compositor_.renderScreen(
-                    previewProject, stagePreview_, previewScreen, false,
-                    previewLayerRasters.empty() ? nullptr : &previewLayerRasters, previewMode);
-                outputCanvas_->setImages(nullptr, &screenPreview_);
-                outputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
-                const bool infoOn = screenRuntimeRenderInfo(selectedScreenId_);
-                const QString infoText =
-                    infoOn ? QStringLiteral("%1  [%2x%3]\nMode: %4\nDraw FPS: %5")
-                                 .arg(QString::fromStdString(screen->name))
-                                 .arg(screen->width)
-                                 .arg(screen->height)
-                                 .arg(QString::fromLatin1(testPatternModeLabel(previewMode)))
-                                 .arg(previewFps_, 0, 'f', 1)
-                           : QString();
-                outputCanvas_->setRenderInfo(infoOn, infoText);
-            } else {
-                outputCanvas_->setImages(nullptr, nullptr);
-                outputCanvas_->setRenderInfo(false, QString());
-            }
+            outputCanvas_->setOutputPreviews(&screenPreviews_);
+            outputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
+            const ScreenDef* infoScreen = selectedScreen();
+            const bool infoOn = infoScreen && screenRuntimeRenderInfo(infoScreen->id);
+            const TestPatternMode infoMode =
+                infoScreen ? screenRuntimeMode(infoScreen->id) : TestPatternMode::None;
+            const QString infoText =
+                infoOn && infoScreen
+                    ? QStringLiteral("%1  [%2x%3]\nMode: %4\nDraw FPS: %5")
+                          .arg(QString::fromStdString(infoScreen->name))
+                          .arg(infoScreen->width)
+                          .arg(infoScreen->height)
+                          .arg(QString::fromLatin1(testPatternModeLabel(infoMode)))
+                          .arg(previewFps_, 0, 'f', 1)
+                    : QString();
+            outputCanvas_->setRenderInfo(infoOn, infoText);
         }
         if (!outputs_.empty() &&
             tickCount_ % static_cast<uint64_t>(d::kOutputThrottleTicks) == 0)
@@ -3206,6 +5730,24 @@ uint64_t StageEditorWidget::gpuProjectFingerprint() const {
     u(selectedScreenId_);
     u(selectedSliceId_);
     u(selectedLayerId_);
+    i(inputFocusScreen_ ? 1 : 0);
+    i(inputCanvas_ ? inputCanvas_->selectedPointIndex() : -1);
+    if (inputCanvas_) {
+        f(static_cast<float>(inputCanvas_->viewZoom()));
+        f(static_cast<float>(inputCanvas_->viewPan().x()));
+        f(static_cast<float>(inputCanvas_->viewPan().y()));
+    }
+    if (stageCanvas_) {
+        f(static_cast<float>(stageCanvas_->viewZoom()));
+        f(static_cast<float>(stageCanvas_->viewPan().x()));
+        f(static_cast<float>(stageCanvas_->viewPan().y()));
+    }
+    if (outputCanvas_) {
+        i(outputCanvas_->selectedPointIndex());
+        f(static_cast<float>(outputCanvas_->viewZoom()));
+        f(static_cast<float>(outputCanvas_->viewPan().x()));
+        f(static_cast<float>(outputCanvas_->viewPan().y()));
+    }
     i(project_.showCalibration ? 1 : 0);
     u(project_.activeStageId);
     const StageDef* stage = activeStage(project_);
@@ -3215,11 +5757,16 @@ uint64_t StageEditorWidget::gpuProjectFingerprint() const {
         i(stage->canvasHeight);
         for (const LayerDef& l : stage->layers) {
             u(l.id);
+            i(l.zOrder);
             f(l.dest.x);
             f(l.dest.y);
             f(l.dest.w);
             f(l.dest.h);
             f(l.rotationDeg);
+            f(l.crop.left);
+            f(l.crop.right);
+            f(l.crop.top);
+            f(l.crop.bottom);
             i(l.visible ? 1 : 0);
             i(l.flipH ? 1 : 0);
             i(l.flipV ? 1 : 0);
@@ -3258,11 +5805,22 @@ uint64_t StageEditorWidget::gpuProjectFingerprint() const {
             f(p.x);
             f(p.y);
         }
+        i(s.output.blend.autoOverlap ? 1 : 0);
+        f(s.output.blend.left);
+        f(s.output.blend.right);
+        f(s.output.blend.top);
+        f(s.output.blend.bottom);
     }
     for (const ScreenDef& sc : project_.displays) {
         u(sc.id);
         i(sc.width);
         i(sc.height);
+        i(sc.enabled ? 1 : 0);
+        f(sc.stageX);
+        f(sc.stageY);
+        f(sc.stageScaleX);
+        f(sc.stageScaleY);
+        f(sc.stageRotationDeg);
     }
     return h;
 }
@@ -3289,13 +5847,15 @@ void StageEditorWidget::pushGpuScene() {
             continue;
         }
         auto it = gpuSourceCache_.find(def.id);
-        if (it == gpuSourceCache_.end() || it->second.first != st->sequence ||
-            !it->second.second || it->second.second->width != img->width ||
-            it->second.second->height != img->height) {
-            auto copy = std::make_shared<Image>(*img);
-            gpuSourceCache_[def.id] = {st->sequence, copy};
+        if (it == gpuSourceCache_.end() || it->second.revision != st->frameRevision ||
+            !it->second.frame || it->second.frame->width != img->width ||
+            it->second.frame->height != img->height) {
+            GpuSourceCacheEntry entry;
+            entry.revision = st->frameRevision;
+            entry.frame = std::make_shared<Image>(*img);
+            gpuSourceCache_[def.id] = std::move(entry);
         }
-        frames[def.id] = gpuSourceCache_[def.id].second;
+        frames[def.id] = gpuSourceCache_[def.id].frame;
         liveIds.insert(def.id);
     }
     for (auto it = gpuSourceCache_.begin(); it != gpuSourceCache_.end();) {
@@ -3306,16 +5866,16 @@ void StageEditorWidget::pushGpuScene() {
     }
     std::shared_ptr<const Image> base;
     if (project_.useRonaDefault && !project_.useTestCard && ronaDefaultFrame_.valid()) {
-        if (!gpuRonaBase_ || gpuRonaBaseSeq_ != ronaDefaultSequence_ ||
+        if (!gpuRonaBase_ || gpuRonaBaseRevision_ != ronaDefaultRevision_ ||
             gpuRonaBase_->width != ronaDefaultFrame_.width ||
             gpuRonaBase_->height != ronaDefaultFrame_.height) {
             gpuRonaBase_ = std::make_shared<Image>(ronaDefaultFrame_);
-            gpuRonaBaseSeq_ = ronaDefaultSequence_;
+            gpuRonaBaseRevision_ = ronaDefaultRevision_;
         }
         base = gpuRonaBase_;
     } else {
         gpuRonaBase_.reset();
-        gpuRonaBaseSeq_ = 0;
+        gpuRonaBaseRevision_ = 0;
     }
     std::map<uint64_t, TestPatternMode> modes;
     for (const auto& [id, diag] : screenDiagnostics_) modes[id] = diag.mode;
@@ -3344,7 +5904,7 @@ void StageEditorWidget::pushGpuScene() {
         }
     }
     mixU64(base ? reinterpret_cast<uintptr_t>(base.get()) : 0);
-    mixU64(ronaDefaultSequence_);
+    mixU64(ronaDefaultRevision_);
     for (const auto& [id, mode] : modes) {
         mixU64(id);
         mixU64(static_cast<uint64_t>(mode));
@@ -3691,22 +6251,36 @@ void StageEditorWidget::onDeleteLayer() {
 }
 
 void StageEditorWidget::onAddScreen() {
-    const StageDef* stage = activeStage(project_);
     ScreenDef screen;
     screen.id = project_.nextId++;
     screen.name = QStringLiteral("Screen %1").arg(project_.displays.size() + 1).toStdString();
     screen.outputType = ScreenOutputType::Virtual;
     screen.outputName = screen.name;
-    screen.width = stage ? stage->canvasWidth : d::kCanvasWidth;
-    screen.height = stage ? stage->canvasHeight : d::kCanvasHeight;
+    // Native display resolution (independent of Stage canvas size so Stage can be larger/smaller).
+    screen.width = d::kScreenWidth;
+    screen.height = d::kScreenHeight;
     screen.index = static_cast<int>(project_.displays.size());
     project_.displays.push_back(screen);
+    matchScreenSlicesToDisplay(project_, screen.id);
     normalizeProject(project_);
     selectedScreenId_ = screen.id;
     selectedSliceId_ = 0;
+    for (const SliceDef& s : project_.slices) {
+        if (s.screenId == screen.id) {
+            selectedSliceId_ = s.id;
+            break;
+        }
+    }
+    inputFocusScreen_ = true;
+    if (inputCanvas_) {
+        inputCanvas_->setInputFocusScreen(true);
+        inputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
+        inputCanvas_->update();
+    }
     refreshSliceLists();
     refreshProperties();
     refreshSummary();
+    pushGpuScene();
 }
 
 void StageEditorWidget::onAddSlice() {
@@ -3722,11 +6296,27 @@ void StageEditorWidget::onAddSlice() {
         slice.zOrder = std::max(slice.zOrder, existing.zOrder + 1);
     slice.input.mode = RegionMode::Rect;
     slice.input.region = RectF{0.0f, 0.0f, 1.0f, 1.0f};
+    if (const StageDef* stage = activeStage(project_)) {
+        for (const ScreenDef& sc : project_.displays) {
+            if (sc.id == screenId) {
+                slice.input.region = screenStageRect(sc, *stage);
+                slice.input.rotationDeg = sc.stageRotationDeg;
+                break;
+            }
+        }
+    }
     project_.slices.push_back(slice);
     normalizeProject(project_);
     selectedSliceId_ = slice.id;
+    inputFocusScreen_ = false;
+    if (inputCanvas_) {
+        inputCanvas_->setInputFocusScreen(false);
+        inputCanvas_->setSelection(selectedScreenId_, selectedSliceId_);
+        inputCanvas_->update();
+    }
     refreshSliceLists();
     refreshProperties();
+    pushGpuScene();
 }
 
 void StageEditorWidget::onDeleteSlice() {
@@ -3771,8 +6361,8 @@ void StageEditorWidget::onOpenOutput() {
 
 void StageEditorWidget::onOpenFile() {
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("Open Rona Stage Mapping"), QString(),
-        QStringLiteral("Rona Stage Mapping (*.rsm)"));
+        this, QStringLiteral("Open Rona Display"), QString(),
+        QStringLiteral("Rona Display (*.rsm)"));
     if (path.isEmpty()) return;
     loadProjectFile(path);
 }
@@ -3780,9 +6370,9 @@ void StageEditorWidget::onOpenFile() {
 void StageEditorWidget::onSaveFile(bool saveAs) {
     QString path = QString::fromStdString(rsmPath_);
     if (saveAs || path.isEmpty()) {
-        path = QFileDialog::getSaveFileName(this, QStringLiteral("Save Rona Stage Mapping"),
+        path = QFileDialog::getSaveFileName(this, QStringLiteral("Save Rona Display"),
                                             QStringLiteral("Untitled.rsm"),
-                                            QStringLiteral("Rona Stage Mapping (*.rsm)"));
+                                            QStringLiteral("Rona Display (*.rsm)"));
         if (path.isEmpty()) return;
         if (!path.endsWith(QStringLiteral(".rsm"), Qt::CaseInsensitive))
             path += QStringLiteral(".rsm");

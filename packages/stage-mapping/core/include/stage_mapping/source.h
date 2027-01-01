@@ -103,6 +103,10 @@ struct SourceState {
     SourceStatus status = SourceStatus::Disconnected;
     bool hasFrame = false;
     uint64_t sequence = 0;
+    /// Monotonic frame-content counter owned by SourceRuntime. Unlike publisher sequence
+    /// numbers (which can restart when a sender reconnects), this never repeats, so
+    /// consumers can reliably refresh cached copies when a new frame arrives.
+    uint64_t frameRevision = 0;
     uint64_t timestampMs = 0;
     std::string detail;
 };

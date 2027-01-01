@@ -21,6 +21,11 @@ std::array<float, 9> computeHomographyForQuad(const std::array<Point2f, 4>& quad
 std::array<float, 9> invertHomography3x3(const std::array<float, 9>& m);
 Point2f applyHomography3x3(const std::array<float, 9>& h, float u, float v);
 Point2f evaluateWarpOffset(const WarpMesh& mesh, float u, float v);
+/// One warp-grid subdivision pass: insert a node between every adjacent pair (node count per
+/// axis becomes 2*n-1) and bilinearly resample the control offsets, preserving the current warp
+/// shape. An empty/invalid mesh starts from an identity 2x2 grid. Returns false when the grid is
+/// already at `maxNodes` per axis (default 32, matching the editor spin boxes).
+bool subdivideWarpMesh(WarpMesh& mesh, int maxNodes = 32);
 std::vector<Point2f> flattenMaskPolygon(const MaskDef& mask);
 bool maskVisibleAt(const MaskDef& mask, float u, float v);
 bool pointInsidePolygon(const std::vector<Point2f>& poly, float x, float y);

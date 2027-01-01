@@ -299,8 +299,8 @@ int runGpuSelfTest(const QString& outDir) {
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
-    QApplication::setApplicationName(QStringLiteral("Rona Stage Mapping"));
-    QApplication::setApplicationDisplayName(QStringLiteral("Rona Stage Mapping"));
+    QApplication::setApplicationName(QStringLiteral("Rona Display"));
+    QApplication::setApplicationDisplayName(QStringLiteral("Rona Display"));
     QApplication::setOrganizationName(QStringLiteral("Rona"));
 
     const QStringList args = QCoreApplication::arguments();
@@ -313,25 +313,28 @@ int main(int argc, char** argv) {
         }
     }
 
-    QMainWindow window;
-    window.setWindowTitle(QStringLiteral("Rona Stage Mapping - Standalone"));
-    auto* editor = new rona::stage::StageEditorWidget(&window);
-    window.setCentralWidget(editor);
-    window.resize(1280, 800);
+    int result = 0;
+    {
+        QMainWindow window;
+        window.setWindowTitle(QStringLiteral("Rona Display - Standalone"));
+        auto* editor = new rona::stage::StageEditorWidget(&window);
+        window.setCentralWidget(editor);
+        window.resize(1280, 800);
 
-    for (int i = 1; i < args.size(); ++i) {
-        const QString arg = args.at(i);
-        if (arg == QStringLiteral("--project") || arg == QStringLiteral("--rsm")) {
-            if (i + 1 < args.size()) editor->loadProjectFile(args.at(++i));
-        } else if (!arg.startsWith(QStringLiteral("--"))) {
-            editor->loadProjectFile(arg);
+        for (int i = 1; i < args.size(); ++i) {
+            const QString arg = args.at(i);
+            if (arg == QStringLiteral("--project") || arg == QStringLiteral("--rsm")) {
+                if (i + 1 < args.size()) editor->loadProjectFile(args.at(++i));
+            } else if (!arg.startsWith(QStringLiteral("--"))) {
+                editor->loadProjectFile(arg);
+            }
         }
-    }
 
-    window.show();
-    const int result = app.exec();
-    // Standalone owns the libobs runtime started by the GPU pipeline; embedded RONA keeps
-    // its own ObsHost alive (shutdownIfOwned only stops a host we started here).
+        window.show();
+        result = app.exec();
+    }
+    // Standalone owns the libobs runtime started by the GPU pipeline; the window (and its
+    // obs_displays/renderer) is destroyed first. Embedded RONA keeps its ObsHost alive.
     rona::stage::StageGpuHost::shutdownIfOwned();
     return result;
 }

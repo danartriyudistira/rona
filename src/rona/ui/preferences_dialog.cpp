@@ -608,11 +608,11 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
 #endif
     videoLayout->addLayout(videoForm);
     stageOutputEnabled_ = new QCheckBox(
-        QStringLiteral("Enable Output to Stage (send the final composition to Rona Stage Mapping)"),
+        QStringLiteral("Enable Output to Stage (send the final composition to Rona Display)"),
         videoPage_);
     stageOutputEnabled_->setObjectName(QStringLiteral("stageOutputEnabledCheck"));
     stageOutputEnabled_->setToolTip(QStringLiteral(
-        "Publishes the composed program frame over shared memory so Rona Stage Mapping "
+        "Publishes the composed program frame over shared memory so Rona Display "
         "(standalone or Advanced Display) can receive it as the Rona input."));
     spoutEnabled_ = new QCheckBox(shareToggle, videoPage_);
     spoutName_ = new QLineEdit(videoPage_);
@@ -630,8 +630,8 @@ PreferencesDialog::PreferencesDialog(QWidget* parent,
     videoLayout->addWidget(stageOutputStatus_);
 
     auto* stageOutputNote = new QLabel(
-        QStringLiteral("Output to Stage shares the composed program frame with Rona Stage "
-                       "Mapping on this PC. In Stage Mapping, select \"Rona (default)\" as the "
+        QStringLiteral("Output to Stage shares the composed program frame with Rona Display "
+                       "on this PC. In Rona Display, select \"Rona (default)\" as the "
                        "input; the standalone app listens on the Rona Output receiver."),
         videoPage_);
     stageOutputNote->setWordWrap(true);
@@ -1239,7 +1239,7 @@ void PreferencesDialog::refreshSpoutStatus() {
         const bool live = stage::RonaOutputPublisher::instance().enabled();
         if (live) {
             stageOutputStatus_->setText(
-                QStringLiteral("Output to Stage: enabled — publishing to Rona Stage Mapping."));
+                QStringLiteral("Output to Stage: enabled — publishing to Rona Display."));
         } else if (checked) {
             stageOutputStatus_->setText(
                 QStringLiteral("Output to Stage: armed — press Apply to start publishing."));

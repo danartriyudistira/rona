@@ -583,6 +583,7 @@ struct ScreenCache {
     gs_texrender_t* finalTr = nullptr;
     uint64_t finalSerial = 0;
     uint64_t delaySerial = 0;
+    uint64_t lastDelayPushMs = 0;
     std::deque<ScreenDelayEntry> delayed;
 };
 
@@ -606,6 +607,8 @@ struct StageGpuRenderer::Impl {
 
     std::mutex overlayMutex;
     std::map<std::string, OverlayCpu> pendingOverlays;
+    std::map<std::string, RectF> customViewDests;
+    std::map<std::string, std::vector<StageGpuScreenRect>> viewScreenRects;
 
 #if defined(RONA_HAVE_OBS)
     std::mutex gpuMutex;
@@ -654,7 +657,6 @@ struct StageGpuRenderer::Impl {
     std::map<std::string, CachedTex> warpCache;
     uint64_t frameCounter = 0;
 
-    uint64_t lastFpsSerial = 0;
     uint64_t fpsFrames = 0;
     uint64_t fpsWindowStart = 0;
 
@@ -674,6 +676,7 @@ struct StageGpuRenderer::Impl {
         cache.delayed.clear();
         cache.finalSerial = 0;
         cache.delaySerial = 0;
+        cache.lastDelayPushMs = 0;
     }
 
     void destroyAllGpu() {
@@ -794,12 +797,14 @@ struct StageGpuRenderer::Impl {
             tex = nullptr;
         }
         if (!tex) {
-            const uint8_t* data = img.rgba.data();
+            // Dynamic upload target: gs_texture_set_image() only updates GS_DYNAMIC textures.
             tex = gs_texture_create(static_cast<uint32_t>(img.width),
-                                    static_cast<uint32_t>(img.height), GS_RGBA, 1, &data, 0);
+                                    static_cast<uint32_t>(img.height), GS_RGBA, 1, nullptr,
+                                    GS_DYNAMIC);
             tw = img.width;
             th = img.height;
-        } else {
+        }
+        if (tex) {
             gs_texture_set_image(tex, img.rgba.data(),
                                  static_cast<uint32_t>(img.width * 4), false);
         }
@@ -874,12 +879,15 @@ struct StageGpuRenderer::Impl {
             it->second.stamp = frameCounter;
             return it->second.tex;
         }
+        // Flatten the polygon once (Bezier smoothing is expensive when done per texel).
+        const std::vector<Point2f> poly = flattenMaskPolygon(mask);
         std::vector<uint8_t> px(static_cast<size_t>(kMaskLutSize) * kMaskLutSize * 4);
         for (int y = 0; y < kMaskLutSize; ++y) {
             const float v = (static_cast<float>(y) + 0.5f) / kMaskLutSize;
             for (int x = 0; x < kMaskLutSize; ++x) {
                 const float u = (static_cast<float>(x) + 0.5f) / kMaskLutSize;
-                const uint8_t vis = maskVisibleAt(mask, u, v) ? 255 : 0;
+                const bool inside = pointInsidePolygon(poly, u, v);
+                const uint8_t vis = (mask.invert ? !inside : inside) ? 255 : 0;
                 const size_t i = (static_cast<size_t>(y) * kMaskLutSize + x) * 4;
                 px[i] = vis;
                 px[i + 1] = vis;
@@ -908,15 +916,24 @@ struct StageGpuRenderer::Impl {
             it->second.stamp = frameCounter;
             return it->second.tex;
         }
+        struct BakedMask {
+            std::vector<Point2f> polygon;
+            bool invert = false;
+        };
+        std::vector<BakedMask> baked;
+        for (const MaskDef& mask : masks) {
+            if (!mask.enabled || mask.points.size() < 3) continue;
+            baked.push_back(BakedMask{flattenMaskPolygon(mask), mask.invert});
+        }
         std::vector<uint8_t> px(static_cast<size_t>(kMaskLutSize) * kMaskLutSize * 4);
         for (int y = 0; y < kMaskLutSize; ++y) {
             const float v = (static_cast<float>(y) + 0.5f) / kMaskLutSize;
             for (int x = 0; x < kMaskLutSize; ++x) {
                 const float u = (static_cast<float>(x) + 0.5f) / kMaskLutSize;
                 bool vis = true;
-                for (const MaskDef& mask : masks) {
-                    if (!mask.enabled || mask.points.size() < 3) continue;
-                    if (!maskVisibleAt(mask, u, v)) {
+                for (const BakedMask& mask : baked) {
+                    const bool inside = pointInsidePolygon(mask.polygon, u, v);
+                    if (!(mask.invert ? !inside : inside)) {
                         vis = false;
                         break;
                     }
@@ -1046,9 +1063,16 @@ struct StageGpuRenderer::Impl {
             syncSourceTextures();
             stageSerial = 0;
             stageReady = false;
-            for (auto& [id, cache] : screens) {
-                cache.finalSerial = 0;
-                cache.delaySerial = 0;
+            // Drop GPU resources of removed screens; invalidate the rest for the new serial.
+            for (auto it = screens.begin(); it != screens.end();) {
+                if (!findScreen(it->first)) {
+                    destroyScreenCache(it->second);
+                    it = screens.erase(it);
+                } else {
+                    it->second.finalSerial = 0;
+                    it->second.delaySerial = 0;
+                    ++it;
+                }
             }
             pruneLutCaches();
         }
@@ -1067,17 +1091,22 @@ struct StageGpuRenderer::Impl {
                 continue;
             }
             OverlayGpu& g = overlayTextures[key];
-            if (g.tex && g.w == ov.width && g.h == ov.height) {
-                gs_texture_set_image(g.tex, ov.rgba.data(), static_cast<uint32_t>(ov.width * 4),
-                                     false);
-                g.version = ov.version;
-            } else {
-                if (g.tex) gs_texture_destroy(g.tex);
-                const uint8_t* data = ov.rgba.data();
+            if (g.tex && (g.w != ov.width || g.h != ov.height)) {
+                gs_texture_destroy(g.tex);
+                g.tex = nullptr;
+            }
+            if (!g.tex) {
+                // Must be GS_DYNAMIC so gs_texture_set_image updates the transform guide
+                // every drag/edit instead of staying frozen on the initial frame.
                 g.tex = gs_texture_create(static_cast<uint32_t>(ov.width),
-                                          static_cast<uint32_t>(ov.height), GS_RGBA, 1, &data, 0);
+                                          static_cast<uint32_t>(ov.height), GS_RGBA, 1, nullptr,
+                                          GS_DYNAMIC);
                 g.w = ov.width;
                 g.h = ov.height;
+            }
+            if (g.tex) {
+                gs_texture_set_image(g.tex, ov.rgba.data(), static_cast<uint32_t>(ov.width * 4),
+                                     false);
                 g.version = ov.version;
             }
         }
@@ -1157,7 +1186,12 @@ struct StageGpuRenderer::Impl {
         stageSerial = appliedSerial;
         stageReady = false;
         const StageDef* stage = activeStage(scene->project);
-        if (!stage) return;
+        if (!stage) {
+            stats = CompositeStats{};
+            std::lock_guard<std::mutex> lock(statsMutex);
+            statsSnapshot = stats;
+            return;
+        }
         const int w = std::clamp(stage->canvasWidth, d::kMinCanvasSize, d::kMaxCanvasSize);
         const int h = std::clamp(stage->canvasHeight, d::kMinCanvasSize, d::kMaxCanvasSize);
         if (!stageA || !stageB || stageW != w || stageH != h) {
@@ -1218,7 +1252,8 @@ struct StageGpuRenderer::Impl {
 
     void renderSlicePass(gs_texrender_t* src, gs_texrender_t* dst, const SliceDef& slice,
                          const ScreenDef& screen, const StageProject& project, int ow, int oh,
-                         TestPatternMode mode, gs_texture_t* stageTex, gs_texture_t* patternT) {
+                         TestPatternMode mode, gs_texture_t* stageTex, gs_texture_t* patternT,
+                         const SoftEdgeMap& autoEdges) {
         const bool masked = mode == TestPatternMode::Masked;
         gs_texture_t* baseTex = gs_texrender_get_texture(src);
         if (!baseTex) return;
@@ -1226,7 +1261,6 @@ struct StageGpuRenderer::Impl {
         float blendWidths[4] = {slice.output.blend.left, slice.output.blend.right,
                                 slice.output.blend.top, slice.output.blend.bottom};
         if (slice.output.blend.autoOverlap) {
-            const SoftEdgeMap autoEdges = computeSoftEdgeWidths(project);
             const auto it = autoEdges.find(slice.id);
             if (it != autoEdges.end()) {
                 blendWidths[0] = it->second.left;
@@ -1388,10 +1422,10 @@ struct StageGpuRenderer::Impl {
         }
         std::stable_sort(slices.begin(), slices.end(),
                          [](const SliceDef* a, const SliceDef* b) { return a->zOrder < b->zOrder; });
-
+        const SoftEdgeMap autoEdges = computeSoftEdgeWidths(project);
         for (const SliceDef* slice : slices) {
             renderSlicePass(workA, workB, *slice, screen, project, ow, oh, mode, stageTex,
-                            patternT);
+                            patternT, autoEdges);
             std::swap(workA, workB);
         }
         renderFinalize(target, gs_texrender_get_texture(workA), ow, oh, screen.adjustments, 0);
@@ -1414,13 +1448,19 @@ struct StageGpuRenderer::Impl {
         const uint64_t nowMs = steadyNowMs();
         if (forOutput && screen->delayMs > 0) {
             const uint64_t delay = static_cast<uint64_t>(std::max(0, screen->delayMs));
-            if (cache.delaySerial != appliedSerial) {
+            // Sample delayed frames at ~10 fps (CPU output cadence) or faster for short
+            // delays. 24 queued GPU targets then cover at least 2.4x the delay instead of
+            // overflowing at 60 fps and starving the output.
+            const uint64_t stepMs = std::max<uint64_t>(16, delay / 10);
+            if (cache.delaySerial != appliedSerial &&
+                (cache.lastDelayPushMs == 0 || nowMs >= cache.lastDelayPushMs + stepMs)) {
                 gs_texrender_t* tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
                 if (tr) {
                     renderScreenTexture(tr, scene->project, *screen, ow, oh, mode);
                     cache.delayed.push_back(ScreenDelayEntry{nowMs, tr});
                 }
                 cache.delaySerial = appliedSerial;
+                cache.lastDelayPushMs = nowMs;
                 const uint64_t cutoff = nowMs > delay ? nowMs - delay : 0;
                 while (cache.delayed.size() >= 2 && cache.delayed[1].timeMs <= cutoff) {
                     destroyTexrender(cache.delayed.front().tr);
@@ -1438,6 +1478,12 @@ struct StageGpuRenderer::Impl {
                 return gs_texrender_get_texture(cache.delayed.front().tr);
             }
             return nullptr;
+        }
+        if (screen->delayMs <= 0 && !cache.delayed.empty()) {
+            // Delay removed: release queued GPU targets before using the steady target.
+            for (ScreenDelayEntry& entry : cache.delayed) destroyTexrender(entry.tr);
+            cache.delayed.clear();
+            cache.lastDelayPushMs = 0;
         }
         if (cache.finalSerial != appliedSerial || !cache.finalTr) {
             if (!cache.finalTr) cache.finalTr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
@@ -1472,10 +1518,8 @@ struct StageGpuRenderer::Impl {
     }
 
     void updateFpsLocked() {
-        if (appliedSerial != lastFpsSerial) {
-            lastFpsSerial = appliedSerial;
-            ++fpsFrames;
-        }
+        // Count presented display callbacks (draw FPS), independent of scene revisions.
+        ++fpsFrames;
         const uint64_t now = steadyNowMs();
         if (fpsWindowStart == 0) fpsWindowStart = now;
         if (now > fpsWindowStart && now - fpsWindowStart >= 1000) {
@@ -1493,6 +1537,32 @@ struct StageGpuRenderer::Impl {
         if (!scene) return;
         renderStageIfNeeded();
         updateFpsLocked();
+
+        if (view == StageGpuView::ScreenOverview) {
+            std::vector<StageGpuScreenRect> rects;
+            {
+                std::lock_guard<std::mutex> lock(overlayMutex);
+                auto it = viewScreenRects.find(overlayKey);
+                if (it != viewScreenRects.end()) rects = it->second;
+            }
+            for (const StageGpuScreenRect& r : rects) {
+                if (r.w <= 0.0f || r.h <= 0.0f) continue;
+                int sw = 0;
+                int sh = 0;
+                gs_texture_t* screenTex = ensureScreenTexture(r.screenId, false, sw, sh);
+                if (!screenTex || sw <= 0 || sh <= 0) continue;
+                drawTextureToView(screenTex, viewW, viewH, r.x * static_cast<float>(viewW),
+                                  r.y * static_cast<float>(viewH),
+                                  r.w * static_cast<float>(viewW),
+                                  r.h * static_cast<float>(viewH), false);
+            }
+            auto ovIt = overlayTextures.find(overlayKey);
+            if (ovIt != overlayTextures.end() && ovIt->second.tex) {
+                drawTextureToView(ovIt->second.tex, viewW, viewH, 0.0f, 0.0f,
+                                  static_cast<float>(viewW), static_cast<float>(viewH), true);
+            }
+            return;
+        }
 
         gs_texture_t* tex = nullptr;
         int texW = 0;
@@ -1522,19 +1592,37 @@ struct StageGpuRenderer::Impl {
             float destX = 0.0f, destY = 0.0f, destW = static_cast<float>(viewW),
                   destH = static_cast<float>(viewH);
             if (view != StageGpuView::ScreenOutput) {
-                const float availX = insetPx;
-                const float availY = insetPx;
-                const float availW = std::max(1.0f, viewW - 2.0f * insetPx);
-                const float availH = std::max(1.0f, viewH - 2.0f * insetPx);
-                const float aspect = static_cast<float>(texW) / static_cast<float>(texH);
-                destW = availW;
-                destH = destW / aspect;
-                if (destH > availH) {
-                    destH = availH;
-                    destW = destH * aspect;
+                RectF customDest{};
+                bool hasCustom = false;
+                {
+                    std::lock_guard<std::mutex> lock(overlayMutex);
+                    auto it = customViewDests.find(overlayKey);
+                    if (it != customViewDests.end() && it->second.w > 0.0f &&
+                        it->second.h > 0.0f) {
+                        customDest = it->second;
+                        hasCustom = true;
+                    }
                 }
-                destX = availX + (availW - destW) * 0.5f;
-                destY = availY + (availH - destH) * 0.5f;
+                if (hasCustom) {
+                    destX = customDest.x * static_cast<float>(viewW);
+                    destY = customDest.y * static_cast<float>(viewH);
+                    destW = customDest.w * static_cast<float>(viewW);
+                    destH = customDest.h * static_cast<float>(viewH);
+                } else {
+                    const float availX = insetPx;
+                    const float availY = insetPx;
+                    const float availW = std::max(1.0f, viewW - 2.0f * insetPx);
+                    const float availH = std::max(1.0f, viewH - 2.0f * insetPx);
+                    const float aspect = static_cast<float>(texW) / static_cast<float>(texH);
+                    destW = availW;
+                    destH = destW / aspect;
+                    if (destH > availH) {
+                        destH = availH;
+                        destW = destH * aspect;
+                    }
+                    destX = availX + (availW - destW) * 0.5f;
+                    destY = availY + (availH - destH) * 0.5f;
+                }
             }
             drawTextureToView(tex, viewW, viewH, destX, destY, destW, destH, false);
         }
@@ -1632,6 +1720,26 @@ void StageGpuRenderer::clearOverlay(const std::string& key) {
 #else
     (void)key;
 #endif
+}
+
+void StageGpuRenderer::setViewCustomDest(const std::string& key, float normX, float normY,
+                                         float normW, float normH) {
+    std::lock_guard<std::mutex> lock(impl_->overlayMutex);
+    if (normW > 0.0f && normH > 0.0f) {
+        impl_->customViewDests[key] = RectF{normX, normY, normW, normH};
+    } else {
+        impl_->customViewDests.erase(key);
+    }
+}
+
+void StageGpuRenderer::setViewScreenRects(const std::string& key,
+                                          const std::vector<StageGpuScreenRect>& rects) {
+    std::lock_guard<std::mutex> lock(impl_->overlayMutex);
+    if (rects.empty()) {
+        impl_->viewScreenRects.erase(key);
+    } else {
+        impl_->viewScreenRects[key] = rects;
+    }
 }
 
 void StageGpuRenderer::drawView(const std::string& overlayKey, StageGpuView view,

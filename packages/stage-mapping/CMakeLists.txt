@@ -1,6 +1,6 @@
-# Rona Stage Mapping — in-repo package.
+# Rona Display — in-repo package (formerly "Rona Stage Mapping").
 # rona-stage-core is headless (no Qt, no OBS) and shared by:
-#   - rona-stage-mapping  (Standalone Mode executable)
+#   - rona-stage-mapping  (Standalone Mode executable; OUTPUT_NAME rona-display)
 #   - rona-stage-embedded (Advanced Display dialog linked into the main rona app)
 #   - rona-tests          (unit/integration tests of the shared core)
 
@@ -81,27 +81,38 @@ qt_add_executable(rona-stage-mapping WIN32
 )
 target_link_libraries(rona-stage-mapping PRIVATE rona-stage-ui rona-stage-core Qt6::Widgets)
 
+# Rebrand: the standalone product is "Rona Display" and ships as rona-display.exe.
+# The CMake target name and the .rsm JSON format id ("rona-stage-mapping") are kept for
+# build-script and document compatibility; only the produced binary name changes.
+set_target_properties(rona-stage-mapping PROPERTIES OUTPUT_NAME "rona-display")
+
 # Standalone Stage Mapping carries the same libobs runtime as RONA (agreed direction:
 # GPU pipeline for Windows D3D11 and macOS Metal). The build tree shares the staged OBS
 # runtime/output folder with rona.exe.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.26")
+    set(_rona_stage_copy_dir copy_directory_if_different)
+else()
+    set(_rona_stage_copy_dir copy_directory)
+endif()
+
 if(RONA_WITH_OBS AND APPLE AND EXISTS "${RONA_OBS_ROOT}/Frameworks/libobs.framework")
     target_link_options(rona-stage-mapping PRIVATE "-Wl,-rpath,@executable_path/../Frameworks")
     add_custom_command(TARGET rona-stage-mapping POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
+        COMMAND ${CMAKE_COMMAND} -E ${_rona_stage_copy_dir}
                 "${RONA_OBS_ROOT}/Frameworks" "$<TARGET_FILE_DIR:rona-stage-mapping>/../Frameworks"
         COMMENT "Staging OBS frameworks next to rona-stage-mapping")
     add_custom_command(TARGET rona-stage-mapping POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
+        COMMAND ${CMAKE_COMMAND} -E ${_rona_stage_copy_dir}
                 "${RONA_OBS_ROOT}/PlugIns" "$<TARGET_FILE_DIR:rona-stage-mapping>/../PlugIns"
         COMMENT "Staging OBS plugins next to rona-stage-mapping")
 elseif(RONA_WITH_OBS AND WIN32 AND EXISTS "${RONA_OBS_ROOT}/lib/obs.lib")
     add_custom_command(TARGET rona-stage-mapping POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
+        COMMAND ${CMAKE_COMMAND} -E ${_rona_stage_copy_dir}
                 "${RONA_OBS_ROOT}/stage" "${CMAKE_BINARY_DIR}"
         COMMENT "Staging OBS runtime into the build tree (standalone Stage Mapping)")
     if(EXISTS "${RONA_OBS_ROOT}/qt/Qt6Core.dll")
         add_custom_command(TARGET rona-stage-mapping POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory
+            COMMAND ${CMAKE_COMMAND} -E ${_rona_stage_copy_dir}
                     "${RONA_OBS_ROOT}/qt" "$<TARGET_FILE_DIR:rona-stage-mapping>"
             COMMENT "Deploying the OBS Qt runtime next to rona-stage-mapping")
     endif()

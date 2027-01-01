@@ -28,7 +28,7 @@ struct AudioPreferences {
 
 /// Video output sharing. Spout2 is optional at build time; the preference persists either way.
 struct VideoPreferences {
-    /// RONA Stage Mapping (Advanced Display / standalone) shared-memory output.
+    /// RONA Display (Advanced Display / standalone) shared-memory output.
     bool stageOutputEnabled = false;
     bool spoutEnabled = false;
     std::string spoutSenderName = "Rona Output";

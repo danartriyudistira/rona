@@ -707,6 +707,50 @@ Point2f evaluateWarpOffset(const WarpMesh& mesh, float u, float v) {
     return warpOffset(mesh, u, v);
 }
 
+bool subdivideWarpMesh(WarpMesh& mesh, int maxNodes) {
+    int oldCols = mesh.cols;
+    int oldRows = mesh.rows;
+    bool sourceBezier = mesh.bezier;
+    const bool valid =
+        oldCols >= 2 && oldRows >= 2 &&
+        mesh.offsets.size() == static_cast<size_t>(oldCols) * static_cast<size_t>(oldRows);
+    if (!valid) {
+        // No usable grid yet: treat the output quad as an identity 2x2 control grid.
+        oldCols = 2;
+        oldRows = 2;
+        mesh.cols = 2;
+        mesh.rows = 2;
+        mesh.offsets.assign(4, Point2f{0.0f, 0.0f});
+        // An empty/malformed grid has no Bezier cage to preserve; start editable and linear.
+        sourceBezier = false;
+        mesh.bezier = false;
+    }
+
+    const int cap = std::max(2, maxNodes);
+    const int newCols = std::min(cap, 2 * oldCols - 1);
+    const int newRows = std::min(cap, 2 * oldRows - 1);
+    // A linear grid already at the density cap has nothing to add. A Bezier grid is baked to a
+    // linear mesh below, so the mode conversion itself is still a meaningful operation.
+    if (newCols == oldCols && newRows == oldRows && !sourceBezier) return false;
+
+    WarpMesh denser;
+    denser.cols = newCols;
+    denser.rows = newRows;
+    // Subdivision bakes to an editable linear grid (see warpOffset resampling above).
+    denser.bezier = false;
+    denser.offsets.resize(static_cast<size_t>(newCols) * static_cast<size_t>(newRows),
+                          Point2f{0.0f, 0.0f});
+    for (int r = 0; r < newRows; ++r) {
+        const float v = static_cast<float>(r) / static_cast<float>(newRows - 1);
+        for (int c = 0; c < newCols; ++c) {
+            const float u = static_cast<float>(c) / static_cast<float>(newCols - 1);
+            denser.offsets[static_cast<size_t>(r) * newCols + c] = warpOffset(mesh, u, v);
+        }
+    }
+    mesh = std::move(denser);
+    return true;
+}
+
 std::vector<Point2f> flattenMaskPolygon(const MaskDef& mask) {
     if (mask.bezier) return smoothClosedBezier(mask.points);
     return mask.points;

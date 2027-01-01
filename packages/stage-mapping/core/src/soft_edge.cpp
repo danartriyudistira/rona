@@ -3,6 +3,7 @@
 #include "stage_mapping/soft_edge.h"
 
 #include "stage_mapping/defaults.h"
+#include "stage_mapping/project.h"
 
 #include <algorithm>
 #include <cmath>
@@ -133,6 +134,120 @@ SoftEdgeMap computeSoftEdgeWidths(const StageProject& project) {
         result[entry.id] = w;
     }
     return result;
+}
+
+std::vector<DisplayOverlapInfo> detectDisplayOverlaps(const StageProject& project) {
+    std::vector<DisplayOverlapInfo> overlaps;
+    const StageDef* stage = activeStage(project);
+    if (!stage) return overlaps;
+    const float stageW = static_cast<float>(std::max(1, stage->canvasWidth));
+    const float stageH = static_cast<float>(std::max(1, stage->canvasHeight));
+
+    struct ScreenBox {
+        const ScreenDef* screen = nullptr;
+        Bounds box{};
+    };
+    std::vector<ScreenBox> boxes;
+    for (const ScreenDef& screen : project.displays) {
+        if (!screen.enabled) continue;
+        const auto corners = screenStageCorners(screen, *stage);
+        Bounds b{corners[0].x, corners[0].y, corners[0].x, corners[0].y};
+        for (const Point2f& c : corners) {
+            b.x0 = std::min(b.x0, c.x);
+            b.y0 = std::min(b.y0, c.y);
+            b.x1 = std::max(b.x1, c.x);
+            b.y1 = std::max(b.y1, c.y);
+        }
+        boxes.push_back(ScreenBox{&screen, b});
+    }
+
+    auto screenHasActiveBlend = [&](uint64_t screenId, bool horizontal) {
+        bool anySlice = false;
+        for (const SliceDef& slice : project.slices) {
+            if (slice.screenId != screenId || !slice.enabled || slice.input.bypass) continue;
+            anySlice = true;
+            if (slice.output.blend.autoOverlap) return true;
+            if (horizontal &&
+                (slice.output.blend.left > 0.001f || slice.output.blend.right > 0.001f))
+                return true;
+            if (!horizontal &&
+                (slice.output.blend.top > 0.001f || slice.output.blend.bottom > 0.001f))
+                return true;
+        }
+        return anySlice && false;
+    };
+
+    const float eps = defaults::kSoftEdgeTouchEps;
+    for (size_t i = 0; i < boxes.size(); ++i) {
+        for (size_t j = i + 1; j < boxes.size(); ++j) {
+            const Bounds& a = boxes[i].box;
+            const Bounds& b = boxes[j].box;
+            const float x0 = std::max(a.x0, b.x0);
+            const float y0 = std::max(a.y0, b.y0);
+            const float x1 = std::min(a.x1, b.x1);
+            const float y1 = std::min(a.y1, b.y1);
+            const float w = x1 - x0;
+            const float h = y1 - y0;
+            if (w <= eps || h <= eps) continue;
+            const float aw = std::max(a.x1 - a.x0, 1e-3f);
+            const float ah = std::max(a.y1 - a.y0, 1e-3f);
+            const float bw = std::max(b.x1 - b.x0, 1e-3f);
+            const float bh = std::max(b.y1 - b.y0, 1e-3f);
+            const float minW = std::min(aw, bw);
+            const float minH = std::min(ah, bh);
+
+            DisplayOverlapInfo info;
+            info.screenA = boxes[i].screen->id;
+            info.screenB = boxes[j].screen->id;
+            info.stageRect = RectF{x0, y0, w, h};
+            info.overlapWidthPx = w * stageW;
+            info.overlapHeightPx = h * stageH;
+            info.fullStack = (w >= minW - eps) && (h >= minH - eps);
+            info.horizontal = (w / minW) <= (h / minH);
+            info.recommendedFractionA = std::clamp(
+                info.horizontal ? (w / aw) : (h / ah), 0.0f, defaults::kMaxEdgeBlendWidth);
+            info.recommendedFractionB = std::clamp(
+                info.horizontal ? (w / bw) : (h / bh), 0.0f, defaults::kMaxEdgeBlendWidth);
+            info.blendConfigured = !info.fullStack &&
+                                   screenHasActiveBlend(info.screenA, info.horizontal) &&
+                                   screenHasActiveBlend(info.screenB, info.horizontal);
+            overlaps.push_back(info);
+        }
+    }
+    return overlaps;
+}
+
+bool applyRecommendedEdgeBlend(StageProject& project, uint64_t screenId) {
+    const auto overlaps = detectDisplayOverlaps(project);
+    std::set<uint64_t> targetScreens;
+    for (const DisplayOverlapInfo& ov : overlaps) {
+        if (ov.fullStack) continue;
+        if (screenId == 0 || ov.screenA == screenId || ov.screenB == screenId) {
+            targetScreens.insert(ov.screenA);
+            targetScreens.insert(ov.screenB);
+        }
+    }
+    if (targetScreens.empty()) return false;
+    bool changed = false;
+    for (uint64_t id : targetScreens) {
+        bool hasSlice = false;
+        for (SliceDef& slice : project.slices) {
+            if (slice.screenId != id) continue;
+            hasSlice = true;
+            if (!slice.output.blend.autoOverlap) {
+                slice.output.blend.autoOverlap = true;
+                changed = true;
+            }
+        }
+        if (!hasSlice) {
+            matchScreenSlicesToDisplay(project, id);
+            for (SliceDef& slice : project.slices) {
+                if (slice.screenId == id) slice.output.blend.autoOverlap = true;
+            }
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 } // namespace rona::stage

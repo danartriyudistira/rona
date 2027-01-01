@@ -10827,7 +10827,7 @@ void MainWindow::showOutputsDialog() {
     layout->addWidget(hint);
 
     auto* buttons = new QHBoxLayout();
-    // Advanced Display (Stage Mapping) is hidden for now while the feature is unfinished.
+    // Advanced Display (Rona Display) is hidden for now while the feature is unfinished.
     auto* advancedDisplay = new QPushButton(QStringLiteral("Advanced Display..."), dialog);
     advancedDisplay->setVisible(false);
     buttons->addStretch(1);
@@ -10868,8 +10868,8 @@ void MainWindow::showStageMappingDialog() {
             comp_.stage_mapping = ref;
             setStatusNotice(
                 ref.projectPath.empty()
-                    ? QStringLiteral("Stage Mapping: reference cleared")
-                    : QStringLiteral("Stage Mapping: %1%2")
+                    ? QStringLiteral("Rona Display: reference cleared")
+                    : QStringLiteral("Rona Display: %1%2")
                           .arg(QString::fromStdString(ref.projectPath))
                           .arg(ref.advancedDisplay ? QStringLiteral(" (Advanced Display)")
                                                    : QString()),

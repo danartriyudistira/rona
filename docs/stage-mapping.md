@@ -1,7 +1,8 @@
-# Rona Stage Mapping
+# Rona Display
 
-Rona Stage Mapping adalah modul display management & video mapping di dalam repository
-`rona` (`packages/stage-mapping`). Alur 3 tab mengikuti pipeline:
+Rona Display (sebelumnya **Rona Stage Mapping**) adalah modul display management &
+video mapping di dalam repository `rona` (`packages/stage-mapping`). Alur 3 tab
+mengikuti pipeline:
 
 ```
 RONA Composition / Dummy / Spout
@@ -22,28 +23,37 @@ dua centang input default di toolbar:
   Stage bila aspect/resolusi berbeda. User **uncheck Rona** bila ingin memakai
   **+ Add Source** (Spout/NDI/Media/Web/Rona). Agar RONA mengirim output, aktifkan
   **Edit → Settings → Video → Output to Stage** (di atas Spout2/Syphon); receiver Rona di
-  Stage Mapping (standalone maupun Advanced Display) langsung menangkap frame tersebut.
+  Rona Display (standalone maupun Advanced Display) langsung menangkap frame tersebut.
 - **Test Card (Dummy)** — test card bawaan untuk kondisi belum ada source.
 Keduanya saling eksklusif (mencentang salah satu mematikan yang lain). Saat tidak ada
 source dan Rona belum running, Stage menampilkan background kosong dengan status
 "waiting for RONA Output".
 
-Source nyata: **Spout** via SpoutDX; **NDI** via runtime NDI dinamis; **Media (Video/Image)**
-via FFmpeg/Qt image; **Web** via HTTP snapshot/MJPEG; **Rona** via shared-memory IPC.
+Source nyata: **Rona** via shared-memory IPC; **Spout** via SpoutDX (Windows-only,
+  receiver; sender belum diimplementasi di Rona Display); **NDI** via runtime NDI
+  dinamis (Windows-only loader DLL, receiver; sender belum diimplementasi); **Media
+  (Video/Image)** via FFmpeg/Qt image; **Web** via HTTP snapshot/MJPEG; **Rona** via
+  shared-memory IPC.
 
 ## 1. Mode Instalasi
 
 | Mode | Target build | Cara jalan |
 |---|---|---|
-| **Standalone Mode** | `rona-stage-mapping` (`build/bin/64bit/rona-stage-mapping.exe`) | Jalan mandiri tanpa RONA |
-| **Bundled Installer** | `rona` + `rona-stage-mapping` | `package-release.ps1` menyalin seluruh `bin/64bit`; `Rona.iss` menambah shortcut **Rona Stage Mapping** |
+| **Standalone Mode** | target `rona-stage-mapping` → `rona-display.exe` (`build-release/bin/64bit/rona-display.exe`) | Jalan mandiri tanpa RONA |
+| **Bundled Installer** | `rona` + `rona-display` | `package-release.ps1` menyalin seluruh `bin/64bit`; `Rona.iss` menambah shortcut **Rona Display** |
 | **Embedded / Advanced Display** | `rona-stage-embedded` | RONA: **Output → Advanced Display...** memakai editor/tabs yang sama dan menyimpan referensi `.rsm` di `.rona` |
+
+> **Kompatibilitas rebrand:** nama produk, judul jendela, shortcut Start Menu, dan nama
+> file exe sekarang **Rona Display** / `rona-display.exe`. Nama target CMake
+> (`rona-stage-mapping`) dan token format JSON `.rsm` (`"format": "rona-stage-mapping"`)
+> **dipertahankan** agar skrip build dan dokumen `.rsm` lama tetap berfungsi. Launcher
+> `run-stagemapping.cmd` menerima `rona-display.exe` maupun `rona-stage-mapping.exe`.
 
 Build standalone:
 
 ```powershell
 cmake --build build-release --target rona-stage-mapping
-.\build-release\bin\64bit\rona-stage-mapping.exe [--project show.rsm]
+.\build-release\bin\64bit\rona-display.exe [--project show.rsm]
 ```
 
 Tes:
@@ -54,6 +64,17 @@ Tes:
 ```
 
 ## 2. Tiga Tab
+
+**Navigasi kanvas (semua tab — Stage, Input, Output):**
+- **Scroll wheel** = zoom in/out di sekitar posisi kursor (rentang 0.1×–16×).
+- **Middle-click drag** = pan kanvas.
+- **Klik kanan kanvas → Reset View** = kembalikan zoom 1× / posisi awal (tab Stage/Input).
+  Di tab Output, klik kanan pada shape Screen memberi menu **Zoom to Selected Screen** /
+  **Show All (Zoom Out)**; klik kanan di luar shape tetap memakai menu tersebut.
+- Zoom/pan berlaku sama untuk jalur GPU libobs maupun fallback CPU; overlay gizmo,
+  hit-testing, dan drag transform tetap mengikuti area kanvas yang di-zoom/pan. Di tab
+  Output, zoom/pan bekerja pada workspace bersama yang memuat semua shape Screen, dan
+  koordinat slice tetap dipetakan ke rect shape Screen masing-masing.
 
 ### Tab **Stage** — Stage Composition (OBS-style Scenes)
 - **Multiple Stage scenes**: combo **Stage** untuk switch antar Stage (seperti Scene OBS);
@@ -100,6 +121,12 @@ Tes:
   `21:9`, `9:16`, atau desimal/rasio bebas seperti `1.777`). Cukup ubah **Width** atau
   **Height** salah satu; dimensi lainnya terisi otomatis mengikuti aspect ratio
   (mis. Height 1080 pada 16:9 → Width 1920; Height 720 → Width 1280).
+- **Aspect = Auto (resolusi manual bebas)**: pilih **Auto** di urutan pertama dropdown Aspect
+  untuk membuka kunci rasio. Pada mode ini **Width dan Height keduanya bebas** — mengubah salah
+  satu tidak mengubah yang lain, sehingga user dapat mengetik resolusi manual apa pun
+  (mis. `1000 × 400`); rasio kanvas diturunkan otomatis dari W × H. Memilih preset atau mengetik
+  rasio lagi mengunci kembali W/H. Pilihan Auto adalah mode edit UI (tidak disimpan sebagai field
+  baru di `.rsm`; yang tersimpan tetap `canvasWidth`/`canvasHeight`).
 - Sources: status `live`/`stale`/`disconnected` dan fallback `hold_last_frame`/`black`.
 - Output tab ini: satu raster Stage aktif yang dipakai tab Input/Output.
 
@@ -116,10 +143,31 @@ Tes:
   drag vertex polygon, numeric fields.
 
 ### Tab **Output** — Output Transformation + Screen
-- Kanvas menampilkan raster **Screen** terpilih; overlay kalibrasi dipisah dari clean live
-  output (`StageOutputWindow`).
+- **Satu kanvas/panel bersama**: semua Screen di project digambar sebagai **shape layar**
+  di dalam satu workspace kanvas (bukan kanvas/kartu terpisah). Shape ditata otomatis
+  memakai grid adaptif terhadap rasio kanvas; tiap shape menampilkan preview output Screen
+  tersebut (GPU multi-texture `ScreenOverview` maupun fallback CPU), border seleksi, label
+  nama + resolusi, serta gizmo slice/perspektif/mesh yang koordinatnya tetap screen-local
+  terhadap rect shape itu.
+- **Klik kiri pada shape Screen** memilih Screen tersebut (menyelaraskan daftar
+  Screens→Slices, combo Screen, dan panel properti); klik kiri pada corner/body slice di
+  dalam shape langsung mengedit perspektif/posisi slice tersebut.
+- **Klik kanan pada shape Screen** memunculkan:
+  - **Zoom to Selected Screen** — zoom/pan workspace sehingga shape Screen terpilih memenuhi
+    kanvas untuk mengedit slice/perspektif/mesh-nya.
+  - **Show All (Zoom Out)** — reset zoom/pan ke tampilan seluruh Screen dalam workspace.
+  Scroll wheel dan middle-drag tetap melakukan zoom/pan bebas pada workspace yang sama.
+- Overlay kalibrasi dipisah dari clean live output (`StageOutputWindow`).
 - Slice output: placement X/Y/scale/rotation, perspective 4-corner (drag handle), warp mesh
-  grid (linear / **Bezier** cubic patch atau Catmull-Rom, offset per node), output masks
+  grid (linear / **Bezier** cubic patch atau Catmull-Rom, offset per node). Tombol
+  **Subdivide Mesh** di panel Output menambah satu subdivisi grid (jumlah node per sumbu
+  menjadi `2n-1`, hingga 32) dengan menyisipkan titik tengah dan meresample offset secara
+  bilinear, sehingga bentuk warp yang sudah ada tetap terjaga; klik berulang untuk grid lebih
+  rapat. Pada mesh **linear**, titik-titik node interior/subdivisi di kanvas Output dapat
+  langsung **di-drag** (handle biru kecil; 4 sudut grid tetap memakai handle perspektif
+  C1–C4); posisi pointer di-inverse melalui transform Output + homografi perspektif menjadi
+  offset node screen-local. Node mesh **Bezier** ditampilkan sebagai titik redup dan belum
+  di-drag 1:1 (titik kontrolnya tidak berada pada permukaan evaluasi). Output masks
   (polygon/bezier + invert), flip H/V, color correction RGB/brightness/contrast,
   **Soft Edge** (edge blend kiri/kanan/atas/bawah manual, atau **Auto Overlap** yang
   menghitung lebar fade dari overlap region Input antar-slice memakai kurva Paul Bourke
@@ -218,7 +266,7 @@ Referensi `.rona`: field aditif `stage_mapping{project, advanced_display, auto_c
 
 Preferensi global `video.stageOutputEnabled` (`preferences.json`) mengaktifkan **Output to
 Stage** di RONA: frame program dikirim lewat shared-memory channel Rona Output dan diterima
-oleh Stage Mapping tanpa perlu membuka Advanced Display.
+oleh Rona Display tanpa perlu membuka Advanced Display.
 
 ## 5. Fase 2 (Stub)
 `ProjectorStackingConfig` + manual fine-tune/lock round-trip di `.rsm`;
@@ -226,7 +274,8 @@ oleh Stage Mapping tanpa perlu membuka Advanced Display.
 
 ## 5b. GPU Pipeline (libobs / arsitektur RONA)
 
-Stage Mapping memakai pipeline GPU milik RONA (libobs) untuk Stage, Input Selection, dan
+
+Rona Display memakai pipeline GPU milik RONA (libobs) untuk Stage, Input Selection, dan
 Output Transformation. `StageCompositor` CPU di `rona-stage-core` tetap ada sebagai
 referensi headless untuk unit test/self-test parity dan fallback UI saat GPU tidak
 tersedia.
@@ -234,7 +283,8 @@ tersedia.
 - **Adapter GPU** ada di `packages/stage-mapping/gpu/`:
   - `stage_gpu_host` — memakai `rona::ObsHost` yang sama dengan RONA (target `rona-obs-host`).
     Di embedded Advanced Display, libobs RONA yang sudah berjalan langsung dipakai; di
-    standalone, `rona-stage-mapping` men-start `ObsHost` sendiri (runtime OBS ikut di-stage
+    standalone, `rona-display` (`rona-display.exe`; target CMake `rona-stage-mapping`)
+    men-start `ObsHost` sendiri (runtime OBS ikut di-stage
     oleh CMake untuk Windows D3D11 dan macOS Metal).
   - `stage_gpu_display` — `obs_display` pada HWND/NSView native Qt (pola yang sama dengan
     `PreviewDisplay` RONA); callback gambar berjalan di graphics thread libobs.
@@ -248,19 +298,23 @@ tersedia.
       juga dirender di GPU.
     - Mask/polygon validity/warp LUT di-bake sekali dan di-cache per hash; homografi
       dihitung di `rona-stage-core` (helper geometri yang sama dengan CPU).
-- **Presentasi**: kanvas Stage/Input/Output dan `StageOutputWindow` menjadi native libobs
-  display (tanpa readback piksel). Gizmo/handle/kalibrasi/Render Info digambar Qt sebagai
-  tekstur overlay transparan lalu dikomposisikan GPU di atas texture scene.
+- **Presentasi**: kanvas Stage/Input dan setiap kanvas Screen di tab Output (satu native
+  libobs display per Screen, key overlay `output-<screenId>`) serta `StageOutputWindow`
+  menjadi native libobs display (tanpa readback piksel). Gizmo/handle/kalibrasi/Render Info
+  digambar Qt sebagai tekstur overlay transparan lalu dikomposisikan GPU di atas texture
+  scene. Destinasi tekstur scene dinormalisasi per kanvas (`setViewCustomDest`) mengikuti
+  zoom/pan aktif sehingga GPU dan overlay Qt selalu sejajar.
 - **Interaksi**: drag transform hanya mengubah model + revision scene + overlay; tidak ada
   render raster CPU di UI thread. Render berjalan di graphics thread libobs dan di-cache
   per revision scene/screen. Snapshot scene hanya di-publish ulang bila isi project/frame
-  berubah (hash), sehingga cache revision tidak churn tiap tick. Outline/handle layer
-  mengikuti rotasi source; tahan **Shift** saat scale corner/edge untuk mengunci aspect
-  ratio (berlaku juga untuk layer terotasi).
+  berubah (hash), sehingga cache revision tidak churn tiap tick. Transform guide layer:
+  outline dual-stroke (gelap+terang) agar terbaca di semua konten, 4 titik pojok + 4 titik
+  sisi, dan knob rotasi di atas source; semua mengikuti rotasi source. Tahan **Shift** saat
+  scale corner/edge untuk mengunci aspect ratio; tahan **Shift** saat rotasi untuk snap 15°.
 - **Fallback**: `RONA_STAGE_GPU=0`, build tanpa libobs, atau kegagalan start runtime OBS
   membuat editor kembali memakai `StageCompositor` CPU (summary `[CPU]` vs
   `[GPU libobs]`).
-- **Diagnostik parity**: `rona-stage-mapping.exe --gpu-selftest <folder>` merender scene uji
+- **Diagnostik parity**: `rona-display.exe --gpu-selftest <folder>` merender scene uji
   di CPU (core) dan GPU, menulis `report.txt` + PNG (`cpu_screen.png`, `gpu_screen.png`,
   mode `gpu_mode_*.png`). Scene uji dengan mask, perspektif, mesh, polygon, soft-edge, blend,
   dan screen adjustments menghasilkan mean absolute difference ±0.3/255 dan mean selisih
@@ -268,7 +322,7 @@ tersedia.
 
 ## 6. Uji Manual
 
-1. **Standalone tanpa RONA**: jalankan `rona-stage-mapping.exe`; tab Stage menampilkan
+1. **Standalone tanpa RONA**: jalankan `rona-display.exe` (atau `run-stagemapping.cmd`); tab Stage menampilkan
    Dummy Pattern; tab Input memilih region Stage; tab Output menampilkan Screen; Open Output
    Window menampilkan clean output.
 2. **Stage layout**: ubah canvas size, Add Source Spout (isi sender) / Add Instance;
@@ -282,10 +336,53 @@ tersedia.
    auto overlap, warp mesh/Bezier, flip, color correction, output mask, screen delay dan
    enabled; toggle Calibration Overlay vs clean window; toggle Test Card untuk alignment.
 5. **Multi-screen**: Add Screen, set type Virtual/Spout/NDI/Display, Add Slice, pilih region
-   Stage berbeda; Save `.rsm`, tutup, buka lagi → semua field round-trip.
-6. **Migrasi**: buka `.rsm` v1 lama → tampil di 3 tab dan tersimpan sebagai v3.
-7. **Transform Stage**: layer dengan rotasi menampilkan garis tepi + 8 handle mengikuti
-   rotasi source; tahan **Shift** saat drag corner/edge → aspect ratio tetap terkunci.
-   Summary menampilkan `[GPU libobs]`.
-8. **Fallback CPU**: jalankan standalone dengan `RONA_STAGE_GPU=0` (PowerShell:
+   Stage berbeda; Save `.rsm`, tutup, buka lagi → semua field round-trip. Tab Output
+   menampilkan **satu kanvas** berisi semua Screen sebagai shape; klik kiri shape untuk
+   memilih, klik kanan → **Zoom to Selected Screen** untuk memfokuskan satu shape, dan
+   **Show All (Zoom Out)** untuk kembali melihat semua Screen.
+6. **Zoom/Pan kanvas**: di tab Stage, Input, dan Output scroll wheel untuk zoom (mengikuti
+   titik kursor) dan drag tombol tengah untuk pan; gizmo/handle dan drag transform harus tetap
+   mengikuti konten. Klik kanan → Reset View mengembalikan 1×. Ulangi dengan
+   `RONA_STAGE_GPU=0` untuk jalur CPU.
+7. **Migrasi**: buka `.rsm` v1 lama → tampil di 3 tab dan tersimpan sebagai v3.
+8. **Transform Stage**: layer terpilih menampilkan garis tepi + 8 handle + knob rotasi
+   mengikuti rotasi source; drag body = move, drag corner/edge = scale, drag knob = rotate
+   (Shift = snap 15°), Shift + scale = aspect ratio terkunci, Alt + drag edge/corner = crop.
+   Klik layer di daftar maupun di kanvas harus langsung memunculkan guide.
+9. **Fallback CPU**: jalankan standalone dengan `RONA_STAGE_GPU=0` (PowerShell:
    `$env:RONA_STAGE_GPU="0"`); summary `[CPU]` dan semua fitur tetap berfungsi.
+
+## 7. Status & Batasan Platform (S0.1)
+
+- **Windows**: Spout receiver & NDI receiver berjalan. Spout sender belum diimplementasi
+  di Rona Display (Output Spout/NDI hanya bisa dipilih tapi tidak menghasilkan stream
+  nyata). NDI runtime hanya Windows DLL (`Processing.NDI.Lib.x64.dll`). IPC shared-memory
+  cross-process bekerja lewat named file mapping. Semua source (Spout, NDI, Media, Web,
+  Rona) dapat diterima di Standalone dan Embedded mode.
+- **macOS**: IPC shared-memory hanya in-process (`inProcessBuffers()`). Tidak ada
+  cross-process RONA→Rona Display frame. Tidak ada receiver Syphon. Spout receiver
+  tidak tersedia (`RONA_STAGE_HAVE_SPOUT && _WIN32`). Loader runtime NDI tidak ada.
+  Source `Capture` dan `WebRtmp` tidak memiliki receiver bawaan (ditandai
+  `requiresExternalBridge=true`); Web receiver hanya snapshot/MJPEG. Standalone
+  `rona-display` (standalone; target `rona-stage-mapping`) tidak menerima frame RONA
+  lintas proses. Advanced Display
+  tetap tersembunyi di `main_window.cpp:10804-10806`.
+- **Linux**: Tidak diuji secara otomatis di CI. Fallback ke in-process buffer saja.
+  Spout/NDI receiver tidak tersedia. Gunakan untuk pengembangan jika platform
+  didukung, tetapi production cross-process transport belum diverifikasi.
+- **Advanced Display**: Ternyata `setVisible(false)` di `src/rona/ui/main_window.cpp:10805` +
+  tidak terhubung ke layout maupun `showStageMappingDialog()`. Fitur ini WIP dan belum
+  bisa diaktifkan pengguna tanpa perubahan kode. Lifecycle: menutup dialog memanggil
+  `shutdownOutputs()` dan menghentikan semua layar output; `.rsm` tidak auto-dibuka
+  dari `.rana` saat load project.
+- **Output type**: `ScreenOutputType::Spout` / `Ndi` / `Virtual` dipilih di UI dan
+  diserialisasi di `.rsm`, tetapi tidak ada sender implementasi. `Display` adalah
+  satu-satunya output yang menghasilkan jendela aktif (fullscreen hanya untuk indeks
+  layar > 0, special-case). `Virtual Output` adalah tipe tanpa sender nyata (diberikan
+  sebagai placeholder untuk konfigurasi warp/mask tanpa output fisik).
+- **Projector stacking Phase 2**: `autoAlignProjectorStack()` mengembalikan
+  `implemented=false`; hanya kontrak config + fine-tune/lock round-trip di `.rsm`.
+
+Keterangan: status ini akan diperbarui saat transport sender, receiver lintas OS, dan
+Advanced Display diaktifkan resmi. Untuk rilis v0.3.0, fitur ini tetap di balik flag
+dan dokumentasi ini menjaga kejujuran antar-divisi.

@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "stage_mapping/compositor.h"
 #include "stage_mapping/types.h"
@@ -11,9 +12,19 @@
 namespace rona::stage {
 
 enum class StageGpuView {
-    Stage,         ///< Stage composition preview (Stage tab + Input tab background)
-    ScreenPreview, ///< Selected Screen preview (Output tab)
-    ScreenOutput,  ///< Clean full-window output (StageOutputWindow)
+    Stage,          ///< Stage composition preview (Stage tab + Input tab background)
+    ScreenPreview,  ///< Selected Screen preview
+    ScreenOverview, ///< Output tab overview: every Screen drawn as a shape in one canvas
+    ScreenOutput,   ///< Clean full-window output (StageOutputWindow)
+};
+
+/// Normalized 0..1 view rect for one screen inside a StageGpuView::ScreenOverview canvas.
+struct StageGpuScreenRect {
+    uint64_t screenId = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
 };
 
 /// libobs GPU implementation of the Stage -> Input -> Output pipeline.
@@ -44,6 +55,17 @@ public:
     void setOverlay(const std::string& key, int width, int height, uint64_t version,
                     std::vector<uint8_t> rgba);
     void clearOverlay(const std::string& key);
+
+    /// UI thread: optional normalized 0..1 destination rect inside the view for the base
+    /// Stage/Screen texture (used by Tab Input when a native Display extends outside Stage).
+    /// Pass normW <= 0 or normH <= 0 to revert to standard letterbox fit.
+    void setViewCustomDest(const std::string& key, float normX, float normY, float normW,
+                           float normH);
+
+    /// UI thread: per-screen normalized 0..1 view rects for StageGpuView::ScreenOverview.
+    /// Pass an empty vector to clear.
+    void setViewScreenRects(const std::string& key,
+                            const std::vector<StageGpuScreenRect>& rects);
 
     /// libobs graphics thread (inside an obs_display draw callback): render / present the
     /// requested view. `insetPx` is the letterbox inset for preview canvases (physical px).

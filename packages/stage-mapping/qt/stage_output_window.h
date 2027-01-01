@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <mutex>
 
 #include "stage_gpu_display.h"
 #include "stage_mapping/types.h"
@@ -60,6 +61,7 @@ private:
     QString renderInfoCaption_;
     int resolutionW_ = 0;
     int resolutionH_ = 0;
+    mutable std::mutex frameTimesMutex_;
     std::deque<qint64> frameTimesNs_;
     std::shared_ptr<StageGpuRenderer> gpu_;
     StageGpuDisplay gpuDisplay_;

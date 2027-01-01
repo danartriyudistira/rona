@@ -452,12 +452,13 @@ void SourceRuntime::poll(uint64_t nowMs) {
             entry.lastFrame = std::move(pattern);
             entry.state.hasFrame = true;
             entry.state.sequence = tick;
+            entry.state.frameRevision += 1;
             entry.state.timestampMs = now;
             entry.state.status = SourceStatus::Live;
             entry.state.detail = "Internal test pattern";
             continue;
         }
-        // Senders/bridges may start after Stage Mapping configured the source; retry the
+        // Senders/bridges may start after Rona Display configured the source; retry the
         // shared-memory channel until it exists so late-started Rona Output/adapters work.
         if (entry.reader && !entry.reader->isOpen()) {
             entry.reader->open(channelNameForSource(def));
@@ -469,6 +470,7 @@ void SourceRuntime::poll(uint64_t nowMs) {
             entry.lastFrame = std::move(fresh);
             entry.state.hasFrame = true;
             entry.state.sequence = seq;
+            entry.state.frameRevision += 1;
             entry.state.timestampMs = stamp ? stamp : now;
         }
         if (!entry.state.hasFrame || entry.state.timestampMs == 0) {
@@ -502,6 +504,7 @@ void SourceRuntime::ingestFrame(uint64_t sourceId, Image frame, uint64_t nowMs) 
     entry.lastFrame = std::move(frame);
     entry.state.hasFrame = true;
     entry.state.sequence += 1;
+    entry.state.frameRevision += 1;
     entry.state.timestampMs = nowMs ? nowMs : epochNowMs();
     entry.state.status = SourceStatus::Live;
     entry.state.detail = "Live";

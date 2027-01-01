@@ -50,4 +50,20 @@ bool patchScreenStream(StageProject& project, uint64_t screenId, ScreenOutputTyp
                        const std::string& streamName = {});
 bool patchScreenDisplay(StageProject& project, uint64_t screenId, const DisplayDef& display);
 
+/// Native Stage-space footprint of `screen` on `stage` (normalized 0..1 Stage coordinates,
+/// unrotated rect; may be < 1 when Stage is larger than Display or > 1 when smaller).
+RectF screenStageRect(const ScreenDef& screen, const StageDef& stage);
+
+/// Four Stage-UV corners (TL, TR, BR, BL) of `screen` on `stage`, including `stageRotationDeg`.
+std::array<Point2f, 4> screenStageCorners(const ScreenDef& screen, const StageDef& stage);
+
+/// Remaps every slice owned by `screenId` from the Display's previous Stage rect/rotation
+/// into its current `screenStageRect` / `stageRotationDeg`, keeping relative sub-slices intact.
+void syncScreenSlicesToStageTransform(StageProject& project, uint64_t screenId,
+                                      const RectF& oldStageRect, float oldRotationDeg);
+
+/// Snaps all slices owned by `screenId` (creating one if none exists) to match the Display's
+/// exact native footprint and rotation on the active Stage.
+void matchScreenSlicesToDisplay(StageProject& project, uint64_t screenId);
+
 } // namespace rona::stage

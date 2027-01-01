@@ -304,6 +304,14 @@ struct ScreenDef {
     std::string outputName;
     ScreenAdjustments adjustments;
     int delayMs = 0;
+    /// Input-tab placement of this Display on the active Stage canvas (in Stage pixels).
+    /// At scale (1, 1) the Display uses its native pixel resolution (`width x height`), so
+    /// the Stage can be larger or smaller than the Display.
+    float stageX = 0.0f;
+    float stageY = 0.0f;
+    float stageScaleX = 1.0f;
+    float stageScaleY = 1.0f;
+    float stageRotationDeg = 0.0f;
 };
 
 /// Backward-compatible alias for code/tests that used the old DisplayDef name.
@@ -335,7 +343,7 @@ struct ProjectorStackingConfig {
 
 struct StageProject {
     int formatVersion = 3;
-    std::string name = "Stage Mapping";
+    std::string name = "Rona Display";
     bool showCalibration = true;
     bool holdLastFrameOnExit = true;
     /// Default Stage input toggles: Rona (default) stretches RONA output to the Stage

@@ -26,7 +26,7 @@ StageOutputWindow::StageOutputWindow(uint64_t displayId, QWidget* parent)
     setAttribute(Qt::WA_DeleteOnClose, false);
     setAttribute(Qt::WA_OpaquePaintEvent, true);
     setFocusPolicy(Qt::StrongFocus);
-    setWindowTitle(QStringLiteral("Rona Stage Output"));
+    setWindowTitle(QStringLiteral("Rona Display Output"));
 }
 
 StageOutputWindow::~StageOutputWindow() { gpuDisplay_.detach(); }
@@ -45,10 +45,13 @@ void StageOutputWindow::setGpuBackend(std::shared_ptr<StageGpuRenderer> gpu, uin
         const qint64 nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                  std::chrono::steady_clock::now().time_since_epoch())
                                  .count();
-        frameTimesNs_.push_back(nowNs);
-        while (frameTimesNs_.size() > 120 ||
-               (!frameTimesNs_.empty() && nowNs - frameTimesNs_.front() > 2000000000LL))
-            frameTimesNs_.pop_front();
+        {
+            std::lock_guard<std::mutex> lock(frameTimesMutex_);
+            frameTimesNs_.push_back(nowNs);
+            while (frameTimesNs_.size() > 120 ||
+                   (!frameTimesNs_.empty() && nowNs - frameTimesNs_.front() > 2000000000LL))
+                frameTimesNs_.pop_front();
+        }
         if (!gpu_) return;
         gpu_->drawView(gpuOverlayKey_, StageGpuView::ScreenOutput, gpuScreenId_, viewW, viewH,
                        0.0f);
@@ -69,10 +72,13 @@ void StageOutputWindow::setStageFrame(Image frame) {
     const qint64 nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                              std::chrono::steady_clock::now().time_since_epoch())
                              .count();
-    frameTimesNs_.push_back(nowNs);
-    while (frameTimesNs_.size() > 120 ||
-           (!frameTimesNs_.empty() && nowNs - frameTimesNs_.front() > 2000000000LL))
-        frameTimesNs_.pop_front();
+    {
+        std::lock_guard<std::mutex> lock(frameTimesMutex_);
+        frameTimesNs_.push_back(nowNs);
+        while (frameTimesNs_.size() > 120 ||
+               (!frameTimesNs_.empty() && nowNs - frameTimesNs_.front() > 2000000000LL))
+            frameTimesNs_.pop_front();
+    }
     QImage converted(frame.width, frame.height, QImage::Format_RGBA8888);
     if (converted.isNull()) return;
     for (int y = 0; y < frame.height; ++y) {
@@ -84,7 +90,10 @@ void StageOutputWindow::setStageFrame(Image frame) {
 }
 
 void StageOutputWindow::clearFrame() {
-    frameTimesNs_.clear();
+    {
+        std::lock_guard<std::mutex> lock(frameTimesMutex_);
+        frameTimesNs_.clear();
+    }
     if (gpu_) return;
     image_ = QImage();
     QWidget::update();
@@ -213,8 +222,8 @@ void StageOutputWindow::openOnScreen(QScreen* screen, bool fullscreen) {
 }
 
 void StageOutputWindow::setDisplayName(const QString& name) {
-    if (windowTitle() == QStringLiteral("Rona Stage Output - %1").arg(name)) return;
-    setWindowTitle(QStringLiteral("Rona Stage Output - %1").arg(name));
+    if (windowTitle() == QStringLiteral("Rona Display Output - %1").arg(name)) return;
+    setWindowTitle(QStringLiteral("Rona Display Output - %1").arg(name));
     if (gpu_ && renderInfo_) rebuildGpuOverlay();
 }
 
@@ -237,6 +246,7 @@ void StageOutputWindow::setRenderInfo(bool enabled, const QString& caption) {
 }
 
 double StageOutputWindow::measuredFps() const {
+    std::lock_guard<std::mutex> lock(frameTimesMutex_);
     if (frameTimesNs_.size() < 2) return 0.0;
     const double span = static_cast<double>(frameTimesNs_.back() - frameTimesNs_.front()) / 1e9;
     if (span <= 0.0) return 0.0;
