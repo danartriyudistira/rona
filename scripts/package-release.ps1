@@ -1,5 +1,5 @@
-﻿param(
-    [string]$Version = '0.2.14',
+param(
+    [string]$Version = '0.2.15',
     [string]$BuildDir = '',
     [string]$OutDir = '',
     [switch]$SkipSmoke,
@@ -96,7 +96,7 @@ Get-ChildItem $stageDir -Directory | Where-Object {
     $_.Name -in 'cache', 'logs', 'autosave'
 } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
-# Rona Display / Advanced Display is not part of v0.2.14; never ship stale standalone binaries.
+# Rona Display / Advanced Display is not part of v0.2.15; never ship stale standalone binaries.
 foreach ($standalone in 'rona-display.exe', 'rona-stage-mapping.exe') {
     $stale = Join-Path $stageDir $standalone
     if (Test-Path $stale) { Remove-Item $stale -Force }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(rona VERSION 0.2.14 LANGUAGES C CXX)
+project(rona VERSION 0.2.15 LANGUAGES C CXX)
 
 if(APPLE)
     enable_language(OBJCXX)
@@ -463,7 +463,7 @@ if(RONA_WITH_3D AND (WIN32 OR APPLE))
 endif()
 target_link_libraries(rona-core PUBLIC syntetika-media-core)
 
-# --- Rona Display (experimental, opt-in; excluded from v0.2.14 release) ----
+# --- Rona Display (experimental, opt-in; excluded from v0.2.15 release) ----
 # Shared headless core + standalone executable + embedded Advanced Display dialog.
 option(RONA_WITH_DISPLAY "Build Rona Display / Advanced Display (experimental)" OFF)
 if(RONA_WITH_DISPLAY)

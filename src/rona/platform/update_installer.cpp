@@ -795,6 +795,23 @@ bool UpdateInstaller::installAndRestart(QString* error) {
     [string]$ExpectedVersion = ''
 )
 $ErrorActionPreference = 'Stop'
+$helperLog = Join-Path $env:TEMP 'rona-update-helper.log'
+function Write-HelperLog {
+    param([string]$Message)
+    try {
+        $line = ('{0:yyyy-MM-dd HH:mm:ss} [install] {1}' -f (Get-Date), $Message)
+        Add-Content -LiteralPath $helperLog -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+    } catch { }
+}
+# Leave the app folder as working directory: Windows cannot move a directory that is the
+# current directory of a live process (the helper inherits RONA's cwd).
+try {
+    $safeTemp = [System.IO.Path]::GetTempPath()
+    Set-Location -LiteralPath $safeTemp
+    [System.IO.Directory]::SetCurrentDirectory($safeTemp)
+    [Environment]::CurrentDirectory = $safeTemp
+} catch { }
+Write-HelperLog ("start pid=$PID waitPid=$WaitPid app=$App installer=$Installer expected=$ExpectedVersion")
 
 function Wait-Gone {
     param([int]$ProcessId, [int]$TimeoutMs)
@@ -879,7 +896,8 @@ function Test-RonaVersion {
     }
 }
 
-if (-not (Wait-Gone -ProcessId $WaitPid -TimeoutMs 60000)) {
+if (-not (Wait-Gone -ProcessId $WaitPid -TimeoutMs 120000)) {
+    Write-HelperLog 'parent process did not exit within 120s; aborting'
     $null = Remove-PathWithRetry -Path $Clean
     try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch { }
     exit 1
@@ -887,28 +905,39 @@ if (-not (Wait-Gone -ProcessId $WaitPid -TimeoutMs 60000)) {
 Start-Sleep -Milliseconds 250
 
 $exitCode = 1
-$logPath = Join-Path (Split-Path -Parent $Installer) 'install.log'
+$logPath = Join-Path $env:TEMP 'rona-update-install.log'
+$failure = ''
 try {
     if (Test-Path -LiteralPath $Backup) {
         if (-not (Remove-PathWithRetry -Path $Backup)) { throw 'backup-clean-failed' }
     }
+    Write-HelperLog "moving app to backup: $Backup"
     if (-not (Move-DirWithRetry -From $App -To $Backup)) { throw 'app-move-failed' }
+    Write-HelperLog 'running installer silently'
     $installArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
                      '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS',
                      ('/DIR="' + $App + '"'), ('/LOG="' + $logPath + '"'))
     $setup = Start-Process -FilePath $Installer -ArgumentList $installArgs -PassThru -Wait
     $newExe = Join-Path $App 'rona.exe'
+    Write-HelperLog ("installer exit=" + $(if ($null -eq $setup) { 'null' } else { $setup.ExitCode }))
     if ($null -eq $setup -or $setup.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $newExe)) {
         throw 'installer-failed'
     }
     if (-not (Test-RonaVersion -Exe $newExe -Expected $ExpectedVersion)) { throw 'version-mismatch' }
     if (-not (Start-Rona -VerifyMs 1500)) { throw 'launch-failed' }
     $null = Remove-PathWithRetry -Path $Backup
+    Write-HelperLog 'update installed and relaunched'
     $exitCode = 0
 } catch {
+    $failure = [string]$_
+    Write-HelperLog ("failed: " + $failure)
     if (Test-Path -LiteralPath $Backup) {
         if (Test-Path -LiteralPath $App) { $null = Remove-PathWithRetry -Path $App }
-        $null = Move-DirWithRetry -From $Backup -To $App
+        if (Move-DirWithRetry -From $Backup -To $App) {
+            Write-HelperLog 'rolled back to previous app folder'
+        } else {
+            Write-HelperLog 'rollback move failed; backup left in place'
+        }
     }
     $null = Start-Rona
     $exitCode = 1
@@ -936,7 +965,8 @@ exit $exitCode
              QDir::toNativeSeparators(backupPath_), QStringLiteral("-WaitPid"),
              QString::number(QCoreApplication::applicationPid()), QStringLiteral("-Clean"),
              QDir::toNativeSeparators(stagingRoot_), QStringLiteral("-ExpectedVersion"),
-             info_.releaseVersion});
+             info_.releaseVersion},
+            QDir::tempPath());
         if (!started) {
             if (error)
                 *error = QStringLiteral("Gagal menjalankan helper update (%1; folder: %2).")
@@ -970,6 +1000,23 @@ exit $exitCode
     [Parameter(Mandatory = $true)][string]$Clean
 )
 $ErrorActionPreference = 'Stop'
+$helperLog = Join-Path $env:TEMP 'rona-update-helper.log'
+function Write-HelperLog {
+    param([string]$Message)
+    try {
+        $line = ('{0:yyyy-MM-dd HH:mm:ss} [swap] {1}' -f (Get-Date), $Message)
+        Add-Content -LiteralPath $helperLog -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+    } catch { }
+}
+# Leave the app folder as working directory: Windows cannot move a directory that is the
+# current directory of a live process (the helper inherits RONA's cwd).
+try {
+    $safeTemp = [System.IO.Path]::GetTempPath()
+    Set-Location -LiteralPath $safeTemp
+    [System.IO.Directory]::SetCurrentDirectory($safeTemp)
+    [Environment]::CurrentDirectory = $safeTemp
+} catch { }
+Write-HelperLog ("start pid=$PID waitPid=$WaitPid app=$App")
 
 function Wait-Gone {
     param([int]$ProcessId, [int]$TimeoutMs)
@@ -1026,7 +1073,8 @@ function Start-Rona {
     }
 }
 
-if (-not (Wait-Gone -ProcessId $WaitPid -TimeoutMs 60000)) {
+if (-not (Wait-Gone -ProcessId $WaitPid -TimeoutMs 120000)) {
+    Write-HelperLog 'parent process did not exit within 120s; aborting'
     $null = Remove-PathWithRetry -Path $Clean
     try { Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue } catch { }
     exit 1
@@ -1039,19 +1087,26 @@ try {
     if (Test-Path -LiteralPath $Backup) {
         if (-not (Remove-PathWithRetry -Path $Backup)) { throw 'backup-clean-failed' }
     }
+    Write-HelperLog "moving app to backup: $Backup"
     if (-not (Move-DirWithRetry -From $App -To $Backup)) { throw 'app-move-failed' }
     $oldMoved = $true
     if (-not (Move-DirWithRetry -From $New -To $App)) { throw 'new-move-failed' }
     if (-not (Start-Rona -VerifyMs 1500)) { throw 'launch-failed' }
     $null = Remove-PathWithRetry -Path $Backup
+    Write-HelperLog 'update installed and relaunched'
     $exitCode = 0
 } catch {
+    Write-HelperLog ("failed: " + [string]$_)
     if ($oldMoved) {
         if (Test-Path -LiteralPath $App) {
             $null = Remove-PathWithRetry -Path $App
         }
         if (Test-Path -LiteralPath $Backup) {
-            $null = Move-DirWithRetry -From $Backup -To $App
+            if (Move-DirWithRetry -From $Backup -To $App) {
+                Write-HelperLog 'rolled back to previous app folder'
+            } else {
+                Write-HelperLog 'rollback move failed; backup left in place'
+            }
         }
     }
     $null = Start-Rona
@@ -1079,7 +1134,8 @@ exit $exitCode
          QDir::toNativeSeparators(stagedAppPath_), QStringLiteral("-Backup"),
          QDir::toNativeSeparators(backupPath_), QStringLiteral("-WaitPid"),
          QString::number(QCoreApplication::applicationPid()), QStringLiteral("-Clean"),
-         QDir::toNativeSeparators(stagingRoot_)});
+         QDir::toNativeSeparators(stagingRoot_)},
+        QDir::tempPath());
     if (!started) {
         if (error)
             *error = QStringLiteral("Gagal menjalankan helper update (%1; folder: %2).")

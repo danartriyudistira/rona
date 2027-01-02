@@ -1,4 +1,4 @@
-﻿# RONA — Live VJ Mixer
+# RONA — Live VJ Mixer
 
 RONA adalah aplikasi **Live VJ Mixer** untuk live performance dan eksperimen audio visual:
 clip grid gaya VJ, monitor Preview/Program, Live/Studio, pemutar video/audio, Node Editor,
@@ -8,7 +8,7 @@ RONA dikembangkan untuk kebutuhan personal saya dalam berkarya dan bereksperimen
 wilayah audio visual. Software ini dibuka untuk publik agar bisa dipelajari, dicoba, dan
 dikembangkan, tetapi tetap merupakan proyek eksperimen berstatus **Early Alpha**.
 
-> **Status:** v0.2.14 - Early Alpha. **v0.2.14 adalah rilis patch lini v0.2 di atas final
+> **Status:** v0.2.15 - Early Alpha. **v0.2.15 adalah rilis patch lini v0.2 di atas final
 > v0.2.10 (melanjutkan v0.2.11/v0.2.12); pengembangan berikutnya tetap v0.3.0 (Timeline).** Fitur inti sudah bisa dipakai,
 > tetapi format project dan perilaku node/ClipGraph masih bisa berubah.
 
@@ -77,7 +77,7 @@ for uses outside its intended personal capacity.*
 
 ## Download & menjalankan
 
-1. Download installer rilis `Rona-v0.2.14-win64-setup.exe` dari GitHub Releases.
+1. Download installer rilis `Rona-v0.2.15-win64-setup.exe` dari GitHub Releases.
 2. Jalankan installer. RONA dipasang per-user ke `%LOCALAPPDATA%\Programs\RONA` (tanpa
    prompt admin), membuat shortcut Start Menu, opsi shortcut Desktop, dan uninstaller
    di **Settings > Apps**; folder data/settings pengguna tidak disentuh.
@@ -92,7 +92,7 @@ belum ditandatangani secara digital.
 
 ### macOS (Apple Silicon)
 
-1. Download `Rona-v0.2.14-macos-arm64.zip` dari GitHub Releases.
+1. Download `Rona-v0.2.15-macos-arm64.zip` dari GitHub Releases.
 2. Ekstrak, lalu buka `Rona.app` (klik kanan → `Open` saat pertama kali karena build
    ditandatangani ad-hoc/unsigned). Pada instalasi baru RONA otomatis membuka project
    default `Rona Demo V020.rona`; file project juga tersedia sebagai aset rilis
@@ -151,12 +151,12 @@ Benchmark & analisa performa: [docs/performance.md](docs/performance.md).
 - Build rilis publik tidak menyertakan ASIO (opsional untuk build lokal dengan lisensi
   Steinberg sendiri).
 - Belum ada installer/uninstaller otomatis dan belum ada code signing bawaan.
-- **Rona Display / Advanced Display belum disertakan di build v0.2.14** (ditunda ke rilis
+- **Rona Display / Advanced Display belum disertakan di build v0.2.15** (ditunda ke rilis
   berikutnya).
 
 ## Rencana pengembangan
 
-Rilis saat ini: **v0.2.14** (Early Alpha, pre-release) - patch lini v0.2 di atas final
+Rilis saat ini: **v0.2.15** (Early Alpha, pre-release) - patch lini v0.2 di atas final
 v0.2.10 (Add-on Manager lokal + Source Grid, perbaikan default UI, Generative Geometry 3D).
 Roadmap rilis lengkap: [docs/roadmap-master.md](docs/roadmap-master.md).
 
@@ -206,14 +206,14 @@ Perintah lain:
 .\scripts\release-windows.ps1 -Upload  # satu perintah: bootstrap + build Release + test + package + smoke + upload ke GitHub Release
 ```
 
-> **Rilis Windows saat ini (v0.2.14, installer):** di mesin Windows 10/11 x64 jalankan dari `main` terbaru:
+> **Rilis Windows saat ini (v0.2.15, installer):** di mesin Windows 10/11 x64 jalankan dari `main` terbaru:
 > ```powershell
 > git pull
 > .\scripts\release-windows.ps1 -Upload
 > ```
 > Script membaca versi dari `CMakeLists.txt`, build Release OBS ON + test, mengemas installer
-> Inno Setup `dist\Rona-v0.2.14-win64-setup.exe` + `.sha256` (bukan ZIP portable), lalu
-> mengunggahnya ke GitHub Release `v0.2.14` (`gh release upload --clobber`). Inno Setup 6
+> Inno Setup `dist\Rona-v0.2.15-win64-setup.exe` + `.sha256` (bukan ZIP portable), lalu
+> mengunggahnya ke GitHub Release `v0.2.15` (`gh release upload --clobber`). Inno Setup 6
 > dipasang otomatis via winget/choco bila `ISCC.exe` belum ada.
 
 ### macOS (Apple Silicon)

@@ -1,6 +1,7 @@
 #include "nodes/modules/midi/midi_sequencer.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 namespace rona::core {
@@ -49,11 +50,19 @@ uint16_t scaleMaskFor(SequencerScale scale, uint16_t customMask) {
         // 0, 3, 5, 6, 7, 10
         return (1u << 0) | (1u << 3) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 10);
     case SequencerScale::Pelog:
-        // Indonesian Pelog 5-tone (Nem/Barang core intervals: 0, 1, 3, 7, 8)
-        return (1u << 0) | (1u << 1) | (1u << 3) | (1u << 7) | (1u << 8);
+        // Javanese Pelog 7-tone (audited from PAN Gamelan Studio, 12-TET realization):
+        // 0,1,3,6,7,8,9 (notes 1..7; measured ~0,143,296,568,675,796,947 cents).
+        return (1u << 0) | (1u << 1) | (1u << 3) | (1u << 6) | (1u << 7) | (1u << 8) |
+               (1u << 9);
     case SequencerScale::Slendro:
-        // Indonesian Slendro 5-tone pentatonic approximation in 12-TET: 0, 2, 5, 7, 10
+        // Javanese Slendro 5-tone (notes 1,2,3,5,6; 12-TET): 0,2,5,7,10
         return (1u << 0) | (1u << 2) | (1u << 5) | (1u << 7) | (1u << 10);
+    case SequencerScale::PelogBem:
+        // Pelog Bem (pathet without 7): notes 1..6 -> 0,1,3,6,7,8
+        return (1u << 0) | (1u << 1) | (1u << 3) | (1u << 6) | (1u << 7) | (1u << 8);
+    case SequencerScale::PelogBarang:
+        // Pelog Barang (7 replaces 1): notes 2..7 -> 1,3,6,7,8,9
+        return (1u << 1) | (1u << 3) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
     case SequencerScale::Custom:
         return (customMask & 0x0FFFu) != 0 ? (customMask & 0x0FFFu) : 0x0001u;
     }
@@ -143,15 +152,26 @@ const char* sequencerModeName(SequencerMode mode) {
 }
 
 SequencerScale parseSequencerScale(const std::string& text) {
-    if (text == "chromatic" || text == "Chromatic") return SequencerScale::Chromatic;
-    if (text == "major" || text == "Major") return SequencerScale::Major;
-    if (text == "dorian" || text == "Dorian") return SequencerScale::Dorian;
-    if (text == "phrygian" || text == "Phrygian") return SequencerScale::Phrygian;
-    if (text == "pentatonic" || text == "pentatonic_minor") return SequencerScale::PentatonicMinor;
-    if (text == "blues" || text == "Blues") return SequencerScale::Blues;
-    if (text == "pelog" || text == "Pelog") return SequencerScale::Pelog;
-    if (text == "slendro" || text == "Slendro") return SequencerScale::Slendro;
-    if (text == "custom" || text == "Custom") return SequencerScale::Custom;
+    // Normalize to lowercase alphanumerics so "Pelog Bem", "pelog-bem", "PelogBem", and
+    // "pelog_bem" all resolve to the same scale token.
+    std::string key;
+    key.reserve(text.size());
+    for (unsigned char ch : text) {
+        if (ch == ' ' || ch == '_' || ch == '-') continue;
+        key.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    if (key == "chromatic") return SequencerScale::Chromatic;
+    if (key == "major") return SequencerScale::Major;
+    if (key == "minor") return SequencerScale::Minor;
+    if (key == "dorian") return SequencerScale::Dorian;
+    if (key == "phrygian") return SequencerScale::Phrygian;
+    if (key == "pentatonic" || key == "pentatonicminor") return SequencerScale::PentatonicMinor;
+    if (key == "blues") return SequencerScale::Blues;
+    if (key == "pelog") return SequencerScale::Pelog;
+    if (key == "slendro") return SequencerScale::Slendro;
+    if (key == "pelogbem") return SequencerScale::PelogBem;
+    if (key == "pelogbarang") return SequencerScale::PelogBarang;
+    if (key == "custom") return SequencerScale::Custom;
     return SequencerScale::Minor;
 }
 
@@ -166,6 +186,8 @@ const char* sequencerScaleName(SequencerScale scale) {
     case SequencerScale::Blues: return "blues";
     case SequencerScale::Pelog: return "pelog";
     case SequencerScale::Slendro: return "slendro";
+    case SequencerScale::PelogBem: return "pelog_bem";
+    case SequencerScale::PelogBarang: return "pelog_barang";
     case SequencerScale::Custom: return "custom";
     }
     return "minor";

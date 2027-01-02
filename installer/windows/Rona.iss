@@ -1,7 +1,7 @@
 ; RONA Windows installer (Inno Setup 6).
 ; Built by scripts\package-release.ps1:
-;   ISCC.exe /DAppVersion=0.2.14 /DSourceDir=<stage> /DOutputDir=<out>
-;            /DOutputBaseFilename=Rona-v0.2.14-win64-setup installer\windows\Rona.iss
+;   ISCC.exe /DAppVersion=0.2.15 /DSourceDir=<stage> /DOutputDir=<out>
+;            /DOutputBaseFilename=Rona-v0.2.15-win64-setup installer\windows\Rona.iss
 ;
 ; Per-user install in %LOCALAPPDATA%\Programs\RONA (no admin prompt) so the in-app
 ; updater can replace the app folder without UAC. User projects/settings live in

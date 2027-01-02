@@ -51,7 +51,8 @@ int ChorderEngine::buildChordPitches(uint8_t baseNote,
     int count = 3;
 
     const bool isMajorLike = (config_.scale == SequencerScale::Major ||
-                              config_.scale == SequencerScale::Pelog);
+                              config_.scale == SequencerScale::Pelog ||
+                              config_.scale == SequencerScale::PelogBem);
     const int third = isMajorLike ? 4 : 3;
     const int seventh = isMajorLike ? 11 : 10;
 

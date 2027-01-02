@@ -93,7 +93,7 @@ void registerAudioInstrumentNodeSpecs(std::vector<NodeTypeSpec>& out) {
          floatParam("root_note", "Root Note (0=C..11=B)", 0.0f, 11.0f, 0.0f),
          choiceParam("scale", "Scale",
                      {"minor", "major", "dorian", "phrygian", "pentatonic", "blues",
-                      "pelog", "slendro", "chromatic"},
+                      "pelog", "pelog_bem", "pelog_barang", "slendro", "chromatic"},
                      "minor"),
          floatParam("bars", "Loop Bars", 1.0f, 4.0f, 1.0f),
          floatParam("density", "Density", 0.0f, 1.0f, 0.5f),

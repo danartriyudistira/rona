@@ -26,7 +26,9 @@ enum class SequencerScale : uint8_t {
     Blues = 6,
     Pelog = 7,
     Slendro = 8,
-    Custom = 9
+    Custom = 9,
+    PelogBem = 10,
+    PelogBarang = 11
 };
 
 /// High-precision PPQ transport context (default 960 PPQ).

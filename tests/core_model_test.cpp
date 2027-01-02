@@ -3052,8 +3052,8 @@ TEST_CASE("MIDI clip bassline style library enriches the random part generator")
         REQUIRE(notesUp[i].pitch == std::clamp(notes0[i].pitch + 12, 0, 127));
     }
 
-    // Every MIDI Clip scale (including Arabic/Persian/Indian scales) stays in key.
-    REQUIRE(midiClipScaleCount() == 23);
+    // Every MIDI Clip scale (including Arabic/Persian/Indian and Javanese laras) stays in key.
+    REQUIRE(midiClipScaleCount() == 25);
     for (int scaleIndex = 0; scaleIndex < midiClipScaleCount(); ++scaleIndex) {
         MidiPartGenOptions scaleOpts = seedOpts;
         scaleOpts.scale_index = scaleIndex;
@@ -4123,7 +4123,7 @@ TEST_CASE("MIDI clip scale library includes Arabic, Persian and Indian 12-TET sc
         {"Raga Kafi", {0, 2, 3, 5, 7, 9, 10}},
         {"Raga Kirwani", {0, 2, 3, 5, 7, 8, 11}},
     };
-    REQUIRE(midiClipScaleCount() == 23);
+    REQUIRE(midiClipScaleCount() == 25);
     for (const ExpectedScale& e : expected) {
         int found = -1;
         for (int s = 0; s < midiClipScaleCount(); ++s) {
@@ -4150,15 +4150,67 @@ TEST_CASE("MIDI clip scale library includes Arabic, Persian and Indian 12-TET sc
     }
 }
 
+TEST_CASE("MIDI clip scale library includes audited Javanese slendro and pelog laras") {
+    // Audited against PAN Gamelan Studio (pangamelanid-bit.github.io/studio.html):
+    // Slendro = 1,2,3,5,6; Pelog = 1..7; Pelog Bem = 1..6 (no 7); Pelog Barang = 2..7 (7
+    // replaces 1). Masks are the 12-TET realization of the web app's measured tunings.
+    struct ExpectedScale {
+        const char* name;
+        std::set<int> degrees;
+    };
+    const ExpectedScale expected[] = {
+        {"Pelog", {0, 1, 3, 6, 7, 8, 9}},
+        {"Slendro", {0, 2, 5, 7, 10}},
+        {"Pelog Bem", {0, 1, 3, 6, 7, 8}},
+        {"Pelog Barang", {1, 3, 6, 7, 8, 9}},
+    };
+    REQUIRE(midiClipScaleCount() == 25);
+    for (const ExpectedScale& e : expected) {
+        int found = -1;
+        for (int s = 0; s < midiClipScaleCount(); ++s) {
+            if (std::string(midiClipScaleName(s)) == e.name) {
+                found = s;
+                break;
+            }
+        }
+        INFO("scale " << e.name);
+        REQUIRE(found >= 0);
+        const std::vector<int> degrees = midiClipScaleDegrees(found);
+        REQUIRE(std::set<int>(degrees.begin(), degrees.end()) == e.degrees);
+    }
+
+    REQUIRE(parseSequencerScale("pelog") == SequencerScale::Pelog);
+    REQUIRE(parseSequencerScale("Slendro") == SequencerScale::Slendro);
+    REQUIRE(parseSequencerScale("pelog_bem") == SequencerScale::PelogBem);
+    REQUIRE(parseSequencerScale("Pelog Bem") == SequencerScale::PelogBem);
+    REQUIRE(parseSequencerScale("pelog_barang") == SequencerScale::PelogBarang);
+    REQUIRE(parseSequencerScale("PelogBarang") == SequencerScale::PelogBarang);
+    REQUIRE(std::string(sequencerScaleName(SequencerScale::PelogBem)) == "pelog_bem");
+    REQUIRE(std::string(sequencerScaleName(SequencerScale::PelogBarang)) == "pelog_barang");
+}
+
 TEST_CASE("sequencer scale quantizer supports western and pelog/slendro scales") {
-    // Pelog (root C = 0): degrees {0, 1, 3, 7, 8}
-    const std::set<int> pelogDegrees = {0, 1, 3, 7, 8};
+    // Pelog (root C = 0): audited 7-tone degrees {0, 1, 3, 6, 7, 8, 9}
+    const std::set<int> pelogDegrees = {0, 1, 3, 6, 7, 8, 9};
     for (int i = 0; i <= 20; ++i) {
         const float norm = static_cast<float>(i) / 20.0f;
         const int16_t note = quantizePitchToScale(norm, 60, 72, 0, SequencerScale::Pelog);
         REQUIRE(note >= 60);
         REQUIRE(note <= 72);
         REQUIRE(pelogDegrees.count((note - 60) % 12) == 1);
+    }
+
+    // Pelog Bem (no 7) and Pelog Barang (7 replaces 1), root C = 0
+    const std::set<int> pelogBemDegrees = {0, 1, 3, 6, 7, 8};
+    const std::set<int> pelogBarangDegrees = {1, 3, 6, 7, 8, 9};
+    for (int i = 0; i <= 20; ++i) {
+        const float norm = static_cast<float>(i) / 20.0f;
+        const int16_t bem =
+            quantizePitchToScale(norm, 60, 72, 0, SequencerScale::PelogBem);
+        REQUIRE(pelogBemDegrees.count((bem - 60) % 12) == 1);
+        const int16_t barang =
+            quantizePitchToScale(norm, 60, 72, 0, SequencerScale::PelogBarang);
+        REQUIRE(pelogBarangDegrees.count((barang - 60) % 12) == 1);
     }
 
     // Slendro (root D = 2): degrees {0, 2, 5, 7, 10} relative to root 2

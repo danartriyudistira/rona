@@ -43,9 +43,14 @@ uint16_t blScaleMask(SequencerScale scale) {
     case SequencerScale::Blues:
         return (1u << 0) | (1u << 3) | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 10);
     case SequencerScale::Pelog:
-        return (1u << 0) | (1u << 1) | (1u << 3) | (1u << 7) | (1u << 8);
+        return (1u << 0) | (1u << 1) | (1u << 3) | (1u << 6) | (1u << 7) | (1u << 8) |
+               (1u << 9);
     case SequencerScale::Slendro:
         return (1u << 0) | (1u << 2) | (1u << 5) | (1u << 7) | (1u << 10);
+    case SequencerScale::PelogBem:
+        return (1u << 0) | (1u << 1) | (1u << 3) | (1u << 6) | (1u << 7) | (1u << 8);
+    case SequencerScale::PelogBarang:
+        return (1u << 1) | (1u << 3) | (1u << 6) | (1u << 7) | (1u << 8) | (1u << 9);
     case SequencerScale::Custom:
         return (1u << 0) | (1u << 2) | (1u << 3) | (1u << 5) | (1u << 7) | (1u << 8) |
                (1u << 10);

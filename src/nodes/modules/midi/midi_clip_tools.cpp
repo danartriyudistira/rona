@@ -104,7 +104,7 @@ struct ScaleSpec {
     uint16_t mask; // bit i = semitone i in scale
 };
 
-constexpr std::array<ScaleSpec, 23> kScales = {{
+constexpr std::array<ScaleSpec, 25> kScales = {{
     {"Major", 0b101010110101u},           // 0,2,4,5,7,9,11
     {"Natural Minor", 0b010110101101u},   // 0,2,3,5,7,8,10
     {"Dorian", 0b011010101101u},          // 0,2,3,5,7,9,10
@@ -113,8 +113,10 @@ constexpr std::array<ScaleSpec, 23> kScales = {{
     {"Mixolydian", 0b011010110101u},      // 0,2,4,5,7,9,10
     {"Harmonic Minor", 0b100110101101u},  // 0,2,3,5,7,8,11
     {"Pentatonic Minor", 0b010010101001u},// 0,3,5,7,10
-    {"Pelog", 0b000110010011u},           // 0,1,4,7,8
-    {"Slendro", 0b010010100101u},         // 0,2,5,7,10
+    // Audited against PAN Gamelan Studio (pangamelanid-bit.github.io/studio.html):
+    // laras Slendro (1,2,3,5,6) and laras Pelog (1..7, with Bem/Barang pathet subsets).
+    {"Pelog", 0b001111001011u},           // 0,1,3,6,7,8,9 (7-tone: 1,2,3,4,5,6,7)
+    {"Slendro", 0b010010100101u},         // 0,2,5,7,10 (1,2,3,5,6)
     // Arabic maqamat adapted to 12-TET (quarter tones rounded to nearest semitone).
     {"Maqam Hijaz", 0b010110110011u},     // 0,1,4,5,7,8,10 (Phrygian dominant)
     {"Maqam Nahawand", 0b100110101101u},  // 0,2,3,5,7,8,11 (harmonic minor)
@@ -131,6 +133,10 @@ constexpr std::array<ScaleSpec, 23> kScales = {{
     {"Raga Bhupali", 0b001010010101u},    // 0,2,4,7,9 (pentatonic major)
     {"Raga Kafi", 0b011010101101u},       // 0,2,3,5,7,9,10 (Dorian)
     {"Raga Kirwani", 0b100110101101u},    // 0,2,3,5,7,8,11 (harmonic minor)
+    // Javanese pathet subsets from PAN Gamelan Studio (Panerusan Pelog):
+    // Bem = notes 1..6 (no 7); Barang = notes 2..7 (7 replaces 1).
+    {"Pelog Bem", 0b000111001011u},       // 0,1,3,6,7,8
+    {"Pelog Barang", 0b001111001010u},    // 1,3,6,7,8,9
 }};
 
 constexpr std::array<const char*, 12> kKeyNames = {
@@ -884,8 +890,8 @@ ClipScaleToSequencer clipScaleToSequencer(int scaleIndex) {
     case 5: return {SequencerScale::Custom, 0b011010110101u}; // Mixolydian
     case 6: return {SequencerScale::Custom, 0b100110101101u}; // Harmonic Minor
     case 7: return {SequencerScale::PentatonicMinor, 0x0AB5u};
-    case 8: return {SequencerScale::Pelog, 0x0AB5u};
-    case 9: return {SequencerScale::Slendro, 0x0AB5u};
+    case 8: return {SequencerScale::Pelog, 0x03CBu};     // 0,1,3,6,7,8,9
+    case 9: return {SequencerScale::Slendro, 0x04A5u};   // 0,2,5,7,10
     case 10: return {SequencerScale::Custom, 0b010110110011u}; // Maqam Hijaz
     case 11: return {SequencerScale::Custom, 0b100110101101u}; // Maqam Nahawand
     case 12: return {SequencerScale::Custom, 0b010110101011u}; // Maqam Kurd
@@ -899,6 +905,8 @@ ClipScaleToSequencer clipScaleToSequencer(int scaleIndex) {
     case 20: return {SequencerScale::Custom, 0b001010010101u}; // Raga Bhupali
     case 21: return {SequencerScale::Custom, 0b011010101101u}; // Raga Kafi
     case 22: return {SequencerScale::Custom, 0b100110101101u}; // Raga Kirwani
+    case 23: return {SequencerScale::PelogBem, 0x01CBu};       // 0,1,3,6,7,8
+    case 24: return {SequencerScale::PelogBarang, 0x03CAu};    // 1,3,6,7,8,9
     default: return {SequencerScale::Minor, 0x0AB5u};
     }
 }
